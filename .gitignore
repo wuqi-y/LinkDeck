@@ -1,0 +1,8 @@
+node_modules/
+.venv/
+.env
+.client-data/
+__pycache__/
+*.pyc
+.DS_Store
+coverage/

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141817">
+  <title>Remote SSH</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <section id="login" class="login-shell">
+    <div class="login-panel">
+      <div class="wordmark"><span class="logo">↗</span> Remote SSH</div>
+      <h1>回到你的终端。</h1>
+      <p class="intro">连接这台 Server，继续电脑上的会话。</p>
+      <form id="login-form">
+        <label for="web-token">Web 访问密钥</label>
+        <input id="web-token" type="password" autocomplete="current-password" placeholder="填写 WEB_TOKEN" required>
+        <button type="submit" class="primary" id="login-button">连接工作台 <span aria-hidden="true">↗</span></button>
+      </form>
+      <p id="login-error" class="error" role="alert" hidden></p>
+      <p class="login-hint">先在 Mac 上打开 Client，并连接到同一台 Server。</p>
+    </div>
+    <span class="login-footer">你的电脑运行任务 · 随时重新连接</span>
+  </section>
+
+  <div id="workspace" class="workspace" hidden>
+    <header class="topbar">
+      <div class="wordmark"><span class="logo">↗</span> Remote SSH <span class="web-label">Web</span></div>
+      <div class="top-actions"><span id="connection-status" class="connection-status" role="status">连接中</span><button id="logout" class="quiet">退出</button></div>
+    </header>
+    <aside class="sidebar">
+      <details id="session-drawer" open>
+        <summary>设备与会话 <span id="device-count">0 台</span></summary>
+        <div id="device-list"></div>
+      </details>
+      <div class="sidebar-note"><span class="note-dot"></span><p>会话在电脑上持续运行。<br>网络恢复后可重新接入。</p></div>
+    </aside>
+    <main class="main-panel">
+      <div class="terminal-header"><div><h1 id="session-title">选择一个终端</h1><p id="session-location">连接本机 Client 后，已有会话会出现在左侧。</p></div><button id="control" disabled>接管输入</button></div>
+      <div id="notice" class="notice" role="alert" hidden></div>
+      <section id="terminal" class="terminal" tabindex="0" role="region" aria-label="终端屏幕，取得控制权后可使用键盘输入">
+        <div id="empty-screen" class="empty-screen"><span class="prompt-symbol">&gt;_</span><h2>终端就在原处。</h2><p>选择会话即可查看当前屏幕。<br>接管输入后，可以从这里继续操作。</p></div>
+        <pre id="screen" hidden></pre>
+      </section>
+      <div class="terminal-meta"><span id="control-state">尚未连接会话</span><span id="screen-meta">文字镜像 · 保持本机尺寸</span></div>
+      <div class="input-area">
+        <div id="special-keys" class="special-keys" aria-label="终端快捷键">
+          <button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-ctrl="c">Ctrl C</button><button data-ctrl="d">Ctrl D</button><button data-ctrl="l">Ctrl L</button><button data-key="ArrowUp" aria-label="方向上">↑</button><button data-key="ArrowDown" aria-label="方向下">↓</button><button data-key="ArrowLeft" aria-label="方向左">←</button><button data-key="ArrowRight" aria-label="方向右">→</button><button data-key="Backspace" aria-label="退格">⌫</button><button data-key="Enter">Enter</button>
+        </div>
+        <form id="input-form">
+          <label class="sr-only" for="composer">要发送到终端的文字</label>
+          <textarea id="composer" rows="2" placeholder="先接管输入，再输入文字或命令…" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" disabled></textarea>
+          <div class="composer-footer"><span id="input-status" role="status">支持中文输入 · Ctrl / ⌘ + Enter 执行</span><div><button type="button" id="send-text" disabled>发送文字</button><button type="submit" id="execute" class="primary" disabled>执行 ↵</button></div></div>
+        </form>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

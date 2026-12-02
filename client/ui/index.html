@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Remote SSH · Client</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header><span class="logo">↗</span><div><h1>Remote SSH <span>Client</span></h1><p>把这台 Mac 的终端带到手机上。</p></div></header>
+  <main>
+    <div class="status-row"><span id="relay-status" class="pill">Server 未连接</span><span id="bridge-status" class="pill">iTerm2 未连接</span></div>
+    <p id="detail" class="detail" role="status">正在读取配置…</p>
+    <form id="connect-form">
+      <label for="server-url">Server 地址</label>
+      <input id="server-url" type="url" required spellcheck="false" placeholder="http://127.0.0.1:8787">
+      <div class="fields"><div><label for="device-name">设备名称</label><input id="device-name" required maxlength="120"></div><div><label for="client-token">Client 密钥</label><input id="client-token" type="password" autocomplete="off" placeholder="填写 .env 中的 CLIENT_TOKEN"></div></div>
+      <div class="actions"><button type="submit" id="connect" class="primary">连接 Server</button><button type="button" id="disconnect" disabled>断开</button><button type="button" id="retry" disabled>重新连接 iTerm2</button></div>
+    </form>
+    <p id="error" class="error" role="alert" hidden></p>
+    <section class="sessions"><div class="section-header"><h2>本机会话</h2><span id="session-count">0</span></div><div id="session-list"><p class="empty">连接后，会自动发现 iTerm2 的窗口、标签页与分屏。</p></div></section>
+    <aside><strong>首次连接</strong><p>打开 iTerm2 → Settings → General → Magic，启用 Python API，并允许本机授权请求。手机访问 Server 的 Web 地址，使用 WEB_TOKEN 登录。</p><p>退出此 Client 会停止转发，iTerm2 中的任务仍由本机管理。</p></aside>
+  </main>
+</body>
+</html>
