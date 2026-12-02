@@ -1,3 +1,5 @@
+const path = require('node:path');
+
 module.exports = {
   apps: [
     {
@@ -5,14 +7,18 @@ module.exports = {
       cwd: __dirname,
       script: './server/index.mjs',
       interpreter: 'node',
-      // Keep secrets in .env; Node reads it anew on every process start.
-      node_args: ['--env-file=.env'],
+      // Use an absolute path because cluster workers evaluate execArgv in the
+      // PM2 daemon's cwd before ProcessContainer switches to `cwd`.
+      node_args: [`--env-file=${path.join(__dirname, '.env')}`],
       env: { NODE_ENV: 'production' },
 
-      // Device sockets, Web logins and input locks are held in one process.
-      // Cluster mode would split that state across workers and break routing.
-      exec_mode: 'fork',
+      // Cluster mode enables zero-downtime `pm2 reload`, while keeping instances at 1
+      // because device sockets, Web logins, and input locks live in process memory.
+      // Do not scale instances above 1 without moving that state to shared storage.
+      exec_mode: 'cluster',
       instances: 1,
+      wait_ready: true,
+      listen_timeout: 10000,
       watch: false,
       autorestart: true,
       min_uptime: '10s',

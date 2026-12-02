@@ -91,15 +91,16 @@ pm2 save
 
 配置固定使用项目目录作为工作目录，每次启动都通过 Node 的 `--env-file=.env` 加载密钥、端口等配置，不把密钥写入 PM2 配置文件。进程环境中的同名变量优先于 `.env`；建议仅在 `.env` 管理这些变量，避免旧环境覆盖修改后的值。
 
-Server 的设备连接、Web 登录和输入控制权保存在内存中，因此使用 **单实例 fork 模式**，不要改成 cluster 或多个实例。配置启用崩溃自动重启、3 秒重启间隔、256 MiB 内存重启阈值，连续 10 次未稳定运行 10 秒则停止重试；关闭文件监听，并留出 5 秒退出时间。日志使用 PM2 默认目录，附带时间戳。
+Server 的设备连接、Web 登录和输入控制权保存在内存中，因此使用 **单实例 cluster 模式（`instances: 1`）**，通过 `wait_ready` 支持 `pm2 reload` 优雅重载；在未引入外部共享存储前，不要将实例数增加到 1 以上。配置启用崩溃自动重启、3 秒重启间隔、256 MiB 内存重启阈值，连续 10 次未稳定运行 10 秒则停止重试；关闭文件监听，并留出 5 秒退出时间。日志使用 PM2 默认目录，附带时间戳。
 
 常用维护命令：
 
 ```bash
 pm2 status remote-ssh-server
 pm2 logs remote-ssh-server --lines 100
-# 修改代码或 .env 后重启；修改 PM2 配置后也使用这个命令
-pm2 restart ecosystem.config.cjs
+# 修改代码或 .env 后优雅重载；修改 PM2 配置后也使用这个命令
+# 若此前以 fork 模式运行，需先执行一次 pm2 delete remote-ssh-server && pm2 start ecosystem.config.cjs
+pm2 reload ecosystem.config.cjs --update-env
 pm2 save
 pm2 stop remote-ssh-server
 ```
@@ -131,7 +132,7 @@ web/              无构建依赖的响应式手机 / 桌面 Web
 shared/           消息格式、大小限制、Server URL 校验
 scripts/          安装配置和 Client 启动
 tests/            无端口的行为与安全边界测试
-ecosystem.config.cjs  线上 Server 的 PM2 单实例配置
+ecosystem.config.cjs  线上 Server 的 PM2 cluster 单实例配置
 .env              本机开发配置（不提交）
 .client-data/     Client 运行时数据（不提交）
 .venv/            Python 依赖（不提交）

@@ -82,7 +82,10 @@ const heartbeat = setInterval(() => {
 }, 30_000);
 
 server.on('error', error => { console.error(error.message); process.exit(1); });
-server.listen(port, host, () => console.log(`Remote SSH Server: http://${host}:${port}`));
+server.listen(port, host, () => {
+  console.log(`Remote SSH Server: http://${host}:${port}`);
+  process.send?.('ready');
+});
 let stopping = false;
 function shutdown() {
   if (stopping) return;
