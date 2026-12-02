@@ -1,10 +1,15 @@
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tokenMatches } from './auth.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/logo.svg', ['logo.svg', 'image/svg+xml']],
+  ['/logo.png', ['logo.png', 'image/png']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/keyboard.mjs', ['keyboard.mjs', 'text/javascript; charset=utf-8']],
+  ['/scrollback.mjs', ['scrollback.mjs', 'text/javascript; charset=utf-8']],
+  ['/console.css', ['console.css', 'text/css; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
@@ -52,7 +57,20 @@ async function readJson(request) {
   return body;
 }
 
-export function createHandler({ auth, relay, files, publicOrigin = '' }) {
+// Hash the same asset snapshot served with the page so a save during initial load is detected.
+async function developmentAsset(path) {
+  const files = await loadAssets();
+  if (path !== '/' && path !== '/__dev/version') return files.get(path);
+  const hash = createHash('sha256');
+  for (const { body } of files.values()) hash.update(body).update('\0');
+  const version = hash.digest('hex');
+  if (path === '/__dev/version') return { type: 'text/plain', body: version };
+  const { type, body } = files.get('/');
+  const script = `<script defer src="/__dev/reload.js" data-version="${version}"></script>`;
+  return { type, body: body.toString().replace('</head>', script + '</head>') };
+}
+
+export function createHandler({ auth, relay, files, publicOrigin = '', dev = false }) {
   return async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -87,8 +105,13 @@ export function createHandler({ auth, relay, files, publicOrigin = '' }) {
         response.setHeader('Set-Cookie', `remote_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`);
         return reply(response, 200, { ok: true });
       }
-      if (request.method === 'GET' && files.has(path)) {
-        const { body, type } = files.get(path);
+      if (dev && request.method === 'GET' && path === '/__dev/reload.js') {
+        const body = await readFile(new URL('../scripts/web-reload.js', import.meta.url));
+        response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+        return response.end(body);
+      }
+      if (request.method === 'GET' && (dev ? assets.has(path) || path === '/__dev/version' : files.has(path))) {
+        const { body, type } = dev ? await developmentAsset(path) : files.get(path);
         response.writeHead(200, { 'Content-Type': type });
         response.end(body);
         return;

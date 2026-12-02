@@ -14,7 +14,8 @@ if (publicOrigin && (new URL(publicOrigin).origin !== publicOrigin || !publicOri
 }
 const auth = new Auth({ clientToken: process.env.CLIENT_TOKEN, webToken: process.env.WEB_TOKEN });
 const relay = new Relay();
-const server = createServer(createHandler({ auth, relay, files: await loadAssets(), publicOrigin }));
+const dev = process.argv.includes('--dev');
+const server = createServer(createHandler({ auth, relay, files: dev ? null : await loadAssets(), publicOrigin, dev }));
 server.requestTimeout = 10_000;
 server.headersTimeout = 10_000;
 const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false });
@@ -94,6 +95,7 @@ function shutdown() {
   relay.close();
   sockets.close();
   server.close();
+  server.closeIdleConnections?.();
   setTimeout(() => { for (const socket of sockets.clients) socket.terminate(); server.closeAllConnections(); }, 1500).unref();
 }
 process.on('SIGINT', shutdown);

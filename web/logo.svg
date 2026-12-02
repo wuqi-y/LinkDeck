@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <title>Remote SSH</title>
+  <defs>
+    <linearGradient id="tile" x2=".8" y2="1">
+      <stop stop-color="#173c38"/>
+      <stop offset="1" stop-color="#0b1b25"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#tile)" stroke="#397567" stroke-width="2"/>
+  <path fill="#d9ffef" d="M12 13h24c10 0 16 6 16 16v4h-8v-4c0-5-3-8-8-8H20z"/>
+  <path fill="#50ecb4" d="M11 24h11l13 13-14 14H10l14-14z"/>
+  <path fill="#50ecb4" d="M37 43h15v8H29z"/>
+</svg>

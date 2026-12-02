@@ -3,25 +3,141 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Remote SSH · Client</title>
+  <link rel="stylesheet" href="../../web/console.css">
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <header><span class="logo">↗</span><div><h1>Remote SSH <span>Client</span></h1><p>把这台 Mac 的终端带到手机上。</p></div></header>
-  <main>
-    <div class="status-row"><span id="relay-status" class="pill">Server 未连接</span><span id="bridge-status" class="pill">iTerm2 未连接</span></div>
-    <p id="detail" class="detail" role="status">正在读取配置…</p>
-    <form id="connect-form">
-      <label for="server-url">Server 地址</label>
-      <input id="server-url" type="url" required spellcheck="false" placeholder="http://127.0.0.1:8787">
-      <div class="fields"><div><label for="device-name">设备名称</label><input id="device-name" required maxlength="120"></div><div><label for="client-token">Client 密钥</label><input id="client-token" type="password" autocomplete="off" placeholder="填写 .env 中的 CLIENT_TOKEN"></div></div>
-      <div class="actions"><button type="submit" id="connect" class="primary">连接 Server</button><button type="button" id="disconnect" disabled>断开</button><button type="button" id="retry" disabled>重新连接 iTerm2</button></div>
-    </form>
-    <p id="error" class="error" role="alert" hidden></p>
-    <section class="sessions"><div class="section-header"><h2>本机会话</h2><span id="session-count">0</span></div><div id="session-list"><p class="empty">连接后，会自动发现 iTerm2 的窗口、标签页与分屏。</p></div></section>
-    <aside><strong>首次连接</strong><p>打开 iTerm2 → Settings → General → Magic，启用 Python API，并允许本机授权请求。手机访问 Server 的 Web 地址，使用 WEB_TOKEN 登录。</p><p>退出此 Client 会停止转发，iTerm2 中的任务仍由本机管理。</p></aside>
+  <header class="appbar">
+    <div class="appbar-left">
+      <h1 class="wordmark">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Remote SSH</span>
+      </h1>
+      <span class="surface-badge">Mac 客户端</span>
+    </div>
+    <div class="appbar-right">
+      <span id="overall-pill" class="status-pill" role="status">等待连接</span>
+      <button type="button" id="theme-toggle" class="btn-icon btn-ghost" aria-label="切换深色或浅色主题" title="切换主题">
+        <svg class="icon icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <svg class="icon icon-moon" viewBox="0 0 24 24" hidden><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="client-shell">
+    <section class="control-column">
+      <div class="pipeline-card">
+        <div class="pipeline-header">
+          <h2>连接链路</h2>
+          <div class="status-pills">
+            <span id="bridge-status" class="status-pill">iTerm2 未连接</span>
+            <span id="relay-status" class="status-pill">Server 未连接</span>
+          </div>
+        </div>
+        <div class="pipeline-diagram" aria-hidden="true">
+          <div id="node-iterm" class="pipe-node">
+            <span class="pipe-dot"></span>
+            <span class="pipe-title">iTerm2</span>
+          </div>
+          <div id="link-left" class="pipe-link"></div>
+          <div class="pipe-node online">
+            <span class="pipe-dot"></span>
+            <span class="pipe-title">Mac Client</span>
+          </div>
+          <div id="link-right" class="pipe-link"></div>
+          <div id="node-relay" class="pipe-node">
+            <span class="pipe-dot"></span>
+            <span class="pipe-title">Relay Server</span>
+          </div>
+        </div>
+        <p id="detail" class="detail" role="status">正在读取配置…</p>
+      </div>
+
+      <form id="connect-form" class="connect-card">
+        <div class="card-title-row">
+          <h2>连接配置</h2>
+          <span id="token-saved-badge" class="saved-badge" hidden>钥匙串已保存</span>
+        </div>
+
+        <div class="field-block">
+          <label for="server-url">Server 地址</label>
+          <div class="input-group">
+            <input id="server-url" type="url" required spellcheck="false" placeholder="http://127.0.0.1:8787">
+            <button type="button" id="copy-url" class="input-trailing" aria-label="复制 Web 访问地址" title="复制地址给手机或浏览器打开">
+              <svg class="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="fields-grid">
+          <div class="field-block">
+            <label for="device-name">设备名称</label>
+            <input id="device-name" required maxlength="120" placeholder="例如 My MacBook Pro">
+          </div>
+          <div class="field-block">
+            <label for="client-token">Client 密钥</label>
+            <div class="input-group">
+              <input id="client-token" type="password" autocomplete="off" placeholder="填写 .env 中的 CLIENT_TOKEN">
+              <button type="button" id="toggle-token" class="input-trailing" aria-label="显示 Client 密钥" aria-pressed="false" title="显示或隐藏密钥">
+                <svg class="icon icon-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="icon icon-eye-off" viewBox="0 0 24 24" hidden><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="submit" id="connect" class="primary">
+            <span id="connect-label">连接 Server</span>
+            <span class="kbd">⌘↵</span>
+          </button>
+          <button type="button" id="retry" disabled title="重新连接 iTerm2 (⌘⇧R)">重连 iTerm2</button>
+          <button type="button" id="disconnect" class="btn-danger-subtle" disabled>断开</button>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+      </form>
+
+      <details class="help-card">
+        <summary>首次连接与快捷键提示</summary>
+        <ol>
+          <li>打开 iTerm2 → Settings → General → Magic，启用 Python API。</li>
+          <li>连接成功后，手机浏览器访问上方 Server 地址，使用 <code>WEB_TOKEN</code> 登录。</li>
+          <li>快捷键：<kbd class="kbd">⌘/Ctrl+↵</kbd> 连接、<kbd class="kbd">⌘/Ctrl+K</kbd> 搜会话、<kbd class="kbd">⌘/Ctrl+⇧+R</kbd> 重连 iTerm2。</li>
+        </ol>
+      </details>
+    </section>
+
+    <section class="sessions-column">
+      <div class="sessions-header">
+        <div class="sessions-title-wrap">
+          <h2>本机会话</h2>
+          <span id="session-count" class="count-chip">0</span>
+        </div>
+        <div class="session-filter-wrap">
+          <div class="input-group has-leading">
+            <span class="input-leading" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </span>
+            <input id="session-filter" type="search" placeholder="筛选窗口、标签或目录 (⌘K)" aria-label="筛选本机会话">
+            <button type="button" id="filter-clear" class="input-trailing" aria-label="清空筛选" hidden>
+              <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="session-list" class="session-list">
+        <div class="empty-panel">
+          <h3>尚未发现终端会话</h3>
+          <p>点击左侧「连接 Server」后，将自动发现并同步 iTerm2 的所有窗口、标签页与分屏。</p>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>

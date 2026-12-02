@@ -1,4 +1,5 @@
 export const MAX_FRAME_BYTES = 1024 * 1024;
+export const MAX_HISTORY_LINES = 1000;
 export const MAX_INPUT_BYTES = 16 * 1024;
 export const MAX_SESSIONS = 512;
 const encoder = new TextEncoder();
@@ -46,6 +47,8 @@ export function validateSessions(sessions) {
       title: requireString(session.title, '会话标题', 512),
       window: requireString(session.window, '窗口', 160),
       tab: requireString(session.tab, '标签页', 160),
+      ...(session.tabTitle !== undefined && { tabTitle: requireString(session.tabTitle, '标签名称', 1024, 0) }),
+      ...(session.cwd !== undefined && { cwd: requireString(session.cwd, '工作目录', 8192, 0) }),
     };
   });
 }
@@ -62,7 +65,33 @@ export function validateScreen(message) {
     throw new Error('终端屏幕格式无效');
   }
   if (encoder.encode(lines.join('\n')).length > 512 * 1024) throw new Error('终端屏幕过大');
-  return { type: 'screen', sessionId, cols, rows, lines, cursor };
+  const { styles } = message;
+  if (styles !== undefined) {
+    if (!Array.isArray(styles) || styles.length > 4096) throw new Error('屏幕样式数量无效');
+    let lastRow = -1, lastEnd = 0;
+    for (const run of styles) {
+      if (!Array.isArray(run) || run.length !== 6) throw new Error('屏幕样式格式无效');
+      const [row, start, end, fg, bg, flags] = run;
+      if (!Number.isInteger(row) || row < 0 || row >= rows || row < lastRow ||
+          !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end ||
+          end > lines[row].length || (row === lastRow && start < lastEnd) ||
+          ![fg, bg].every(color => typeof color === 'string' && /^(?:#[0-9a-f]{6})?$/.test(color)) ||
+          !Number.isInteger(flags) || flags < 0 || flags > 7) throw new Error('屏幕样式范围无效');
+      lastRow = row;
+      lastEnd = end;
+    }
+  }
+  const { history } = message;
+  if (history !== undefined) {
+    if (!history || !Number.isSafeInteger(history.first) || !Number.isSafeInteger(history.top) ||
+        history.first < 0 || history.top < history.first || history.top - history.first > MAX_HISTORY_LINES ||
+        !Array.isArray(history.lines) || history.lines.length > history.top - history.first ||
+        history.lines.some(line => typeof line !== 'string' || line.length > 16000 || /[\r\n]/.test(line))) {
+      throw new Error('终端历史范围无效');
+    }
+  }
+  return { type: 'screen', sessionId, cols, rows, lines, cursor, ...(styles && { styles }),
+    ...(history && { history: { first: history.first, top: history.top, lines: history.lines } }) };
 }
 
 export function relayUrl(value) {

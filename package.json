@@ -3,20 +3,28 @@
   "version": "0.1.0",
   "private": true,
   "description": "iTerm2 remote sessions: Electron client, WebSocket relay, mobile web",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "setup:server": "node scripts/setup.mjs --server-only",
     "server": "node --env-file=.env server/index.mjs",
     "client": "node --env-file=.env scripts/start-client.mjs",
+    "dev": "concurrently --kill-others --names server,client \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "node scripts/dev-watch.mjs --watch server --watch shared -- --import=./scripts/dev-env.mjs server/index.mjs --dev",
+    "dev:client": "node scripts/dev-watch.mjs --watch client/main.cjs --watch client/preload.cjs --watch client/connection.mjs --watch client/bridge/iterm_bridge.py --watch shared -- --import=./scripts/dev-env.mjs scripts/start-client.mjs --dev",
     "test": "node --test tests/*.test.mjs",
     "test:bridge": ".venv/bin/python -m unittest discover -s tests -p '*_test.py'",
     "lint": "eslint .",
     "check": "npm run lint && npm test && npm run test:bridge"
   },
-  "dependencies": { "ws": "8.23.1" },
+  "dependencies": {
+    "ws": "8.23.1"
+  },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "concurrently": "^9.2.5",
     "electron": "45.5.0",
     "eslint": "10.16.0",
     "globals": "17.14.0"

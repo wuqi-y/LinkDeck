@@ -42,11 +42,31 @@ test('cross-origin login, malformed JSON and oversized requests fail explicitly'
 test('all web assets resolve without build and arbitrary files are inaccessible', async () => {
   const files = await loadAssets();
   const handler = createHandler({ auth: new Auth({ clientToken: 'c'.repeat(43), webToken }), relay: { viewers: new Set() }, files });
-  for (const url of ['/', '/app.js', '/style.css', '/keyboard.mjs']) {
+  for (const url of ['/', '/app.js', '/style.css', '/console.css', '/keyboard.mjs', '/scrollback.mjs']) {
     const response = await request(handler, url);
     assert.equal(response.status, 200);
     assert.ok(response.body.length > 100);
     assert.match(response.headers['Content-Security-Policy'], /frame-ancestors 'none'/);
   }
   for (const url of ['/.env', '/../client/main.cjs', '/node_modules/ws/package.json']) assert.equal((await request(handler, url)).status, 404);
+  for (const [url, mime] of [['/logo.svg', 'image/svg+xml'], ['/logo.png', 'image/png']]) {
+    const response = await request(handler, url);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['Content-Type'], mime);
+  }
+});
+
+test('live reload is available only on development pages and uses their asset version', async () => {
+  const options = { files: await loadAssets() };
+  const normal = createHandler(options);
+  const dev = createHandler({ ...options, dev: true });
+  for (const route of ['/__dev/version', '/__dev/reload.js']) {
+    assert.equal((await request(normal, route)).status, 404);
+  }
+  assert.doesNotMatch((await request(normal, '/')).body, /__dev/);
+  const version = (await request(dev, '/__dev/version')).body;
+  assert.match(version, /^[a-f0-9]{64}$/);
+  assert.ok((await request(dev, '/')).body.includes(`data-version="${version}"`));
+  assert.match((await request(dev, '/__dev/reload.js')).body, /location\.reload/);
+  assert.equal((await request(dev, '/.env')).status, 404);
 });
