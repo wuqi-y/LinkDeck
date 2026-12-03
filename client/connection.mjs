@@ -9,7 +9,7 @@ export class Connection extends EventEmitter {
   constructor({ root, deviceId }) {
     super();
     Object.assign(this, { root, deviceId });
-    this.state = { relay: 'offline', bridge: 'offline', detail: '尚未连接', sessions: [], reconnecting: false };
+    this.state = { relay: 'offline', bridge: 'offline', detail: '尚未连接', sessions: [], pluginReports: [], reconnecting: false };
     this.running = false;
     this.generation = 0;
     this.retry = 0;
@@ -67,8 +67,11 @@ export class Connection extends EventEmitter {
           this.update({ relay: 'online', reconnecting: false, detail: 'Server 已连接' });
           this.startBridge();
           if (this.config.projectIds?.length || this.config.pluginIds?.length) {
-            this.agy = new AgyHost(this.config, msg => this.send(msg), agyDetail => this.update({ agyDetail }));
-            this.agy.start();
+            const agy = new AgyHost(this.config, msg => this.send(msg), (agyDetail, pluginReports = []) => {
+              if (this.agy === agy && generation === this.generation) this.update({ agyDetail, pluginReports });
+            });
+            this.agy = agy;
+            agy.start();
           }
         } else if (message.type === 'agy-call') {
           requireId(message.requestId);
@@ -183,7 +186,7 @@ export class Connection extends EventEmitter {
   stopAgy() {
     this.agy?.close();
     this.agy = null;
-    this.update({ agyDetail: '' });
+    this.update({ agyDetail: '', pluginReports: [] });
   }
 
   stop() {

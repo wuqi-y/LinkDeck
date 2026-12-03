@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0e13">
-  <title>Remote SSH</title>
+  <title>LinkDeck · 远程工作台</title>
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="apple-touch-icon" href="/logo.png">
   <link rel="stylesheet" href="/console.css">
@@ -18,12 +18,12 @@
       <div class="login-brand">
         <div class="wordmark">
           <span class="brand-mark" aria-hidden="true"></span>
-          <span>Remote SSH</span>
+          <span>LinkDeck</span>
         </div>
-        <span class="surface-badge">Web 控制台</span>
+        <span class="surface-badge">远程工作台</span>
       </div>
-      <h1>连接你的 Mac 终端</h1>
-      <p class="login-lead">安全接管 iTerm2 现有会话，在手机或浏览器实时查看并发送指令。</p>
+      <h1>随时接入你的本地工作台</h1>
+      <p class="login-lead">统一连接 Mac 上的 AI Agent、插件面板与终端会话，在手机或浏览器实时查看并远程协作。</p>
       <form id="login-form">
         <label for="web-token">Web 访问密钥</label>
         <div class="input-group">
@@ -39,9 +39,9 @@
       <details class="login-tips">
         <summary>首次使用指引</summary>
         <ol>
-          <li>在 Mac 上打开 Remote SSH 客户端并连接 Server。</li>
-          <li>确认 iTerm2 已启用 Python API 并至少打开一个标签页。</li>
-          <li>从服务器根目录的 <code>.env</code> 复制 <code>WEB_TOKEN</code> 登录。</li>
+          <li>在 Mac 上打开 LinkDeck 桌面端并连接中转服务。</li>
+          <li>按需授权 iTerm2 终端同步，或勾选共享 Antigravity 项目与插件。</li>
+          <li>从服务根目录的 <code>.env</code> 复制 <code>WEB_TOKEN</code> 登录工作台。</li>
         </ol>
       </details>
     </div>
@@ -56,7 +56,7 @@
         </button>
         <div class="wordmark desktop-brand">
           <span class="brand-mark" aria-hidden="true"></span>
-          <span>Remote SSH</span>
+          <span>LinkDeck</span>
         </div>
         <button type="button" id="mobile-session-trigger" class="mobile-session-trigger" aria-label="选择或切换终端会话">
           <span class="brand-mark mobile-trigger-mark" aria-hidden="true"></span>
@@ -65,6 +65,10 @@
         </button>
       </div>
       <div class="top-actions">
+        <nav class="mode-switcher" aria-label="切换工作区">
+          <span class="mode-tab active" aria-current="page">终端</span>
+          <a href="/agy" class="mode-tab mode-agent"><span class="mode-dot" aria-hidden="true"></span><span>Agent</span></a>
+        </nav>
         <span id="connection-status" class="status-pill connecting" role="status">连接中</span>
         <button type="button" id="shortcuts-open" class="btn-icon btn-ghost" aria-label="查看快捷键" title="快捷键速查 (?)">
           <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
@@ -73,7 +77,6 @@
           <svg class="icon icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           <svg class="icon icon-moon" viewBox="0 0 24 24" hidden><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
-        <a href="/agy" class="agy-link">Antigravity</a>
         <button type="button" id="logout" class="btn-ghost logout-btn" title="退出当前登录">
           <svg class="icon" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           <span class="logout-label">退出</span>
@@ -83,10 +86,10 @@
 
     <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
 
-    <aside id="sidebar" class="sidebar" aria-label="设备与会话列表">
+    <aside id="sidebar" class="sidebar" aria-label="设备与终端列表">
       <div class="sidebar-header">
         <div class="sidebar-title-row">
-          <h2>设备与会话</h2>
+          <h2>设备与终端</h2>
           <span id="device-count" class="count-chip">0 台</span>
         </div>
         <button type="button" id="drawer-close" class="btn-icon btn-ghost drawer-close" aria-label="关闭会话列表">

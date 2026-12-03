@@ -29,7 +29,7 @@ export class AgyHost {
     const names = new Map((await projects()).filter(p => this.projectIds.includes(p.id)).map(p => [p.id, p.name]));
     let socket;
     try {
-      this.chatDetail = '在 Mac Client 的「连接配置」中打开「允许手机新建和续聊」';
+      this.chatDetail = '在 LinkDeck 桌面端的「Agent」面板中打开「允许手机新建和续聊」';
       if (await sessionsEnabled(configDir)) {
         await installSidecar(configDir);
         socket = await endpoint(dataDir);
@@ -59,7 +59,13 @@ export class AgyHost {
         this.pluginDetail = [`已发现 ${this.plugins.items.size} 个共享插件面板`, ...errors].join(' · ');
       } else await this.refreshChats();
     } catch (error) {
-      if (plugins) { this.plugins.items.clear(); this.pluginDetail = '读取插件失败：' + error.message; }
+      if (plugins) {
+        this.plugins.items.clear();
+        this.pluginDetail = '读取插件失败：' + error.message;
+        this.plugins.reports = new Map(this.plugins.ids.map(id => [id, {
+          id, status: 'error', panelCount: 0, detail: this.pluginDetail.slice(0, 1200),
+        }]));
+      }
       else { this.chats.clear(); this.chatDetail = '读取会话失败：' + error.message; }
     }
     if (this.closed) return;
@@ -69,11 +75,13 @@ export class AgyHost {
     let detail = [this.chatDetail, this.pluginDetail].filter(Boolean).join(' · ');
     if (items.length > 512) detail += ' · 共享入口超过 512 个，仅展示前 512 个';
     const catalog = items.slice(0, 512).map(({ id, kind, title, project, projectId, updatedAt, writable, runStatus }) => ({ id, kind, title, project, projectId, updatedAt, writable, runStatus }));
-    const signature = JSON.stringify([catalog, detail]);
+    const reports = [...this.plugins.reports.values()];
+    const signature = JSON.stringify([catalog, detail, reports]);
     if (this.signature !== signature) {
       this.signature = signature;
       this.publish({ type: 'agy-catalog', items: catalog, chatDetail: this.chatDetail.slice(0, 800) });
-      this.status(detail);
+      // Capability diagnostics belong to the local selector, not the relay catalog.
+      this.status(detail, reports);
     }
     const timer = setTimeout(() => { this.timers.delete(timer); void this.poll(plugins); }, 4000);
     this.timers.add(timer);
@@ -158,7 +166,7 @@ export class AgyHost {
         } else {
           const socket = await endpoint(dataDir);
           // Recheck after probing: an old catalog or a still-running sidecar cannot grant a write.
-          if (!await sessionsEnabled(configDir)) throw new Error('Mac Client 已关闭「允许手机新建和续聊」');
+          if (!await sessionsEnabled(configDir)) throw new Error('LinkDeck 桌面端已关闭「允许手机新建和续聊」');
           if (!socket || this.closed) throw new Error('本机会话扩展未连接');
           // The project comes from the host catalog, never from the phone's arguments.
           const payload = { op, id: chat?.id };

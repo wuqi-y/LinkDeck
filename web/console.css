@@ -21,6 +21,11 @@
   --accent-soft: rgba(16, 185, 129, 0.14);
   --accent-border: rgba(52, 211, 153, 0.36);
 
+  --agent: #38bdf8;
+  --agent-bright: #7dd3fc;
+  --agent-soft: rgba(56, 189, 248, 0.13);
+  --agent-border: rgba(56, 189, 248, 0.34);
+
   --amber: #f59e0b;
   --amber-soft: rgba(245, 158, 11, 0.14);
   --amber-border: rgba(245, 158, 11, 0.34);
@@ -52,9 +57,12 @@
   --z-modal: 80;
   --z-toast: 100;
 
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --duration-fast: 150ms;
-  --duration-normal: 220ms;
+  --duration-normal: 240ms;
+  --duration-slow: 360ms;
 
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -91,6 +99,11 @@
   --accent-hover: #0b7d73;
   --accent-soft: rgba(13, 148, 136, 0.11);
   --accent-border: rgba(13, 148, 136, 0.34);
+
+  --agent: #0284c7;
+  --agent-bright: #0369a1;
+  --agent-soft: rgba(2, 132, 199, 0.10);
+  --agent-border: rgba(2, 132, 199, 0.30);
 
   --amber: #b45309;
   --amber-soft: rgba(245, 158, 11, 0.14);
@@ -208,6 +221,20 @@ button.primary:hover:not(:disabled),
 
 .btn-danger-subtle:hover:not(:disabled) {
   background: rgba(244, 63, 94, 0.22);
+}
+
+.btn-copied {
+  color: var(--accent-bright) !important;
+  border-color: var(--accent-border) !important;
+  background: var(--accent-soft) !important;
+}
+
+.btn-copied .icon {
+  animation: check-pop 280ms var(--ease-spring);
+}
+
+.theme-spin .icon {
+  animation: theme-spin 280ms var(--ease-spring);
 }
 
 :where(button, input, textarea, summary, [tabindex]):focus-visible {
@@ -368,6 +395,10 @@ button.primary .kbd,
   font: 500 12px/1.2 var(--sans);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  transition:
+    background-color var(--duration-normal) var(--ease-out),
+    border-color var(--duration-normal) var(--ease-out),
+    color var(--duration-normal) var(--ease-out);
 }
 
 .status-pill::before {
@@ -377,6 +408,17 @@ button.primary .kbd,
   border-radius: 50%;
   background: var(--text-muted);
   flex: none;
+  transition: background-color var(--duration-normal) var(--ease-out);
+}
+
+.status-pill.agent {
+  background: var(--agent-soft);
+  border-color: var(--agent-border);
+  color: var(--agent-bright);
+}
+
+.status-pill.agent::before {
+  background: var(--agent);
 }
 
 .status-pill.online,
@@ -431,6 +473,11 @@ button.primary .kbd,
   font-size: 13px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+  animation: slide-down var(--duration-normal) var(--ease-out);
+}
+
+.error.shake {
+  animation: shake-x 360ms var(--ease-out);
 }
 
 .toast-region {
@@ -459,7 +506,11 @@ button.primary .kbd,
   font-size: 12.5px;
   font-weight: 500;
   max-width: min(90vw, 420px);
-  animation: toast-in var(--duration-normal) var(--ease-out);
+  animation: toast-in var(--duration-normal) var(--ease-spring);
+}
+
+.toast.leaving {
+  animation: toast-out 180ms var(--ease-out) forwards;
 }
 
 .toast.success {
@@ -511,6 +562,104 @@ button.primary .kbd,
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes shake-x {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-5px);
+  }
+  40%,
+  80% {
+    transform: translateX(5px);
+  }
+}
+
+@keyframes flow-dash {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 200% 50%;
+  }
+}
+
+@keyframes theme-spin {
+  from {
+    transform: rotate(-28deg) scale(0.84);
+  }
+  to {
+    transform: rotate(0) scale(1);
+  }
+}
+
+@keyframes check-pop {
+  0% {
+    transform: scale(0.75);
+  }
+  50% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
   }
 }
 

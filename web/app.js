@@ -76,13 +76,25 @@ function vibrate(ms = 6) {
 function toast(message, tone = 'info') {
   const region = $('toast-region');
   region.replaceChildren();
+  clearTimeout(toastTimer);
   if (!message) return;
   const item = document.createElement('div');
   item.className = `toast ${tone}`;
   item.textContent = message;
   region.append(item);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { item.remove(); }, 2400);
+  toastTimer = setTimeout(() => {
+    item.classList.add('leaving');
+    setTimeout(() => { item.remove(); }, 180);
+  }, 2400);
+}
+
+function flashCopied(button) {
+  if (!button) return;
+  button.classList.remove('btn-copied');
+  void button.offsetWidth;
+  button.classList.add('btn-copied');
+  clearTimeout(button._copyTimer);
+  button._copyTimer = setTimeout(() => button.classList.remove('btn-copied'), 1200);
 }
 
 function setInputFeedback(message = '', autoClear = false) {
@@ -295,7 +307,7 @@ function renderCatalog(force = false) {
   let activeMatched = false;
 
   if (!devices.length) {
-    const empty = label('p', 'device-note', '暂无在线设备。请在 Mac 上打开 Remote SSH 客户端并连接到当前 Server。');
+    const empty = label('p', 'device-note', '暂无在线设备。请在 Mac 上打开 LinkDeck 客户端并连接到当前服务。');
     list.append(empty);
   }
 
@@ -390,7 +402,7 @@ function renderCatalog(force = false) {
     $('empty-title').textContent = totalSessions ? '请选择一个终端会话' : '等待 Mac 设备上线';
     $('empty-subtitle').textContent = totalSessions
       ? '从会话列表中点击任意 iTerm2 分屏即可实时查看屏幕输出。'
-      : '请先在 Mac 客户端点击「连接 Server」并授权 iTerm2。';
+      : '请先在 Mac 客户端点击「连接服务」并授权终端。';
     $('browse-sessions').hidden = !totalSessions;
   }
 }
@@ -768,8 +780,12 @@ $('login-form').addEventListener('submit', async event => {
     $('web-token').value = '';
     showWorkspace();
   } catch (error) {
-    $('login-error').textContent = error.message;
-    $('login-error').hidden = false;
+    const errEl = $('login-error');
+    errEl.textContent = error.message;
+    errEl.hidden = false;
+    errEl.classList.remove('shake');
+    void errEl.offsetWidth;
+    errEl.classList.add('shake');
   } finally {
     button.disabled = false;
     button.textContent = '登录工作台';
@@ -811,6 +827,10 @@ $('search-clear').addEventListener('click', () => {
 
 $('theme-toggle').addEventListener('click', () => {
   const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  const btn = $('theme-toggle');
+  btn.classList.remove('theme-spin');
+  void btn.offsetWidth;
+  btn.classList.add('theme-spin');
   applyTheme(next);
   writePref(STORAGE_KEYS.theme, next);
   toast(next === 'light' ? '已切换为浅色主题' : '已切换为深色主题');
@@ -856,6 +876,7 @@ $('copy-screen').addEventListener('click', async () => {
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
+    flashCopied($('copy-screen'));
     toast('已复制当前终端屏幕内容', 'success');
   } catch {
     notice('浏览器禁止剪贴板写入，请手动选中终端文本复制');

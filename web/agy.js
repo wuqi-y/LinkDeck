@@ -616,6 +616,10 @@ function theme(value) {
 try { theme(localStorage.getItem('remote-ssh-theme')); }
 catch { theme('dark'); }
 $('theme-toggle').onclick = () => {
+  const btn = $('theme-toggle');
+  btn.classList.remove('theme-spin');
+  void btn.offsetWidth;
+  btn.classList.add('theme-spin');
   theme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   try { localStorage.setItem('remote-ssh-theme', document.documentElement.dataset.theme); }
   catch { error('主题已切换；此浏览器无法保存偏好'); }

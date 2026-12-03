@@ -20,7 +20,7 @@ async function optionalJson(file) {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-export async function installedPlugins(dir = configDir, selected) {
+export async function installedPlugins(dir = configDir, selected, onError) {
   if (selected && !selected.length) return [];
   const base = join(dir, 'plugins');
   let folders;
@@ -31,12 +31,19 @@ export async function installedPlugins(dir = configDir, selected) {
   for (const folder of folders) {
     const id = folder.name;
     if (!folder.isDirectory() || (selected && !selected.includes(id)) || settings?.plugins?.[id]?.enabled === false) continue;
-    const root = join(base, id);
-    const manifest = await optionalJson(join(root, 'plugin.json'));
-    if (!manifest || settings?.plugins?.[manifest.name]?.enabled === false) continue;
-    const config = await optionalJson(join(root, 'mcp_config.json'));
-    if (config?.mcpServers) result.push({ id, root, name: String(manifest.displayName || manifest.name || id).slice(0, 200),
-      version: manifest.version, servers: config.mcpServers });
+    try {
+      const root = join(base, id);
+      const manifest = await optionalJson(join(root, 'plugin.json'));
+      if (!manifest || settings?.plugins?.[manifest.name]?.enabled === false) continue;
+      const config = await optionalJson(join(root, 'mcp_config.json'));
+      if (config?.mcpServers) result.push({ id, root, name: String(manifest.displayName || manifest.name || id).slice(0, 200),
+        version: manifest.version, servers: config.mcpServers });
+    } catch (error) {
+      // Discovery can isolate a broken plugin only when its caller surfaces the
+      // failure. Selection validation and tool authorization remain fail-closed.
+      if (!onError) throw error;
+      onError(id, error);
+    }
   }
   return result.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -100,6 +107,7 @@ export class PluginPanels {
     Object.assign(this, { ids, dir, data, projectIds });
     this.servers = new Map();
     this.items = new Map();
+    this.reports = new Map();
   }
 
   async stamp(plugin, config) {
@@ -118,7 +126,7 @@ export class PluginPanels {
         const selected = this.projectIds.length ? (await projects(this.dir)).filter(p => this.projectIds.includes(p.id)) : [];
         return { roots: selected.flatMap(p => p.roots.map(root => ({ uri: pathToFileURL(root).href, name: p.name }))) };
       });
-      if (this.closed) { await client.close(); return []; }
+      if (this.closed) { await client.close(); return { entries: [], detail: '' }; }
       server = { stamp, client, pages: new Map() };
       this.servers.set(key, server);
     }
@@ -137,7 +145,13 @@ export class PluginPanels {
       entries.push({ id, kind: 'plugin', title: String(title).slice(0, 256), project: plugin.name,
         writable: true, key, server, pluginId: plugin.id, serverName: name, entry: tool, uri });
     }
-    return entries;
+    const capabilities = server.client.getServerCapabilities();
+    let detail = '';
+    if (!capabilities?.tools) detail = '未提供 MCP 面板入口工具';
+    else if (!capabilities.resources) detail = '仅提供 MCP 工具，未提供面板资源';
+    else if (!tools.length) detail = '未发现启用的 MCP 工具';
+    else if (!entries.length) detail = '未声明当前宿主可共享的 MCP Apps 面板入口';
+    return { entries, detail };
   }
 
   async drop(key) {
@@ -149,21 +163,47 @@ export class PluginPanels {
 
   async refresh() {
     const next = new Map(), active = new Set(), errors = [];
-    const plugins = await installedPlugins(this.dir, this.ids);
-    for (const plugin of plugins) for (const [name, config] of Object.entries(plugin.servers)) {
-      if (this.closed) return [];
-      if (!isLocalServer(config)) continue;
-      const key = JSON.stringify([plugin.id, name]);
-      active.add(key);
-      try {
-        for (const entry of await this.updateServer(plugin, name, config, key)) next.set(entry.id, entry);
-      } catch (error) {
-        await this.drop(key);
-        errors.push(plugin.name + ' / ' + name + '：' + error.message);
+    const reports = new Map(this.ids.map(id => [id, {
+      id, status: 'unavailable', panelCount: 0, detail: '插件已停用、卸载或不再声明 MCP 服务',
+    }]));
+    const plugins = await installedPlugins(this.dir, this.ids, (id, error) => {
+      const detail = '读取插件配置失败：' + error.message;
+      reports.set(id, { id, status: 'error', panelCount: 0, detail: detail.slice(0, 1200) });
+      errors.push(id + '：' + detail);
+    });
+    for (const plugin of plugins) {
+      const reasons = [];
+      let panelCount = 0, failed = false;
+      for (const [name, config] of Object.entries(plugin.servers)) {
+        if (this.closed) return [];
+        if (!isLocalServer(config)) {
+          const reason = config?.disabled ? 'MCP 服务已停用'
+            : config?.url || config?.serverUrl ? '当前仅支持本地 stdio MCP 服务' : '未配置本地 MCP 启动命令';
+          reasons.push(name + '：' + reason);
+          continue;
+        }
+        const key = JSON.stringify([plugin.id, name]);
+        active.add(key);
+        try {
+          const { entries, detail } = await this.updateServer(plugin, name, config, key);
+          for (const entry of entries) next.set(entry.id, entry);
+          panelCount += entries.length;
+          if (detail) reasons.push(name + '：' + detail);
+        } catch (error) {
+          await this.drop(key);
+          failed = true;
+          reasons.push(name + '：检测失败，' + error.message);
+          errors.push(plugin.name + ' / ' + name + '：' + error.message);
+        }
       }
+      if (!Object.keys(plugin.servers).length) reasons.push('未配置 MCP 服务');
+      // Derive capability reports from this same discovery pass; the settings UI
+      // must not create a second MCP connection just to inspect a checkbox.
+      const status = panelCount ? (failed ? 'partial' : 'ready') : (failed ? 'error' : 'unsupported');
+      reports.set(plugin.id, { id: plugin.id, status, panelCount, detail: reasons.join('；').slice(0, 1200) });
     }
     for (const key of this.servers.keys()) if (!active.has(key)) await this.drop(key);
-    if (!this.closed) this.items = next;
+    if (!this.closed) { this.items = next; this.reports = reports; }
     return errors;
   }
 
@@ -212,6 +252,7 @@ export class PluginPanels {
   async close() {
     this.closed = true;
     this.items.clear();
+    this.reports.clear();
     await Promise.all([...this.servers.keys()].map(key => this.drop(key)));
   }
 }

@@ -61,8 +61,8 @@ async function bootstrap() {
   function openWindow() {
     if (window) { window.show(); return; }
     window = new BrowserWindow({
-      width: 960, height: 700, minWidth: 640, minHeight: 540,
-      title: 'Remote SSH · Client', backgroundColor: '#0b0e13',
+      width: 1040, height: 720, minWidth: 740, minHeight: 560,
+      title: 'LinkDeck · Mac 桥接端', backgroundColor: '#0b0e13',
       icon: iconPath,
       ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 16 } } : {}),
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
