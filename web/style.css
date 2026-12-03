@@ -1174,3 +1174,5 @@
     align-items: flex-start;
   }
 }
+
+.agy-link { color: var(--text); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }

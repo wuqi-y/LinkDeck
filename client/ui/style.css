@@ -450,3 +450,44 @@ h2 {
     min-height: 320px;
   }
 }
+
+:is(#agy-projects, #agy-plugins) { display: grid; gap: 6px; margin: 8px 0; }
+:is(#agy-projects, #agy-plugins) label { display: flex; align-items: center; gap: 6px; }
+:is(#agy-projects, #agy-plugins) input { width: auto; height: auto; }
+#agy-detail { font-size: 12px; }
+
+.session-permission {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 14px 0;
+}
+.session-permission label {
+  margin: 0;
+  cursor: pointer;
+}
+.session-permission small { grid-column: 1 / -1; color: var(--text-secondary); }
+.session-permission small.error { color: var(--danger); margin: 0; }
+#session-write {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  padding: 2px;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-interactive);
+  cursor: pointer;
+}
+#session-write::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+#session-write:checked { background: var(--accent); }
+#session-write:checked::before { transform: translateX(14px); background: var(--text-on-accent); }
+#session-write:disabled { cursor: wait; opacity: .55; }

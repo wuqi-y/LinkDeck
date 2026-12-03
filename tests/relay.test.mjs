@@ -131,3 +131,118 @@ test('another viewer joining a watched session does not lose the owner or its su
   assert.deepEqual(host.last('watch').sessionIds, ['s1']);
   assert.equal(relay.owners.get(relay.key(viewer)), viewer);
 });
+
+test('agy is independent of terminal readiness and enforces its attachment, write lease and revocation', t => {
+  const { relay, device, host, viewer, socket } = fixture(t);
+  const item = { id: 's1', kind: 'chat', project: 'test', title: 'Agy', writable: true };
+  const web = msg => relay.handleViewer(viewer, raw(msg));
+  const target = { deviceId: 'mac1', sessionId: 's1' };
+  relay.handleDevice(device, raw({ type: 'agy-catalog', items: [item] }));
+  web({ type: 'attach', provider: 'agy', ...target });
+  relay.handleDevice(device, raw({ type: 'status', status: 'error', detail: 'iTerm2 offline' }));
+  assert.equal(viewer.sessionId, 's1');
+  assert.deepEqual(host.last('watch').sessionIds, []);
+  const call = { type: 'agy-call', ...target, op: 'message', args: { text: '你好' }, requestId: 'send' };
+  assert.throws(() => web(call), /控制权/);
+  web({ type: 'control', acquire: true, ...target });
+  assert.throws(() => web({ ...call, sessionId: 'other' }), /改变/);
+  assert.throws(() => web({ type: 'input', requestId: 'raw', text: 'test' }), /未知/);
+  web(call);
+  const command = host.last('agy-call');
+  assert.equal(command.args.text, '你好');
+  relay.handleDevice(device, raw({ type: 'agy-result', requestId: command.requestId, value: { delivered: true } }));
+  assert.equal(socket.last('agy-result').value.delivered, true);
+  // Stopping takes the same exclusive lease as sending, and never forwards without it.
+  relay.handleViewer(viewer, raw({ type: 'control', acquire: false, ...target }));
+  assert.throws(() => web({ ...call, op: 'stop', args: {}, requestId: 'halt' }), /控制权/);
+  web({ ...call, op: 'stop', args: {}, requestId: 'halt', acquire: true });
+  assert.equal(host.last('agy-call').op, 'stop');
+  assert.equal(relay.owners.get(relay.key(viewer)), viewer);
+  web({ ...call, op: 'history', args: {}, requestId: 'read' });
+  const read = host.last('agy-call');
+  relay.handleDevice(device, raw({ type: 'agy-catalog', items: [] }));
+  relay.handleDevice(device, raw({ type: 'agy-result', requestId: read.requestId, value: 'private' }));
+  assert.equal(viewer.sessionId, null);
+  assert.equal(relay.owners.size, 0);
+  assert.ok(!socket.messages.some(m => m.value === 'private'));
+});
+
+test('plugin pages and dynamic tools require the lease on their attached entry', t => {
+  const { relay, device, host, viewer } = fixture(t);
+  const item = { id: 'panel-a', kind: 'plugin', project: 'App', title: 'Dashboard', writable: true };
+  const target = { deviceId: device.id, sessionId: item.id };
+  const web = msg => relay.handleViewer(viewer, raw(msg));
+  relay.handleDevice(device, raw({ type: 'agy-catalog', items: [item] }));
+  web({ type: 'attach', provider: 'agy', ...target });
+  const call = { type: 'agy-call', ...target, op: 'tool', args: { name: 'fresh_tool' }, requestId: 'run' };
+  for (const op of ['panel', 'tools', 'tool', 'launch']) assert.throws(() => web({ ...call, op }), /控制权/);
+  web({ type: 'control', acquire: true, ...target });
+  assert.throws(() => web({ ...call, sessionId: 'panel-b' }), /改变/);
+  web(call);
+  assert.equal(host.last('agy-call').args.name, 'fresh_tool');
+  relay.handleDevice(device, raw({ type: 'agy-catalog', items: [] }));
+  assert.equal(viewer.sessionId, null);
+  assert.equal(relay.pending.size, 0);
+});
+
+test('usage reads use the shared attachment without acquiring a write lease', t => {
+  const { relay, device, host, viewer, socket } = fixture(t);
+  const item = { id: 'project.usage', kind: 'project', project: 'test', title: '新建会话', writable: false };
+  relay.handleDevice(device, raw({ type: 'agy-catalog', items: [item] }));
+  const target = { deviceId: device.id, sessionId: item.id };
+  relay.handleViewer(viewer, raw({ type: 'attach', provider: 'agy', ...target }));
+  const call = { type: 'agy-call', ...target, op: 'usage', args: { refresh: true }, requestId: 'usage' };
+  assert.throws(() => relay.handleViewer(viewer, raw({ ...call, sessionId: 'other' })), /改变/);
+  relay.handleViewer(viewer, raw(call));
+  assert.equal(relay.owners.size, 0);
+  const command = host.last('agy-call');
+  assert.equal(command.op, 'usage');
+  assert.deepEqual(command.args, { refresh: true });
+  relay.handleDevice(device, raw({ type: 'agy-result', requestId: command.requestId, value: { groups: [] } }));
+  assert.deepEqual(socket.last('agy-result').value, { groups: [] });
+});
+
+test('file contents are requested on demand and returned only to the requesting viewer', t => {
+  const { relay, device, host, viewer, socket } = fixture(t);
+  const item = { id: 'chat.files', kind: 'chat', project: 'test', title: 'Files', writable: false };
+  relay.handleDevice(device, raw({ type: 'agy-catalog', items: [item] }));
+  const target = { deviceId: device.id, sessionId: item.id };
+  const otherSocket = new Socket(), other = relay.addViewer(otherSocket, 'second');
+  for (const page of [viewer, other]) relay.handleViewer(page, raw({ type: 'attach', provider: 'agy', ...target }));
+  assert.equal(host.last('agy-call'), undefined);
+  relay.handleViewer(viewer, raw({ type: 'agy-call', ...target, op: 'file', args: { path: 'src/a.ts', view: 'diff' }, requestId: 'file' }));
+  const command = host.last('agy-call');
+  assert.equal(relay.owners.size, 0);
+  assert.equal(command.op, 'file');
+  relay.handleDevice(device, raw({ type: 'agy-result', requestId: command.requestId, value: { content: 'source', diff: '+source' } }));
+  assert.equal(socket.last('agy-result').value.content, 'source');
+  assert.equal(otherSocket.last('agy-result'), undefined);
+  assert.doesNotMatch(JSON.stringify(relay.catalog()), /source/);
+  const args = { path: 'image.png', view: 'preview', offset: 196608, version: 'a'.repeat(64) };
+  relay.handleViewer(viewer, raw({ type: 'agy-call', ...target, op: 'file', args, requestId: 'chunk' }));
+  const chunk = host.last('agy-call');
+  assert.deepEqual(chunk.args, args);
+  relay.handleDevice(device, raw({ type: 'agy-result', requestId: chunk.requestId, value: { data: 'AP8B' } }));
+  assert.equal(socket.last('agy-result').value.data, 'AP8B');
+  assert.equal(otherSocket.last('agy-result'), undefined);
+});
+
+test('sending from a project acquires control atomically and follows readiness changes without reattaching', t => {
+  const { relay, device, host, viewer, socket } = fixture(t);
+  const other = relay.addViewer(new Socket(), 'second');
+  const project = { id: 'project.test', project: 'empty', projectId: 'test', title: '新建会话', kind: 'project', writable: false };
+  const target = { sessionId: project.id, deviceId: device.id };
+  const publish = writable => relay.handleDevice(device, raw({ type: 'agy-catalog', items: [{ ...project, writable }], chatDetail: writable ? '就绪' : '未启用' }));
+  publish(false);
+  for (const page of [viewer, other]) relay.handleViewer(page, raw({ type: 'attach', provider: 'agy', ...target }));
+  const create = { ...target, type: 'agy-call', requestId: 'new-chat', op: 'create', acquire: true, args: { text: 'first' } };
+  assert.throws(() => relay.handleViewer(viewer, raw(create)), /无法投递/);
+  publish(true);
+  assert.equal(socket.last('catalog').devices[0].chatDetail, '就绪');
+  relay.handleViewer(viewer, raw(create));
+  assert.equal(host.last('agy-call').sessionId, project.id);
+  assert.throws(() => relay.handleViewer(other, raw(create)), /控制权/);
+  relay.handleViewer(viewer, raw({ type: 'detach' }));
+  relay.handleViewer(other, raw(create));
+  assert.equal(other.sessionId, project.id);
+});

@@ -1,0 +1,40 @@
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { ipcDir, privateDirectory } from './ipc.mjs';
+import { cancelCascade, createConversation, deleteQueuedMessage, modelOptions, probeRuntime, queuedMessages, sendMessage, stepActivity } from './message.mjs';
+
+await privateDirectory(true);
+const server = createServer(socket => {
+  let input = '';
+  socket.setEncoding('utf8');
+  socket.on('error', () => socket.destroy());
+  socket.setTimeout(40_000, () => socket.destroy());
+  const receive = async chunk => {
+    input += chunk;
+    if (Buffer.byteLength(input) > 100_000) { socket.destroy(); return; }
+    if (!input.includes('\n')) return;
+    socket.off('data', receive);
+    try {
+      const message = JSON.parse(input);
+      let value;
+      if (message.ping === true) {
+        await probeRuntime();
+        value = { userTurns: true, create: true, dataDir: process.env.ANTIGRAVITY_APP_DATA_DIR };
+      } else if (message.op === 'create') value = await createConversation(message);
+      else if (message.op === 'message') value = await sendMessage(message);
+      else if (message.op === 'stop') value = await cancelCascade(message);
+      else if (message.op === 'queue') value = await queuedMessages(message);
+      else if (message.op === 'dequeue') value = await deleteQueuedMessage(message);
+      else if (message.op === 'activity') value = await stepActivity(message);
+      else if (message.op === 'models') value = await modelOptions(process.env, fetch, message);
+      else throw new Error('不支持的会话操作');
+      socket.end(JSON.stringify({ ok: true, value }));
+    } catch (error) {
+      socket.end(JSON.stringify({ error: error.message.slice(0, 250) }));
+    }
+  };
+  socket.on('data', receive);
+});
+server.maxConnections = 16;
+server.listen(join(ipcDir, process.pid + '.sock'));
+process.once('SIGTERM', () => server.close());

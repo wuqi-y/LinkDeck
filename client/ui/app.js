@@ -192,6 +192,7 @@ function render(state, initialize = false) {
     element.className = `status-pill ${pillClass(value)}`;
   }
 
+  $('agy-detail').textContent = state.agyDetail || '';
   updatePipeline(state);
   $('detail').textContent = state.detail;
   $('disconnect').disabled = state.relay === 'offline' && !state.reconnecting;
@@ -220,6 +221,8 @@ async function submitConnect() {
     () => api.connect({
       serverUrl: $('server-url').value.trim(),
       name: $('device-name').value.trim(),
+      projectIds: [...$('agy-projects').querySelectorAll('input:checked')].map(input => input.value),
+      pluginIds: [...$('agy-plugins').querySelectorAll('input:checked')].map(input => input.value),
       token: $('client-token').value.trim(),
     }),
     true,
@@ -311,4 +314,89 @@ document.addEventListener('keydown', event => {
 
 applyTheme(readTheme());
 api.onState(state => render(state));
-call(() => api.getState(), true);
+async function loadChoices(container, list, saved, emptyText) {
+  const result = await list();
+  if (!result.ok) throw new Error(result.error);
+  const labels = result.value.map(({ id, name }) => {
+    const label = document.createElement('label'), input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = id;
+    input.checked = saved === null || saved.includes(id);
+    label.append(input, document.createTextNode(' ' + name));
+    return label;
+  });
+  container.replaceChildren(...labels);
+  if (!labels.length) container.textContent = emptyText;
+}
+
+const pluginChoices = $('agy-plugins');
+$('plugin-sharing').addEventListener('toggle', async () => {
+  if (!$('plugin-sharing').open || !latestState) return;
+  const saved = pluginChoices.childElementCount
+    ? [...pluginChoices.querySelectorAll('input:checked')].map(input => input.value)
+    : latestState.config.pluginIds;
+  try { await loadChoices(pluginChoices, api.plugins, saved, '未发现声明 MCP 服务的本地插件'); }
+  catch (err) { report(err.message); }
+});
+// The sidecar preference belongs to Antigravity. Read it again when returning from that app.
+const sessionWrite = $('session-write');
+const sessionNote = $('session-write-note');
+let savingSessions = false;
+let sessionRead = 0;
+
+function showSessionSetting(enabled) {
+  sessionWrite.checked = enabled;
+  sessionNote.classList.remove('error');
+  sessionNote.textContent = enabled ? '已允许。Antigravity 扩展就绪后，手机即可发送消息。' : '已关闭。手机可查看已共享项目的会话历史。';
+  sessionWrite.disabled = false;
+}
+
+async function readSessionSetting() {
+  if (savingSessions) return;
+  const revision = ++sessionRead;
+  try {
+    const result = await api.sessionsEnabled();
+    if (revision !== sessionRead) return;
+    if (!result.ok) throw new Error(result.error);
+    showSessionSetting(result.value);
+  } catch (error) {
+    if (revision !== sessionRead) return;
+    sessionWrite.disabled = true;
+    sessionNote.classList.add('error');
+    sessionNote.textContent = '读取会话设置失败：' + error.message;
+  }
+}
+
+sessionWrite.addEventListener('change', async () => {
+  const enabled = sessionWrite.checked;
+  ++sessionRead;
+  savingSessions = sessionWrite.disabled = true;
+  sessionNote.textContent = '正在保存…';
+  try {
+    const result = await api.setSessionsEnabled(enabled);
+    if (!result.ok) throw new Error(result.error);
+    showSessionSetting(result.value);
+  } catch (error) {
+    savingSessions = false;
+    await readSessionSetting();
+    sessionNote.classList.add('error');
+    sessionNote.textContent = '保存会话设置失败：' + error.message;
+  } finally { savingSessions = false; }
+});
+
+window.addEventListener('focus', readSessionSetting);
+void readSessionSetting();
+
+async function initialize() {
+  $('connect').disabled = true;
+  try {
+    if (!await call(() => api.getState(), true)) return;
+    const { projectIds, pluginIds } = latestState.config;
+    await Promise.all([
+      loadChoices($('agy-projects'), api.projects, projectIds, '未发现本地 Antigravity 项目'),
+      loadChoices($('agy-plugins'), api.plugins, pluginIds, '未发现声明 MCP 服务的本地插件'),
+    ]);
+    $('connect').disabled = false;
+  } catch (error) { report('读取 Antigravity 共享选项失败：' + error.message); }
+}
+initialize();

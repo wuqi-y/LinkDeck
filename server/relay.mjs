@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_FRAME_BYTES, parseMessage, requireId, requireString, validateInput, validateScreen, validateSessions } from '../shared/protocol.mjs';
 
+import { agyCatalog, checkAgyCall } from '../shared/agy.mjs';
+
 // Nothing is persisted here: the host owns the sessions and reconnect supplies fresh state.
 export class Relay {
   constructor() {
@@ -21,7 +23,7 @@ export class Relay {
   }
 
   catalog() {
-    return { type: 'catalog', devices: [...this.devices.values()].map(({ id, name, status, detail, sessions }) => ({ id, name, status, detail, sessions })) };
+    return { type: 'catalog', devices: [...this.devices.values()].map(({ id, name, status, detail, sessions, agy, chatDetail }) => ({ id, name, status, detail, sessions, ...(agy && { agy, chatDetail }) })) };
   }
 
   broadcastCatalog() {
@@ -77,27 +79,34 @@ export class Relay {
     }
   }
 
-  key(viewer) { return `${viewer.deviceId}/${viewer.sessionId}`; }
+  key(viewer) { return `${viewer.deviceId}/${viewer.provider || 'terminal'}/${viewer.sessionId}`; }
 
   syncWatches(deviceId) {
     const device = this.devices.get(deviceId);
     if (!device) return;
-    const ids = [...new Set([...this.viewers].filter(v => v.deviceId === deviceId && v.sessionId).map(v => v.sessionId))];
+    const ids = [...new Set([...this.viewers].filter(v => v.deviceId === deviceId && v.provider !== 'agy' && v.sessionId).map(v => v.sessionId))];
     this.send(device.socket, { type: 'watch', sessionIds: ids });
   }
 
   broadcastControl(key) {
     const owner = this.owners.get(key);
     for (const viewer of this.viewers) if (this.key(viewer) === key) {
-      this.send(viewer.socket, { type: 'control', owned: owner === viewer, busy: Boolean(owner && owner !== viewer) });
+      this.send(viewer.socket, { type: 'control', deviceId: viewer.deviceId, sessionId: viewer.sessionId, owned: owner === viewer, busy: Boolean(owner && owner !== viewer) });
     }
   }
 
   detach(viewer, reason) {
     const key = this.key(viewer), deviceId = viewer.deviceId;
     if (this.owners.get(key) === viewer) this.owners.delete(key);
+    if (viewer.provider === 'agy') {
+      // A revoked subscription must not receive a late history page or plugin result.
+      for (const [id, req] of this.pending) if (req.viewer === viewer && req.agy) {
+        this.finish(id, '共享入口已断开，已执行的操作请在本机确认');
+      }
+    }
     viewer.deviceId = null;
     viewer.sessionId = null;
+    viewer.provider = null;
     this.broadcastControl(key);
     if (deviceId) this.syncWatches(deviceId);
     if (reason) this.send(viewer.socket, { type: 'detached', reason });
@@ -105,11 +114,14 @@ export class Relay {
 
   handleViewer(viewer, raw) {
     const message = parseMessage(raw);
+    if (message.type === 'list') { this.send(viewer.socket, this.catalog()); return; }
     if (message.type === 'attach') {
       const device = this.devices.get(requireId(message.deviceId, '设备 ID'));
       const sessionId = requireId(message.sessionId, '会话 ID');
-      if (!device || device.status !== 'ready' || !device.sessions.some(s => s.id === sessionId)) throw new Error('会话不可用');
+      const agy = message.provider === 'agy';
+      if (!(agy ? device?.agy?.some(s => s.id === sessionId) : device?.status === 'ready' && device.sessions.some(s => s.id === sessionId))) throw new Error('会话不可用');
       this.detach(viewer);
+      viewer.provider = agy ? 'agy' : 'terminal';
       viewer.deviceId = device.id;
       viewer.sessionId = sessionId;
       this.send(viewer.socket, { type: 'attached', deviceId: device.id, sessionId });
@@ -119,9 +131,11 @@ export class Relay {
     }
     if (message.type === 'detach') { this.detach(viewer); return; }
     const device = this.devices.get(viewer.deviceId);
-    if (!device || device.status !== 'ready' || !viewer.sessionId) throw new Error('请先连接一个可用会话');
+    const agy = viewer.provider === 'agy';
+    if (!device || (!agy && device.status !== 'ready') || !viewer.sessionId) throw new Error('请先连接一个可用会话');
     const key = this.key(viewer);
     if (message.type === 'control') {
+      if (agy && (message.deviceId !== viewer.deviceId || message.sessionId !== viewer.sessionId)) throw new Error('共享入口已改变');
       if (typeof message.acquire !== 'boolean') throw new Error('控制请求无效');
       if (message.acquire) {
         if (this.owners.has(key) && this.owners.get(key) !== viewer) throw new Error('另一个页面正在控制此会话');
@@ -130,35 +144,58 @@ export class Relay {
       this.broadcastControl(key);
       return;
     }
-    if (message.type !== 'input') throw new Error('未知的 Web 消息');
-    if (this.owners.get(key) !== viewer) throw new Error('当前页面没有输入控制权');
-    const text = validateInput(message.text), requestId = requireId(message.requestId, '请求 ID');
+    let command, write;
+    if (agy && message.type === 'agy-call') {
+      const item = device.agy?.find(s => s.id === viewer.sessionId);
+      if (!item || message.sessionId !== item.id || message.deviceId !== device.id) throw new Error('共享入口已改变');
+      write = checkAgyCall(item, message.op, message.args);
+      command = { type: 'agy-call', op: message.op, args: message.args || {} };
+    } else if (!agy && message.type === 'input') {
+      write = true;
+      command = { type: 'input', text: validateInput(message.text) };
+    } else throw new Error('未知的 Web 消息');
+    const requestId = requireId(message.requestId, '请求 ID');
     if ([...this.pending.values()].filter(r => r.viewer === viewer).length >= 32) throw new Error('输入过快，请等待前一条结果');
     if ([...this.pending.values()].some(r => r.viewer === viewer && r.requestId === requestId)) throw new Error('重复的输入请求');
+    if (write && this.owners.get(key) !== viewer) {
+      // Typing in a chat acquires the same exclusive lease as the explicit control button.
+      if (!agy || !['message', 'create', 'stop', 'dequeue'].includes(command.op) || message.acquire !== true || this.owners.has(key)) {
+        throw new Error('当前页面没有输入控制权');
+      }
+      this.owners.set(key, viewer);
+      this.broadcastControl(key);
+    }
     const id = randomUUID();
-    const timer = setTimeout(() => this.finish(id, '输入确认超时，执行结果未知；请先查看终端'), 10_000);
+    const timer = setTimeout(() => this.finish(id, '确认超时，执行结果未知；请查看原会话'), agy ? 190_000 : 10_000);
     timer.unref?.();
-    this.pending.set(id, { viewer, device, requestId, sessionId: viewer.sessionId, timer });
-    if (!this.send(device.socket, { type: 'input', requestId: id, sessionId: viewer.sessionId, text })) {
+    this.pending.set(id, { viewer, device, requestId, sessionId: viewer.sessionId, timer, agy });
+    if (!this.send(device.socket, { ...command, requestId: id, sessionId: viewer.sessionId })) {
       this.finish(id, '宿主连接不可用，输入未发送');
     }
   }
 
-  finish(id, error) {
+  finish(id, error, value) {
     const request = this.pending.get(id);
     if (!request) return;
     clearTimeout(request.timer);
     this.pending.delete(id);
-    this.send(request.viewer.socket, { type: 'input-result', requestId: request.requestId, error: error || null });
+    this.send(request.viewer.socket, { type: request.agy ? 'agy-result' : 'input-result', requestId: request.requestId, error: error || null, value });
   }
 
   handleDevice(device, raw) {
     if (this.devices.get(device.id) !== device) throw new Error('设备连接已过期');
     const message = parseMessage(raw);
-    if (message.type === 'sessions') {
+    if (message.type === 'agy-catalog') {
+      device.agy = agyCatalog(message.items);
+      device.chatDetail = requireString(message.chatDetail ?? '', '会话状态', 800, 0);
+      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'agy' && !device.agy.some(s => s.id === viewer.sessionId)) {
+        this.detach(viewer, '共享入口已关闭');
+      }
+      this.broadcastCatalog();
+    } else if (message.type === 'sessions') {
       const sessions = validateSessions(message.sessions);
       device.sessions = sessions;
-      for (const viewer of this.viewers) if (viewer.deviceId === device.id && !sessions.some(s => s.id === viewer.sessionId)) {
+      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider !== 'agy' && !sessions.some(s => s.id === viewer.sessionId)) {
         this.detach(viewer, '此 iTerm2 会话已关闭');
       }
       this.broadcastCatalog();
@@ -168,22 +205,23 @@ export class Relay {
       device.detail = requireString(message.detail ?? '', '状态说明', 1000, 0);
       if (device.status !== 'ready') {
         device.sessions = [];
-        for (const viewer of this.viewers) if (viewer.deviceId === device.id) this.detach(viewer, device.detail || 'iTerm2 尚未就绪');
+        for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider !== 'agy') this.detach(viewer, device.detail || 'iTerm2 尚未就绪');
       }
       this.broadcastCatalog();
     } else if (message.type === 'screen') {
       const screen = validateScreen(message);
-      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.sessionId === screen.sessionId) {
+      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider !== 'agy' && viewer.sessionId === screen.sessionId) {
         this.send(viewer.socket, { ...screen, deviceId: device.id });
       }
-    } else if (message.type === 'input-result') {
+    } else if (message.type === 'input-result' || message.type === 'agy-result') {
       const id = requireId(message.requestId, '请求 ID');
       const error = message.error == null ? null : requireString(message.error, '输入错误', 1000);
-      if (this.pending.get(id)?.device === device) this.finish(id, error);
+      const pending = this.pending.get(id);
+      if (pending?.device === device && pending.agy === (message.type === 'agy-result')) this.finish(id, error, pending.agy ? message.value : undefined);
     } else if (message.type === 'session-error') {
       const sessionId = requireId(message.sessionId, '会话 ID');
       const error = requireString(message.error, '会话错误', 1000);
-      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.sessionId === sessionId) {
+      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider !== 'agy' && viewer.sessionId === sessionId) {
         this.detach(viewer, error);
       }
       device.sessions = device.sessions.filter(session => session.id !== sessionId);

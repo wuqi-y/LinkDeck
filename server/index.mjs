@@ -54,12 +54,15 @@ server.on('upgrade', (request, socket, head) => {
         }
       } catch (error) {
         if (viewer) {
-          let requestId = null;
+          let requestId = null, responseType = 'input-result';
           try {
             const message = parseMessage(raw.toString());
-            if (message.type === 'input') requestId = requireId(message.requestId);
+            if (['input', 'agy-call'].includes(message.type)) {
+              requestId = requireId(message.requestId);
+              if (message.type === 'agy-call') responseType = 'agy-result';
+            }
           } catch { /* A malformed envelope cannot safely correlate an input response. */ }
-          relay.send(ws, requestId ? { type: 'input-result', requestId, error: error.message } : { type: 'error', error: error.message });
+          relay.send(ws, requestId ? { type: responseType, requestId, error: error.message } : { type: 'error', error: error.message });
         }
         else ws.close(1008, error.message.slice(0, 35));
       }

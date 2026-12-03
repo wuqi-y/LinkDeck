@@ -33,6 +33,17 @@ async function bootstrap() {
     serverUrl: saved.serverUrl || process.env.CLIENT_SERVER_URL || 'http://127.0.0.1:8787',
     name: saved.name || os.hostname(),
   };
+  const { configDir, projects } = await import('./agy/store.mjs');
+  const { sessionsEnabled, setSessionsEnabled } = await import('./agy/sidecar-config.mjs');
+  const { installedPlugins } = await import('./agy/plugins.mjs');
+  // null means first-run defaults. An explicitly saved empty list shares nothing.
+  function selection(key, env) {
+    if (Array.isArray(saved[key])) return saved[key];
+    const ids = env?.split(',').map(id => id.trim()).filter(Boolean);
+    return ids?.length ? ids : null;
+  }
+  let pluginIds = selection('pluginIds', process.env.AGY_PLUGIN_IDS);
+  let projectIds = selection('projectIds', process.env.AGY_PROJECT_IDS);
   const connection = new Connection({ root, deviceId });
   let window = null;
   const pageUrl = pathToFileURL(path.join(__dirname, 'ui/index.html')).href;
@@ -40,13 +51,13 @@ async function bootstrap() {
   async function persist() {
     if (token && !safeStorage.isEncryptionAvailable()) throw new Error('系统加密不可用，无法安全保存 Client 密钥');
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    const value = { deviceId, ...config, encryptedToken: token ? safeStorage.encryptString(token).toString('base64') : '' };
+    const value = { deviceId, ...config, projectIds, pluginIds, encryptedToken: token ? safeStorage.encryptString(token).toString('base64') : '' };
     const temporary = `${file}.tmp`;
     await writeFile(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
     await rename(temporary, file);
   }
 
-  const state = () => ({ ...connection.state, config: { ...config, tokenConfigured: Boolean(token) }, deviceId });
+  const state = () => ({ ...connection.state, config: { ...config, tokenConfigured: Boolean(token), projectIds, pluginIds }, deviceId });
   function openWindow() {
     if (window) { window.show(); return; }
     window = new BrowserWindow({
@@ -69,15 +80,39 @@ async function bootstrap() {
     });
   }
   handle('client:state', state);
+  handle('client:sessions-enabled', () => sessionsEnabled(configDir));
+  let changingSessions = false;
+  handle('client:set-sessions-enabled', async enabled => {
+    if (changingSessions) throw new Error('会话开关正在保存');
+    changingSessions = true;
+    try { return await setSessionsEnabled(configDir, enabled); }
+    finally { changingSessions = false; }
+  });
+  handle('client:projects', async () => (await projects()).map(({ name, id }) => ({ name, id })));
+  handle('client:plugins', async () => (await installedPlugins()).map(({ id, name }) => ({ id, name })));
   handle('client:connect', async value => {
     const next = { serverUrl: requireString(value.serverUrl, 'Server 地址', 2048), name: requireString(value.name, '设备名', 120) };
     relayUrl(next.serverUrl);
     const nextToken = value.token || token;
     requireString(nextToken, 'Client 密钥', 512, 32);
+    const requested = value.projectIds ?? [];
+    if (!Array.isArray(requested)) throw new Error('共享项目列表格式无效');
+    if (requested.length) {
+      const available = new Set((await projects()).map(p => p.id));
+      if (requested.some(id => !available.has(id))) throw new Error('选中的 Antigravity 项目已不可用');
+    }
+    const requestedPlugins = value.pluginIds ?? [];
+    if (!Array.isArray(requestedPlugins)) throw new Error('共享插件列表格式无效');
+    if (requestedPlugins.length) {
+      const available = await installedPlugins(undefined, requestedPlugins);
+      if (requestedPlugins.some(id => !available.some(p => p.id === id))) throw new Error('选中的 Antigravity 插件已不可用');
+    }
+    pluginIds = [...new Set(requestedPlugins)];
+    projectIds = [...new Set(requested)];
     config = next;
     token = nextToken;
     await persist();
-    connection.start({ ...config, token });
+    connection.start({ ...config, token, projectIds, pluginIds });
     return state();
   });
   handle('client:disconnect', () => { connection.stop(); return state(); });

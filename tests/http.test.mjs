@@ -42,7 +42,7 @@ test('cross-origin login, malformed JSON and oversized requests fail explicitly'
 test('all web assets resolve without build and arbitrary files are inaccessible', async () => {
   const files = await loadAssets();
   const handler = createHandler({ auth: new Auth({ clientToken: 'c'.repeat(43), webToken }), relay: { viewers: new Set() }, files });
-  for (const url of ['/', '/app.js', '/style.css', '/console.css', '/keyboard.mjs', '/scrollback.mjs']) {
+  for (const url of ['/', '/agy', '/agy.js', '/agy-tree.mjs', '/agy-timeline.mjs', '/agy-file-viewer.mjs', '/agy-highlight.mjs', '/agy-models.mjs', '/agy-usage.mjs', '/agy-select.mjs', '/agy-queue.mjs', '/markdown-it.mjs', '/agy.css', '/app.js', '/style.css', '/console.css', '/keyboard.mjs', '/scrollback.mjs']) {
     const response = await request(handler, url);
     assert.equal(response.status, 200);
     assert.ok(response.body.length > 100);
@@ -54,6 +54,27 @@ test('all web assets resolve without build and arbitrary files are inaccessible'
     assert.equal(response.status, 200);
     assert.equal(response.headers['Content-Type'], mime);
   }
+  for (const url of ['/agy-file-transfer.mjs', '/agy-file-preview.mjs', '/agy-pdf-preview.mjs', '/shared/file-types.mjs',
+    '/pdfjs/pdf.min.mjs', '/pdfjs/pdf.worker.min.mjs', '/pdfjs/standard_fonts/FoxitSerif.pfb', '/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
+    '/pdfjs/wasm/openjpeg.wasm', '/pdfjs/wasm/openjpeg_nowasm_fallback.js', '/pdfjs/iccs/CGATS001Compat-v2-micro.icc']) {
+    const response = await request(handler, url);
+    assert.equal(response.status, 200, url);
+    assert.ok(response.body.length > 100, url);
+  }
+  assert.equal((await request(handler, '/pdfjs/package.json')).status, 404);
+  assert.equal((await request(handler, '/pdfjs/../.env')).status, 404);
+  const csp = (await request(handler, '/agy')).headers['Content-Security-Policy'];
+  assert.match(csp, /img-src 'self' blob:/);
+  assert.match(csp, /worker-src 'self'/);
+  assert.doesNotMatch(csp, /'unsafe-inline'|'unsafe-eval'/);
+  const frame = await request(handler, '/file-frame');
+  assert.equal(frame.status, 200);
+  assert.match(frame.body, /file-frame\.js/);
+  const frameCsp = frame.headers['Content-Security-Policy'];
+  assert.match(frameCsp, /sandbox allow-scripts; default-src 'none'; script-src 'self'/);
+  assert.match(frameCsp, /style-src 'unsafe-inline'/);
+  assert.doesNotMatch(frameCsp, /allow-same-origin|connect-src|frame-src|https:/);
+  assert.equal((await request(handler, '/file-frame.js')).status, 200);
 });
 
 test('live reload is available only on development pages and uses their asset version', async () => {
@@ -67,6 +88,8 @@ test('live reload is available only on development pages and uses their asset ve
   const version = (await request(dev, '/__dev/version')).body;
   assert.match(version, /^[a-f0-9]{64}$/);
   assert.ok((await request(dev, '/')).body.includes(`data-version="${version}"`));
+  assert.ok((await request(dev, '/agy')).body.includes(`data-version="${version}"`));
+  assert.doesNotMatch((await request(normal, '/agy')).body, /__dev/);
   assert.match((await request(dev, '/__dev/reload.js')).body, /location\.reload/);
   assert.equal((await request(dev, '/.env')).status, 404);
 });

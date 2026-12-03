@@ -587,6 +587,7 @@ function clearPendingInputs() {
 }
 
 function showWorkspace() {
+  if (new URLSearchParams(location.search).get('next') === 'agy') { location.replace('/agy'); return; }
   loggedIn = true;
   $('login').hidden = true;
   $('workspace').hidden = false;

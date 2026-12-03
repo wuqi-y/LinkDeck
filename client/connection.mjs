@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { WebSocket } from 'ws';
 import { MAX_FRAME_BYTES, parseMessage, relayUrl, requireId, requireString, validateInput } from '../shared/protocol.mjs';
 import path from 'node:path';
+import { AgyHost } from './agy/host.mjs';
 
 export class Connection extends EventEmitter {
   constructor({ root, deviceId }) {
@@ -65,6 +66,15 @@ export class Connection extends EventEmitter {
           this.retry = 0;
           this.update({ relay: 'online', reconnecting: false, detail: 'Server 已连接' });
           this.startBridge();
+          if (this.config.projectIds?.length || this.config.pluginIds?.length) {
+            this.agy = new AgyHost(this.config, msg => this.send(msg), agyDetail => this.update({ agyDetail }));
+            this.agy.start();
+          }
+        } else if (message.type === 'agy-call') {
+          requireId(message.requestId);
+          requireId(message.sessionId);
+          if (this.agy) void this.agy.handle(message);
+          else this.send({ type: 'agy-result', requestId: message.requestId, error: '本机已停止共享' });
         } else if (message.type === 'watch') {
           if (!Array.isArray(message.sessionIds) || message.sessionIds.length > 32) throw new Error('订阅格式无效');
           message.sessionIds.forEach(id => requireId(id));
@@ -85,6 +95,7 @@ export class Connection extends EventEmitter {
     socket.on('close', (code, reason) => {
       clearInterval(heartbeat);
       if (generation !== this.generation) return;
+      this.stopAgy();
       this.stopBridge();
       this.update({ relay: 'offline', bridge: 'offline', sessions: [] });
       if (code === 1008 || code === 4000) {
@@ -169,10 +180,17 @@ export class Connection extends EventEmitter {
     }
   }
 
+  stopAgy() {
+    this.agy?.close();
+    this.agy = null;
+    this.update({ agyDetail: '' });
+  }
+
   stop() {
     this.running = false;
     ++this.generation;
     clearTimeout(this.timer);
+    this.stopAgy();
     this.stopBridge();
     if (this.socket) {
       const socket = this.socket;

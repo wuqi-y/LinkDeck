@@ -215,7 +215,7 @@ button.primary:hover:not(:disabled),
   outline-offset: 2px;
 }
 
-input,
+input:where(:not([type="checkbox"])),
 textarea {
   background: var(--bg-canvas);
   color: var(--text-primary);
@@ -229,12 +229,12 @@ textarea {
     background-color var(--duration-fast) var(--ease-out);
 }
 
-input:hover:not(:disabled),
+input:where(:not([type="checkbox"])):hover:not(:disabled),
 textarea:hover:not(:disabled) {
   border-color: rgba(148, 163, 184, 0.42);
 }
 
-input:focus,
+input:where(:not([type="checkbox"])):focus,
 textarea:focus {
   outline: none;
   border-color: var(--accent);

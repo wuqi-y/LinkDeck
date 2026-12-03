@@ -89,6 +89,22 @@
           </div>
         </div>
 
+        <div class="session-permission">
+          <label for="session-write">允许手机新建和续聊</label>
+          <input id="session-write" type="checkbox" role="switch" aria-describedby="session-write-note" disabled>
+          <small id="session-write-note" role="status">正在读取 Remote SSH Sessions 设置…</small>
+        </div>
+        <details class="help-card" id="agy-sharing">
+          <summary>共享 Antigravity 项目</summary>
+          <div id="agy-projects"></div>
+          <p>默认全选。点击「连接 Server」后，手机可查看所选项目的会话。</p>
+        </details>
+        <details class="help-card" id="plugin-sharing">
+          <summary>共享 Antigravity 插件</summary>
+          <p>勾选会共享插件原有 Web 面板和工具。手机可访问该插件在本机可见的数据和操作，包括其他项目。保存并重新连接后生效。</p>
+          <div id="agy-plugins"></div>
+        </details>
+        <p id="agy-detail" aria-live="polite"></p>
         <div class="actions">
           <button type="submit" id="connect" class="primary">
             <span id="connect-label">连接 Server</span>

@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>Antigravity</title>
+<script>
+'use strict';
+// This document has an opaque sandbox origin and no network permission.
+function receive(event) {
+  if (event.source !== parent || event.origin !== new URL(document.URL).origin || typeof event.data?.panelHtml !== 'string') return;
+  window.removeEventListener('message', receive);
+  document.open();
+  document.write(event.data.panelHtml);
+  document.close();
+}
+window.addEventListener('message', receive);
+parent.postMessage({ panelReady: true }, '*');
+</script>
