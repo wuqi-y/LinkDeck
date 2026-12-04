@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AgyHost } from '../client/agy/host.mjs';
-import { Connection } from '../client/connection.mjs';
+import { AgyHost } from '../client/agy/host.ts';
+import { Connection } from '../client/connection.ts';
 
 test('local capability changes are published even when the web panel catalog is unchanged', async t => {
   const updates = [], catalogs = [];
@@ -31,6 +31,6 @@ test('local capability changes are published even when the web panel catalog is 
 test('disconnect clears previously discovered capabilities', () => {
   const connection = new Connection({ root: '.', deviceId: 'test' });
   connection.update({ pluginReports: [{ id: 'app', status: 'ready', panelCount: 1 }] });
-  connection.stopAgy();
+  connection.stopAgents();
   assert.deepEqual(connection.state.pluginReports, []);
 });

@@ -608,14 +608,7 @@ pre {
 .code-block.wrapped .code-body { white-space: pre-wrap; word-break: break-word; }
 
 /* Syntax highlight tokens */
-.tok-comment { color: var(--tok-comment); font-style: italic; }
-.tok-string { color: var(--tok-string); }
-.tok-keyword { color: var(--tok-keyword); }
-.tok-number { color: var(--tok-number); }
-.tok-type { color: var(--tok-type); }
-.tok-fn { color: var(--tok-fn); }
-.tok-op { color: var(--tok-op); }
-.tok-prop { color: var(--tok-prop); }
+
 
 /* Links & file chips */
 .markdown a { color: var(--accent); text-decoration: none; }
@@ -633,60 +626,7 @@ pre {
 }
 .file-ref:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); text-decoration: underline; }
 .step-detail > .file-ref { display: flex; margin: 4px 0 8px; text-align: left; overflow-wrap: anywhere; }
-.file-viewer {
-  width: min(1080px, calc(100vw - 40px));
-  height: min(820px, calc(100dvh - 48px));
-  max-width: none;
-  max-height: none;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--base);
-  color: var(--text);
-  box-shadow: 0 24px 80px var(--shadow-lg);
-}
-.file-viewer[open] { display: flex; flex-direction: column; animation: dialog-pop 220ms var(--ease-out); }
-.file-viewer::backdrop { background: rgb(0 0 0 / 55%); animation: fade-in 180ms ease; }
-.file-viewer-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px 12px; }
-.file-viewer-header > div { min-width: 0; }
-.file-path { margin: 5px 0 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); overflow-wrap: anywhere; }
-.file-viewer-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 20px 10px; border-bottom: 1px solid var(--line); }
-.file-viewer-tabs { display: flex; gap: 4px; }
-.file-viewer-tabs button { padding: 6px 14px; border-radius: 6px; color: var(--muted); }
-.file-viewer-tabs button[aria-pressed="true"] { background: var(--active); color: var(--text); }
-.file-viewer-status { padding: 10px 20px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--muted); }
-.file-notice { margin: 0; }
-.file-notice[role="alert"] { color: var(--error); }
-.file-content { flex: 1; min-height: 0; overflow: auto; padding: 12px 0; background: var(--code-bg); font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
-.file-code-line { display: flex; min-width: 100%; width: max-content; min-height: 1.7em; white-space: pre; }
-.file-line-number { flex: 0 0 5em; padding: 0 1em; text-align: right; color: var(--quiet); user-select: none; }
-.file-source-text { padding-right: 20px; }
-.file-line-selected { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.diff-added { background: color-mix(in srgb, var(--online) 13%, transparent); }
-.diff-removed { background: color-mix(in srgb, var(--error) 13%, transparent); }
-.diff-hunk { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.diff-meta { color: var(--muted); }
-.file-content-preview { padding: 0; font: 14px/1.65 system-ui, sans-serif; }
-.file-preview-media { display: block; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; }
-img.file-preview-media { background: #fff; }
-audio.file-preview-media { width: min(580px, 90%); margin: 40px auto; }
-.file-preview-html { display: block; width: 100%; height: 100%; min-height: 360px; border: 0; background: #fff; color-scheme: light; }
-.file-preview-document { max-width: 880px; padding: 24px; margin: auto; overflow-wrap: anywhere; }
-.file-preview-document pre { overflow: auto; padding: 14px; background: var(--surface); }
-.file-preview-table { border-collapse: collapse; margin: 16px; font-size: 13px; }
-.file-preview-table :is(th, td) { padding: 8px 12px; border: 1px solid var(--line); white-space: pre-wrap; min-width: 80px; }
-.file-preview-table th { background: var(--surface); text-align: left; }
-.file-pdf-controls { position: sticky; top: 0; display: flex; align-items: center; justify-content: center; gap: 16px; padding: 10px; background: var(--surface); }
-.file-pdf-controls button { padding: 5px 12px; border-radius: 6px; background: var(--active); }
-.file-pdf-controls button:disabled { opacity: .4; }
-.file-pdf-page { display: block; max-width: calc(100% - 32px); height: auto; margin: 16px auto; background: white; }
-@media (max-width: 600px) {
-  .file-viewer { width: 100vw; height: 100dvh; margin: 0; border-radius: 0; }
-  .file-viewer-header { padding: max(14px, env(safe-area-inset-top)) 12px 10px; }
-  .file-viewer-toolbar, .file-viewer-status { padding-left: 12px; padding-right: 12px; }
-  .file-content { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .file-line-number { flex-basis: 4em; padding: 0 .7em; }
-}
+
 .file-badge {
   width: 7px;
   height: 7px;

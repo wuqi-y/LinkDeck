@@ -22,7 +22,7 @@ function setup(t) {
 
 test('the file viewer fetches on open and renders escaped real code with line numbers', async t => {
   const dialog = setup(t);
-  const { fileViewer } = await import('../web/agy-file-viewer.mjs');
+  const { fileViewer } = await import('../frontend/renderers/agy-file-viewer.ts');
   const requests = [];
   const viewer = fileViewer(dialog, async (op, args) => {
     requests.push({ op, args });
@@ -44,7 +44,7 @@ test('the file viewer fetches on open and renders escaped real code with line nu
 
 test('late or closed file requests cannot overwrite the current preview and failures are visible', async t => {
   const dialog = setup(t);
-  const { fileViewer } = await import('../web/agy-file-viewer.mjs');
+  const { fileViewer } = await import('../frontend/renderers/agy-file-viewer.ts');
   const pending = [];
   const viewer = fileViewer(dialog, () => new Promise((resolve, reject) => pending.push({ resolve, reject })));
   const first = viewer.open({ path: 'old.ts' });
@@ -70,7 +70,7 @@ test('late or closed file requests cannot overwrite the current preview and fail
 
 test('previewable links open actual bytes and dispose media when switching to code', async t => {
   const dialog = setup(t);
-  const { fileViewer } = await import('../web/agy-file-viewer.mjs');
+  const { fileViewer } = await import('../frontend/renderers/agy-file-viewer.ts');
   const requests = [], revoked = [];
   t.mock.method(URL, 'createObjectURL', () => 'blob:image');
   t.mock.method(URL, 'revokeObjectURL', value => revoked.push(value));
@@ -96,8 +96,8 @@ test('previewable links open actual bytes and dispose media when switching to co
 
 test('closing a preview during its first chunk does not request or display the remaining file', async t => {
   const dialog = setup(t);
-  const { fileViewer } = await import('../web/agy-file-viewer.mjs');
-  const { FILE_CHUNK_BYTES } = await import('../shared/file-types.mjs');
+  const { fileViewer } = await import('../frontend/renderers/agy-file-viewer.ts');
+  const { FILE_CHUNK_BYTES } = await import('../shared/file-types.ts');
   let resolve, requests = 0;
   const viewer = fileViewer(dialog, () => { requests++; return new Promise(done => { resolve = done; }); });
   const loading = viewer.open({ path: 'large.png' });
@@ -112,7 +112,7 @@ test('closing a preview during its first chunk does not request or display the r
 
 test('text artifacts can switch from preview to complete escaped source', async t => {
   const dialog = setup(t);
-  const { fileViewer } = await import('../web/agy-file-viewer.mjs');
+  const { fileViewer } = await import('../frontend/renderers/agy-file-viewer.ts');
   const text = '<svg xmlns="http://www.w3.org/2000/svg">\n<text>real source</text></svg>';
   t.mock.method(URL, 'createObjectURL', () => 'blob:svg');
   t.mock.method(URL, 'revokeObjectURL', () => {});

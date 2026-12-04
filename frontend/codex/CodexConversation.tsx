@@ -1,0 +1,338 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useParams } from 'react-router';
+import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
+import { emptyHistory, mergeHistory } from '../state/history.ts';
+import { errorMessage } from '../../shared/agents.ts';
+import { fileViewer } from '../renderers/agy-file-viewer.ts';
+import { ErrorNotice } from '../components/ErrorNotice.tsx';
+import { useConversationScroll } from '../ui/conversation-scroll.ts';
+import { useMedia } from '../ui/preferences.ts';
+import { useClipboard } from '../ui/clipboard.ts';
+import { Icon } from '../components/Icon.tsx';
+import { Popover } from '../components/Popover.tsx';
+import { codexPath } from './CodexSidebar.tsx';
+import { CodexMessageRow } from './CodexTimeline.tsx';
+import { CodexSession } from './CodexSession.tsx';
+import { CodexInspector, type CodexInspectorData } from './CodexInspector.tsx';
+
+interface Viewer {
+  open(reference: { path: string; view?: string }, view?: string): Promise<void>;
+  dispose(): void;
+}
+
+export function CodexConversation() {
+  const { deviceId, sessionId } = useParams();
+  const workspace = useWorkspace();
+  const content = useRef<HTMLDivElement>(null);
+  const { preserveScroll, awayFromBottom, scrollToBottom } = useConversationScroll(content, `${deviceId}/codex/${sessionId}`);
+  const [composerTarget, setComposerTarget] = useState<HTMLDivElement | null>(null);
+  const wide = useMedia('(min-width: 1200px)');
+  const [inspectorOpen, setInspectorOpen] = useState(wide);
+  const inspectorBtn = useRef<HTMLButtonElement>(null);
+  const { copy, copied, error: copyError } = useClipboard();
+  const [inspectorData, setInspectorData] = useState<CodexInspectorData>({ sources: [], turnChanges: [] });
+  const [fileError, setFileError] = useState('');
+
+  const fileDialogRef = useRef<HTMLDialogElement>(null);
+  const viewerRef = useRef<Viewer | null>(null);
+
+  useEffect(() => {
+    setInspectorOpen(wide);
+  }, [wide]);
+
+  useEffect(() => {
+    if (!fileDialogRef.current) return;
+    viewerRef.current = fileViewer(fileDialogRef.current, workspace.call, setFileError);
+    return () => {
+      viewerRef.current?.dispose();
+      viewerRef.current = null;
+    };
+  }, [workspace]);
+
+  const openFile = useCallback((path: string, view?: 'file' | 'diff' | 'preview') => {
+    setFileError('');
+    void viewerRef.current?.open({ path, ...(view && { view }) }, view);
+  }, []);
+
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.popover-panel, dialog[open]')) {
+        setInspectorOpen(false);
+        inspectorBtn.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [inspectorOpen]);
+
+  const devices = useWorkspaceState(s => s.devices);
+  const attached = useWorkspaceState(s => s.attached);
+  const owned = useWorkspaceState(s => s.owned);
+  const device = devices.find(d => d.id === deviceId);
+  const agent = device?.agents.find(a => a.id === 'codex');
+  const item = agent?.items.find(s => s.id === sessionId);
+  const project = agent?.items.find(
+    entry => entry.kind === 'project' && (item?.projectId ? entry.projectId === item.projectId : entry.project === item?.project),
+  );
+
+  const [history, setHistory] = useState(emptyHistory);
+  const snapshot = useRef(emptyHistory);
+  const { messages, before } = history;
+  const requestRevision = useRef(0);
+
+  const updateHistory = (value: unknown, older = false) => {
+    snapshot.current = mergeHistory(snapshot.current, value, older);
+    setHistory(snapshot.current);
+  };
+
+  const [error, setError] = useState('');
+  const [reading, setReading] = useState(false);
+
+  useEffect(() => {
+    if (deviceId && sessionId) workspace.select({ deviceId, provider: 'codex', sessionId });
+    return () => workspace.select(null);
+  }, [workspace, deviceId, sessionId]);
+
+  useEffect(() => {
+    snapshot.current = emptyHistory;
+    setHistory(emptyHistory);
+    setInspectorData({ sources: [], turnChanges: [] });
+    requestRevision.current++;
+    setError('');
+    setReading(false);
+  }, [deviceId, sessionId, attached, item?.operations.includes('history')]);
+
+  useEffect(() => {
+    if (!attached || !item?.operations.includes('history')) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const revision = requestRevision.current;
+        const page = await workspace.call('history', { ...(snapshot.current.version && { version: snapshot.current.version }) });
+        if (!active || revision !== requestRevision.current) return;
+        updateHistory(page);
+        setError('');
+      } catch (err) {
+        if (active) setError(errorMessage(err));
+      } finally {
+        if (active) timer = setTimeout(() => void refresh(), 3000);
+      }
+    };
+    void refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [workspace, attached, deviceId, sessionId, item?.operations.includes('history')]);
+
+  const older = async () => {
+    if (reading || before === null) return;
+    const selection = workspace.store.getState().selection;
+    setReading(true);
+    try {
+      const revision = ++requestRevision.current;
+      const page = await workspace.call('history', { before });
+      if (revision !== requestRevision.current) return;
+      if (workspace.store.getState().selection !== selection) return;
+      preserveScroll();
+      updateHistory(page, true);
+    } catch (err) {
+      if (workspace.store.getState().selection === selection) setError(errorMessage(err));
+    } finally {
+      setReading(false);
+    }
+  };
+
+  const title = item?.kind === 'project' ? '新聊天' : item?.title || '等待共享会话';
+  const totalAdd = inspectorData.git
+    ? inspectorData.git.additions
+    : inspectorData.turnChanges.reduce((sum, c) => sum + c.additions, 0);
+  const totalDel = inspectorData.git
+    ? inspectorData.git.deletions
+    : inspectorData.turnChanges.reduce((sum, c) => sum + c.deletions, 0);
+  const hasDiffBadge = totalAdd > 0 || totalDel > 0;
+
+  return (
+    <section className="cx-conversation">
+      <header className="cx-header">
+        <div className="cx-header-title">
+          <Icon name="folder" size={16} />
+          <h1 title={title}>{title}</h1>
+          {item?.project && <span className="cx-header-project">{item.project}</span>}
+        </div>
+        <div className="cx-header-actions">
+          <Popover label="更多会话操作" trigger={<Icon name="more" size={18} />}>
+            <button type="button" onClick={() => void copy(window.location.href, '会话链接已复制')}>
+              <Icon name="copy" size={15} />
+              <span>复制会话链接</span>
+            </button>
+            {project && deviceId && (
+              <Link to={codexPath(deviceId, project.id)}>
+                <Icon name="compose" size={15} />
+                <span>在此项目新建聊天</span>
+              </Link>
+            )}
+            {item?.operations.includes('release') && (
+              <button
+                type="button"
+                disabled={!attached || item.runStatus === 'active'}
+                onClick={() => void workspace.call('release', {}).then(() => workspace.release()).catch(err => setError(errorMessage(err)))}
+              >
+                <Icon name="logout" size={15} />
+                <span>断开网页会话</span>
+              </button>
+            )}
+            {owned && (
+              <button type="button" onClick={() => workspace.release()}>
+                <Icon name="close" size={15} />
+                <span>释放网页控制</span>
+              </button>
+            )}
+          </Popover>
+
+          <button
+            ref={inspectorBtn}
+            type="button"
+            className={`cx-inspector-toggle${inspectorOpen ? ' selected' : ''}`}
+            aria-label="更改与会话信息"
+            aria-expanded={inspectorOpen}
+            aria-controls="codex-inspector"
+            title="更改、来源与会话信息"
+            onClick={() => setInspectorOpen(v => !v)}
+          >
+            <Icon name="panel" size={17} />
+            {hasDiffBadge && (
+              <span className="cx-header-diff">
+                <span className="cx-stat-add">+{totalAdd}</span>
+                <span className="cx-stat-del">-{totalDel}</span>
+              </span>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {(copied || copyError || fileError) && (
+        <p className={`cx-toast${copyError ? ' error' : ''}`} role={copyError ? 'alert' : 'status'}>
+          {copyError || copied || fileError}
+        </p>
+      )}
+
+      <div className={`cx-stage-layout${inspectorOpen ? ' inspector-open' : ''}`}>
+        <div className="cx-stage">
+          <div className="cx-scroll" tabIndex={0} aria-label="聊天消息">
+            <div ref={content} className="cx-content">
+              {!item && <p className="cx-empty">会话尚未共享或设备已离线。可以返回目录选择其他会话。</p>}
+              {item && !item.writable && !item.operations.includes('takeover') && item.kind !== 'project' && (
+                <p className="cx-capability-banner">已保存的会话记录（只读）· 在 Client 开启「ChatGPT 共享模式」与「允许远程操作」后可继续对话。</p>
+              )}
+              <ErrorNotice message={error} />
+              {attached && before !== null && (
+                <button type="button" className="cx-load-older" onClick={() => void older()} disabled={reading}>
+                  {reading ? '正在加载…' : '加载较早记录'}
+                </button>
+              )}
+              {attached && item?.operations.includes('history') && (
+                <div className="cx-transcript" aria-live="polite">
+                  {messages.map(row => (
+                    <CodexMessageRow
+                      key={row.offset}
+                      row={{ id: String(row.offset), role: row.role, text: row.text }}
+                      onOpenFile={openFile}
+                    />
+                  ))}
+                </div>
+              )}
+              {attached && item?.operations.includes('history') && !messages.length && !error && (
+                <p className="cx-empty">此会话暂无可展示的记录。</p>
+              )}
+              {item?.kind === 'project' && (
+                <div className="cx-new-stage">
+                  <Icon name="folder" size={32} />
+                  <h2>{item.project}</h2>
+                  <p>和 Codex 一起工作</p>
+                </div>
+              )}
+              {deviceId && sessionId && (
+                <CodexSession
+                  key={`${deviceId}/${sessionId}`}
+                  item={item}
+                  attached={attached}
+                  deviceId={deviceId}
+                  sessionId={sessionId}
+                  preserveScroll={preserveScroll}
+                  composerTarget={composerTarget}
+                  onOpenFile={openFile}
+                  onInspectorData={setInspectorData}
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="cx-composer-dock">
+            {awayFromBottom && (
+              <button
+                type="button"
+                className="cx-scroll-bottom icon-button"
+                aria-label="回到最新消息"
+                title="回到最新消息"
+                onClick={scrollToBottom}
+              >
+                <Icon name="down" size={18} />
+              </button>
+            )}
+            <div className="cx-composer-slot" ref={setComposerTarget} />
+          </div>
+        </div>
+
+        <CodexInspector
+          open={inspectorOpen}
+          onClose={() => setInspectorOpen(false)}
+          projectName={item?.project || '工作空间'}
+          deviceName={device?.name || '离线'}
+          attached={attached}
+          canReadFile={Boolean(attached && item?.operations.includes('file'))}
+          detail={agent?.detail}
+          data={inspectorData}
+          onOpenFile={openFile}
+        />
+      </div>
+
+      <dialog ref={fileDialogRef} className="file-viewer" aria-label="本地文件">
+        <div className="file-viewer-header">
+          <div>
+            <strong>本地文件</strong>
+            <p className="file-path" />
+          </div>
+          <button className="file-close" type="button" aria-label="关闭文件查看">
+            关闭
+          </button>
+        </div>
+        <div className="file-viewer-toolbar">
+          <div className="file-viewer-tabs" aria-label="查看方式">
+            <button className="file-view-preview" type="button" aria-pressed="false" hidden>
+              预览
+            </button>
+            <button className="file-view-source" type="button" aria-pressed="true">
+              源码
+            </button>
+            <button className="file-view-diff" type="button" aria-pressed="false">
+              Diff
+            </button>
+          </div>
+          <button className="file-copy" type="button" disabled>
+            复制代码
+          </button>
+        </div>
+        <div className="file-viewer-status">
+          <p className="file-notice" role="status" />
+          <button className="file-retry" type="button" hidden>
+            重试
+          </button>
+        </div>
+        <div className="file-content" tabIndex={0} aria-label="本地文件内容" />
+      </dialog>
+    </section>
+  );
+}

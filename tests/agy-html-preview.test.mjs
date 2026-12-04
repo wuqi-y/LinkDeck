@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stripTypeScriptTypes } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { DOMParser, parseHTML } from 'linkedom';
-import { mountPreview } from '../web/agy-file-preview.mjs';
+import { mountPreview } from '../frontend/renderers/agy-file-preview.ts';
 
 test('HTML bootstrap accepts only its parent and preserves styles while removing executable markup', async () => {
   const { document } = parseHTML('<!doctype html><html><head></head><body></body></html>');
@@ -12,7 +13,7 @@ test('HTML bootstrap accepts only its parent and preserves styles while removing
   const parent = { postMessage: value => messages.push(value) };
   let receive;
   const window = { addEventListener: (_type, callback) => { receive = callback; }, removeEventListener: () => {} };
-  runInNewContext(await readFile(new URL('../web/file-frame.js', import.meta.url), 'utf8'), { document, parent, window, URL, DOMParser });
+  runInNewContext(stripTypeScriptTypes(await readFile(new URL('../web/file-frame.ts', import.meta.url), 'utf8'), { mode: 'strip' }), { document, parent, window, URL, DOMParser });
   const fileHtml = '<html><head><style>p {color:red}</style><meta http-equiv="refresh" content="0;url=https://example.invalid">'
     + '<script>parent.hacked=true</script><base href="https://example.invalid/"><link rel="stylesheet" href="x.css"></head>'
     + '<body onload="alert(1)"><p>Real document</p><img src="data:image/png;base64,AA==" onerror="alert(1)">'
@@ -63,13 +64,9 @@ test('Markdown renders rich text without executable HTML or image fetches', asyn
   const previous = globalThis.document;
   globalThis.document = document;
   t.after(() => { globalThis.document = previous; });
-  const source = (await readFile(new URL('../web/agy-file-preview.mjs', import.meta.url), 'utf8'))
-    .replaceAll("'../shared/file-types.mjs'", JSON.stringify(new URL('../shared/file-types.mjs', import.meta.url).href))
-    .replaceAll("'./markdown-it.mjs'", JSON.stringify(import.meta.resolve('markdown-it/browser')));
-  const preview = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
   const body = document.createElement('div');
   const bytes = new TextEncoder().encode('# Title\n\n**Bold**\n\n<script>alert(1)</script>\n\n![private](file:///tmp/private.png)\n\n[Web](https://example.com)');
-  await preview.mountPreview(body, { path: 'readme.md', bytes }, new AbortController().signal, assert.fail);
+  await mountPreview(body, { path: 'readme.md', bytes }, new AbortController().signal, assert.fail);
   assert.equal(body.querySelector('h1').textContent, 'Title');
   assert.equal(body.querySelector('strong').textContent, 'Bold');
   assert.equal(body.querySelector('script, img'), null);

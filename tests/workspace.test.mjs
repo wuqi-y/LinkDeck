@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createWorkspace } from '../frontend/state/workspace.ts';
+
+class Socket {
+  readyState = 1; bufferedAmount = 0; messages = [];
+  onopen = null; onclose = null; onmessage = null;
+  send(raw) { this.messages.push(JSON.parse(raw)); }
+  close() { this.readyState = 3; }
+  receive(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
+}
+const item = { id: 'same', title: 'chat', project: 'shared', kind: 'chat', writable: false, operations: ['history'] };
+function fixture(t, request = async () => ({ ok: true, json: async () => ({ authenticated: true }) })) {
+  const socket = new Socket();
+  const workspace = createWorkspace({ socket: () => socket, request });
+  t.after(() => workspace.stop());
+  const catalog = () => socket.receive({ type: 'catalog', devices: [{ id: 'mac', name: 'Mac', agents: [
+    { id: 'a', name: 'A', detail: '', items: [item] }, { id: 'b', name: 'B', detail: '', items: [item] },
+  ] }] });
+  const select = (provider = 'a') => {
+    const selection = { deviceId: 'mac', provider, sessionId: 'same' };
+    workspace.select(selection); socket.receive({ type: 'attached', ...selection });
+  };
+  return { workspace, socket, catalog, select };
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('Zustand directory selects provider-scoped sessions and correlates only requested replies', async t => {
+  const f = fixture(t); f.workspace.start(); await tick(); f.socket.onopen(); f.catalog(); f.select();
+  const first = f.workspace.call('history');
+  const sent = f.socket.messages.at(-1);
+  assert.equal(sent.type, 'agent-call'); assert.equal(sent.provider, 'a');
+  f.socket.receive({ type: 'agent-result', provider: 'a', requestId: sent.requestId, value: { messages: [] } });
+  assert.deepEqual(await first, { messages: [] });
+  const pending = f.workspace.call('history'); const result = assert.rejects(pending, /切换会话/);
+  f.select('b'); await result;
+  f.socket.receive({ type: 'control', deviceId: 'mac', sessionId: 'same', provider: 'a', owned: true, busy: false });
+  assert.equal(f.workspace.store.getState().owned, false);
+});
+
+test('disconnect rejects writes and reads without replay and cleanup disables all old socket callbacks', async t => {
+  const f = fixture(t); f.workspace.start(); await tick(); f.catalog(); f.select();
+  const pending = f.workspace.call('history'); const result = assert.rejects(pending, /结果未知/);
+  f.socket.onclose({ code: 1006 }); await result;
+  assert.equal(f.workspace.store.getState().attached, false);
+  assert.deepEqual(f.workspace.store.getState().devices, []);
+  const count = f.socket.messages.length;
+  f.workspace.stop();
+  assert.equal(f.socket.onclose, null); assert.equal(f.socket.onmessage, null);
+  assert.equal(f.socket.messages.length, count);
+});
+
+test('late login checks cannot reconnect an unmounted React page', async t => {
+  let finish;
+  const f = fixture(t, () => new Promise(resolve => { finish = resolve; }));
+  f.workspace.start(); f.workspace.stop();
+  finish({ ok: true, json: async () => ({ authenticated: true }) }); await tick();
+  assert.equal(f.socket.onmessage, null);
+  assert.equal(f.workspace.store.getState().connection, 'offline');
+});
+
+test('unavailable operations never leave the browser and logout clears shared content', async t => {
+  const f = fixture(t); f.workspace.start(); await tick(); f.catalog(); f.select();
+  await assert.rejects(f.workspace.call('message', { text: 'run' }), /不支持/);
+  assert.equal(f.socket.messages.filter(message => message.type === 'agent-call').length, 0);
+  await f.workspace.logout();
+  assert.equal(f.workspace.store.getState().authenticated, false);
+  assert.equal(f.workspace.store.getState().selection, null);
+  assert.deepEqual(f.workspace.store.getState().devices, []);
+});
+
+test('catalog revocation cancels pending data and stale selection stays unattached', async t => {
+  const f = fixture(t); f.workspace.start(); await tick(); f.catalog(); f.select();
+  const pending = f.workspace.call('history'); const result = assert.rejects(pending, /关闭/);
+  f.socket.receive({ type: 'catalog', devices: [] }); await result;
+  assert.equal(f.workspace.store.getState().attached, false);
+  assert.equal(f.workspace.selectedItem(), undefined);
+});
+
+test('repeated catalogs cannot reattach a session while its attach acknowledgement is pending', async t => {
+  const f = fixture(t); f.workspace.start(); await tick(); f.catalog();
+  f.workspace.select({ deviceId: 'mac', provider: 'a', sessionId: 'same' });
+  f.catalog(); f.catalog();
+  assert.equal(f.socket.messages.filter(message => message.type === 'attach').length, 1);
+});

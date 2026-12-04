@@ -1,0 +1,296 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm, symlink, rename, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { codexProjects, codexThreads, codexHistory, codexProjectId } from '../client/codex/store.ts';
+import { codexRow } from '../client/codex/transcript.ts';
+import { CodexHost } from '../client/codex/host.ts';
+const a = '12345678-1234-1234-1234-123456789abc', b = '22345678-1234-1234-1234-123456789abc';
+const event = item => ({ type: 'event_msg', timestamp: '2026-12-03T10:00:00Z', payload: { type: 'item_completed', item } });
+const user = text => event({ type: 'UserMessage', content: [{ type: 'text', text }] });
+const assistant = text => event({ type: 'AgentMessage', content: [{ type: 'Text', text }], phase: 'final_answer' });
+async function fixture(t) {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'codex-adapter-')));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const root = join(home, "project ' one"), other = join(home, 'private');
+  await mkdir(root); await mkdir(other); await mkdir(join(home, 'sessions'));
+  const path = id => join(home, 'sessions', `rollout-${id}.jsonl`);
+  const meta = (id, cwd) => ({ type: 'session_meta', payload: { id, cwd, base_instructions: 'PRIVATE INSTRUCTIONS' } });
+  await writeFile(path(a), [meta(a, root), user('你好'), assistant('完成')].map(JSON.stringify).join('\n') + '\n');
+  await writeFile(path(b), [meta(b, other), user('private chat')].map(JSON.stringify).join('\n') + '\n');
+  const db = new DatabaseSync(join(home, 'state_5.sqlite'));
+  db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, rollout_path TEXT, updated_at INTEGER, archived INTEGER, history_mode TEXT)');
+  const insert = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?)');
+  insert.run(a, 'Shared chat', root, path(a), 100, 0, 'paginated');
+  insert.run(b, 'Private chat', other, path(b), 101, 0, 'paginated');
+  db.exec(`ALTER TABLE threads ADD COLUMN source TEXT DEFAULT 'vscode';
+    ALTER TABLE threads ADD COLUMN originator TEXT DEFAULT 'Codex Desktop';
+    ALTER TABLE threads ADD COLUMN project_id TEXT;
+    CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, position INTEGER);
+    CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER);`);
+  db.prepare('INSERT INTO projects VALUES (?, ?, ?)').run('app-one', 'App project', 0);
+  db.prepare('INSERT INTO projects VALUES (?, ?, ?)').run('app-two', 'Other app project', 1);
+  db.prepare('INSERT INTO project_roots VALUES (?, ?, ?)').run('app-one', root, 0);
+  db.prepare('INSERT INTO project_roots VALUES (?, ?, ?)').run('app-two', other, 0);
+  db.close();
+  const change = (sql, ...values) => { const db = new DatabaseSync(join(home, 'state_5.sqlite')); try { db.prepare(sql).run(...values); } finally { db.close(); } };
+  return { home, root, other, path, change, id: codexProjectId(root) };
+}
+
+test('Codex discovers App projects and scopes SQL parameters exactly', async t => {
+  const f = await fixture(t), before = await readFile(join(f.home, 'state_5.sqlite'));
+  assert.equal((await codexProjects(f.home)).length, 2);
+  assert.deepEqual(await codexThreads(f.home, []), []);
+  const rows = await codexThreads(f.home, [f.id]);
+  assert.deepEqual(rows.map(row => row.id), [a]);
+  assert.deepEqual(await readFile(join(f.home, 'state_5.sqlite')), before);
+  f.change('UPDATE threads SET archived = 1 WHERE id = ?', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
+test('history exports visible messages, preserves UTF-8 byte cursors and excludes internal records', async t => {
+  const f = await fixture(t), [thread] = await codexThreads(f.home, [f.id]);
+  const page = await codexHistory(f.home, thread, {});
+  assert.deepEqual(page.messages.map(row => row.text), ['你好', '完成']);
+  assert.deepEqual(await codexHistory(f.home, thread, { version: page.version }), { unchanged: true, version: page.version });
+  await appendFile(f.path(a), JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'system', content: 'SECRET' } }) + '\n');
+  await appendFile(f.path(a), Array.from({ length: 600 }, (_, i) => JSON.stringify(user('中文-' + i + '-'.repeat(200)))).join('\n') + '\n');
+  const latest = await codexHistory(f.home, thread, {});
+  assert.ok(latest.before > 0);
+  const previous = await codexHistory(f.home, thread, { before: latest.before });
+  assert.equal(previous.end, latest.before);
+  assert.ok(previous.messages.at(-1).offset < latest.messages[0].offset);
+  assert.doesNotMatch(JSON.stringify(latest), /SECRET|PRIVATE INSTRUCTIONS/);
+  await appendFile(f.path(a), '{"unfinished":');
+  const partial = await codexHistory(f.home, thread, {});
+  assert.equal(partial.end, latest.end);
+});
+
+test('Codex never exposes model reasoning, injected messages, credential metadata or duplicate event formats', () => {
+  for (const value of [
+    { type: 'session_meta', payload: { token: 'secret' } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'injected prompt' }] } },
+    event({ type: 'Reasoning', raw_content: 'secret' }),
+    event({ type: 'AgentMessage', phase: 'analysis', content: [{ type: 'Text', text: 'reasoning' }] }),
+  ]) assert.equal(codexRow(value, 0), null);
+  const legacy = { type: 'event_msg', payload: { type: 'user_message', message: 'legacy' } };
+  assert.equal(codexRow(legacy, 0), null);
+  assert.equal(codexRow(legacy, 0, 'legacy').text, 'legacy');
+  assert.equal(codexRow(user('duplicate'), 0, 'legacy'), null);
+});
+
+test('history rejects symlinks, a forged project header and a mismatched rollout ID', async t => {
+  const f = await fixture(t), [thread] = await codexThreads(f.home, [f.id]);
+  await assert.rejects(codexHistory(f.home, { ...thread, rollout: f.path(b) }, {}), /ID 不匹配/);
+  const original = await readFile(f.path(a), 'utf8');
+  await writeFile(f.path(a), original.replace(f.root, f.other));
+  await assert.rejects(codexHistory(f.home, thread, {}), /授权项目不匹配/);
+  await rm(f.path(a)); await symlink(f.path(b), f.path(a));
+  await assert.rejects(codexHistory(f.home, thread, {}), /符号链接|目录/);
+});
+
+test('Codex host rechecks project authorization, enforces read-only and scopes file access', async t => {
+  const f = await fixture(t), events = [];
+  await writeFile(join(f.root, 'hello.txt'), 'shared'); await writeFile(join(f.other, 'secret.txt'), 'private');
+  const host = new CodexHost([f.id], event => events.push(event), () => {}, f.home);
+  t.after(() => host.close()); await host.start();
+  assert.deepEqual(events[0].items[0].operations, ['history', 'file']);
+  assert.equal(events[0].items[0].writable, false);
+  const call = (op, args = {}) => host.handle({ requestId: 'request', sessionId: a, op, args });
+  await call('message', { text: 'execute' }); assert.match(events.at(-1).error, /无法投递/);
+  await call('file', { path: 'hello.txt' }); assert.equal(events.at(-1).value.content, 'shared');
+  await call('file', { path: join(f.other, 'secret.txt') }); assert.ok(events.at(-1).error);
+  f.change('UPDATE threads SET cwd = ? WHERE id = ?', f.other, a);
+  await call('history'); assert.match(events.at(-1).error, /移出共享项目/);
+  host.close(); const count = events.length; await call('history'); assert.equal(events.length, count);
+});
+
+test('unknown database and history schema fail explicitly', async t => {
+  const f = await fixture(t);
+  f.change('UPDATE threads SET history_mode = ? WHERE id = ?', 'future-format', a);
+  await assert.rejects(codexThreads(f.home, [f.id]), /历史格式不受支持/);
+  await rename(join(f.home, 'state_5.sqlite'), join(f.home, 'state_6.sqlite'));
+  await assert.rejects(codexProjects(f.home), /索引版本不受支持/);
+});
+
+test('writable host publishes project creation and loaded chats, scopes files, and revokes writes on transport loss', async t => {
+  const f = await fixture(t), root = await realpath(f.root), sharedId = codexProjectId(root), events = [], calls = [];
+  f.change('UPDATE threads SET cwd = ? WHERE id = ?', root, a);
+  await writeFile(join(root, 'new.txt'), 'project file');
+  const createdId = '32345678-1234-1234-1234-123456789abc';
+  const metadata = new Map([[a, { id: a, cwd: root, name: 'Shared', status: { type: 'idle' }, canAcceptDirectInput: true }]]);
+  let callbacks;
+  const host = new CodexHost([sharedId], event => events.push(event), () => {}, f.home,
+    { codexWriteEnabled: true, codexEndpoint: 'ws://127.0.0.1:4999' }, (_endpoint, events) => {
+      callbacks = events;
+      return { connect: async () => ({ codexHome: f.home }), close: () => events.disconnected(new Error('closed')), respond() {}, reject() {},
+        request: async (method, params) => {
+          calls.push({ method, params });
+          if (method === 'thread/loaded/list') return { data: [...metadata.keys()], nextCursor: null };
+          if (method === 'thread/read' || method === 'thread/resume') return { thread: metadata.get(params.threadId) };
+          if (method === 'thread/start') { const thread = { ...metadata.get(a), id: createdId }; metadata.set(createdId, thread); return { thread }; }
+          if (method === 'thread/turns/list' || method === 'thread/items/list') return { data: [], nextCursor: null };
+          if (method === 'turn/start') return { turn: { id: 'turn', status: 'inProgress' } };
+          throw new Error('unexpected RPC ' + method);
+        } };
+    });
+  t.after(() => host.close()); await host.start();
+  const catalog = () => events.filter(e => e.type === 'agent-catalog').at(-1).items;
+  assert.equal(catalog().find(i => i.id === sharedId).kind, 'project');
+  assert.equal(catalog().find(i => i.id === a).writable, true);
+  assert.equal(catalog().some(i => i.id === b), false);
+  await host.handle({ requestId: 'create', sessionId: sharedId, op: 'create', args: { text: 'hello', cwd: f.other, sandbox: 'danger-full-access' } });
+  assert.deepEqual(events.find(e => e.requestId === 'create').value, { sessionId: createdId, sent: true });
+  assert.equal(catalog().find(i => i.id === createdId).writable, true);
+  assert.equal(calls.find(c => c.method === 'thread/start').params.cwd, root);
+  await host.handle({ requestId: 'file', sessionId: createdId, op: 'file', args: { path: 'new.txt' } });
+  assert.equal(events.find(e => e.requestId === 'file').value.content, 'project file');
+  callbacks.disconnected(new Error('network lost'));
+  assert.ok(catalog().every(item => !item.writable));
+  const count = calls.length;
+  await host.handle({ requestId: 'stale', sessionId: a, op: 'message', args: { text: 'no' } });
+  assert.match(events.find(e => e.requestId === 'stale').error, /无法投递/); assert.equal(calls.length, count);
+});
+
+test('project choices come only from App projects, including empty projects, with App names', async t => {
+  const f = await fixture(t);
+  f.change('UPDATE threads SET cwd = ? WHERE id = ?', join(f.home, 'workspace'), b);
+  f.change('INSERT INTO projects VALUES (?, ?, ?)', 'empty', 'Empty app project', -1);
+  f.change('INSERT INTO project_roots VALUES (?, ?, ?)', 'empty', join(f.home, 'empty'), 0);
+  const projects = await codexProjects(f.home);
+  assert.deepEqual(projects.map(p => [p.name, p.root]), [
+    ['Empty app project', join(f.home, 'empty')], ['App project', f.root], ['Other app project', f.other],
+  ]);
+  f.change('DELETE FROM projects WHERE id = ?', 'app-one');
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
+test('shared App projects exclude CLI, extensions, subagents and explicitly projectless chats', async t => {
+  const f = await fixture(t);
+  for (const [source, originator] of [['cli', 'Codex Desktop'], ['vscode', 'AgentPilot sidecar'], ['vscode', 'codex-tui'], ['{"subagent":{}}', 'Codex Desktop'], ['vscode', null]]) {
+    f.change('UPDATE threads SET source = ?, originator = ? WHERE id = ?', source, originator, a);
+    assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  }
+  f.change('UPDATE threads SET source = ?, originator = ? WHERE id = ?', 'vscode', 'Codex Desktop', a);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({ 'projectless-thread-ids': [a] }));
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({
+    'thread-project-assignments': { [a]: { projectKind: 'local', projectId: 'legacy-one' } },
+    'local-projects': { 'legacy-one': { rootPaths: [f.root] } },
+  }));
+  f.change('UPDATE threads SET originator = NULL WHERE id = ?', a);
+  assert.deepEqual((await codexThreads(f.home, [f.id])).map(t => t.id), [a]);
+  f.change('UPDATE threads SET project_id = ? WHERE id = ?', 'app-two', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
+test('remote-created chats persist only with explicit membership of the same App project', async t => {
+  const f = await fixture(t);
+  f.change('UPDATE threads SET originator = ?, project_id = ? WHERE id = ?', 'remote_ssh', 'app-one', a);
+  assert.deepEqual((await codexThreads(f.home, [f.id])).map(t => t.id), [a]);
+  f.change('UPDATE threads SET project_id = NULL WHERE id = ?', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  f.change('UPDATE threads SET project_id = ? WHERE id = ?', 'app-two', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  f.change('UPDATE threads SET project_id = ?, source = ? WHERE id = ?', 'app-one', 'cli', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
+test('host advertises takeover without loading history, then transitions to writable and back', async t => {
+  const f = await fixture(t), events = [], calls = [], loaded = new Set();
+  const thread = { id: a, cwd: f.root, projectId: 'app-one', name: 'Saved', status: { type: 'idle' }, canAcceptDirectInput: true };
+  const host = new CodexHost([f.id], e => events.push(e), () => {}, f.home, { codexWriteEnabled: true, codexEndpoint: '' }, () => ({
+    connect: async () => ({ codexHome: f.home }), close() {}, respond() {}, reject() {},
+    request: async (method, params) => {
+      calls.push({ method, params });
+      if (method === 'thread/loaded/list') return { data: [...loaded], nextCursor: null };
+      if (method === 'thread/resume') { loaded.add(params.threadId); return { thread }; }
+      if (method === 'thread/read') return { thread };
+      if (method === 'thread/turns/list') return { data: [], nextCursor: null };
+      if (method === 'thread/unsubscribe') { loaded.delete(params.threadId); return { status: 'unsubscribed' }; }
+      throw new Error('unexpected ' + method);
+    },
+  }));
+  t.after(() => host.close()); await host.start();
+  const catalog = () => events.filter(e => e.type === 'agent-catalog').at(-1).items.find(i => i.id === a);
+  const call = op => host.handle({ requestId: op, sessionId: a, op, args: {} });
+  assert.equal(catalog().writable, false); assert.ok(catalog().operations.includes('takeover'));
+  assert.equal(calls.some(c => c.method === 'thread/resume'), false);
+  await call('takeover');
+  assert.equal(events.find(e => e.requestId === 'takeover').value.sessionId, a);
+  assert.equal(catalog().writable, true); assert.ok(catalog().operations.includes('release'));
+  await call('release');
+  assert.equal(events.find(e => e.requestId === 'release').value.released, true);
+  assert.equal(catalog().writable, false); assert.ok(catalog().operations.includes('takeover'));
+  f.change('UPDATE threads SET project_id = ? WHERE id = ?', 'app-two', a);
+  const count = calls.length; await call('takeover');
+  assert.match(events.at(-1).error, /移出共享项目/); assert.equal(calls.length, count);
+});
+
+test('creation is acknowledged before catalog failures and polling cannot interrupt the first turn', async t => {
+  const f = await fixture(t), events = [], loaded = new Set();
+  const created = '32345678-1234-1234-1234-123456789abc';
+  let finishTurn, startedTurn;
+  const started = new Promise(resolve => { startedTurn = resolve; });
+  const host = new CodexHost([f.id], e => events.push(e), () => {}, f.home, { codexWriteEnabled: true }, () => ({
+    connect: async () => ({ codexHome: f.home }), close() {}, respond() {}, reject() {},
+    request: async method => {
+      if (method === 'thread/loaded/list') return { data: [...loaded], nextCursor: null };
+      if (method === 'thread/start') {
+        loaded.add(created);
+        return { thread: { id: created, cwd: f.root, projectId: 'app-one', status: { type: 'idle' }, canAcceptDirectInput: true } };
+      }
+      if (method === 'thread/read') throw new Error('rollout is empty');
+      if (method === 'turn/start') { startedTurn(); return new Promise(resolve => { finishTurn = resolve; }); }
+      throw new Error('unexpected ' + method);
+    },
+  }));
+  t.after(() => host.close()); await host.start();
+  const writing = host.handle({ requestId: 'created', sessionId: f.id, op: 'create', args: { text: 'hello' } });
+  await started;
+  const polling = host.poll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.some(e => e.type === 'agent-catalog' && e.items.length === 0), false);
+  finishTurn({ turn: { id: 'first', status: 'inProgress' } });
+  await Promise.all([writing, polling]);
+  const result = events.findIndex(e => e.requestId === 'created');
+  assert.deepEqual(events[result].value, { sessionId: created, sent: true });
+  const failure = events.findIndex(e => e.type === 'agent-catalog' && e.items.length === 0);
+  assert.ok(failure > result);
+  assert.match(events[failure].detail, /rollout is empty/);
+});
+
+test('writable host advertises models/queue operations and transcript exposes public reasoning summary only', async t => {
+  const f = await fixture(t);
+  assert.equal(codexRow(event({ type: 'Reasoning', raw_content: 'SECRET', summary: ['Public summary'] }), 0).text, 'Public summary');
+  assert.equal(codexRow(event({ type: 'Reasoning', raw_content: 'SECRET' }), 0), null);
+  const events = [];
+  const loaded = new Set([a]);
+  const root = await realpath(f.root);
+  f.change('UPDATE threads SET cwd = ? WHERE id = ?', root, a);
+  const sharedId = codexProjectId(root);
+  const thread = { id: a, cwd: root, projectId: 'app-one', name: 'Live', status: { type: 'idle' }, canAcceptDirectInput: true, recencyAt: 1700000123 };
+  const host = new CodexHost([sharedId], e => events.push(e), () => {}, f.home, { codexWriteEnabled: true }, () => ({
+    connect: async () => ({ codexHome: f.home }),
+    close() {},
+    respond() {},
+    reject() {},
+    request: async method => {
+      if (method === 'thread/loaded/list') return { data: [...loaded], nextCursor: null };
+      if (method === 'thread/read') return { thread };
+      if (method === 'model/list') return { data: [{ id: 'gpt-5', model: 'gpt-5', displayName: '6 Astra', isDefault: true, defaultReasoningEffort: 'high', supportedReasoningEfforts: [] }] };
+      throw new Error('unexpected ' + method);
+    },
+  }));
+  t.after(() => host.close());
+  await host.start();
+  const chatItem = events.filter(e => e.type === 'agent-catalog').at(-1).items.find(i => i.id === a);
+  assert.equal(chatItem.updatedAt, 1700000123000);
+  assert.ok(chatItem.operations.includes('models'));
+  assert.ok(chatItem.operations.includes('queue'));
+  assert.ok(chatItem.operations.includes('dequeue'));
+  await host.handle({ requestId: 'm', sessionId: a, op: 'models', args: {} });
+  assert.equal(events.find(e => e.requestId === 'm').value.defaultModel, 'gpt-5');
+});

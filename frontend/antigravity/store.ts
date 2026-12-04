@@ -1,0 +1,241 @@
+import { createStore } from 'zustand/vanilla';
+import { createChannel, type ChannelEnvironment } from '../state/channel.ts';
+import { errorMessage } from '../../shared/errors.ts';
+import type { AgentItem, AgentOperation } from '../../shared/agents.ts';
+import type { ConversationPage, ConversationRow, LiveSnapshot, ModelOptions, QueuedMessage } from '../../shared/conversation.ts';
+
+export interface AgyItem extends Omit<AgentItem, 'operations'> { deviceId: string }
+export interface AgyDevice { id: string; name: string; agy?: AgyItem[]; chatDetail?: string }
+export interface QueueItem extends QueuedMessage { local?: boolean; sent?: boolean }
+export interface AgyState {
+  devices: AgyDevice[]; deviceId: string; catalog: AgyItem[]; selected: AgyItem | null; target: string;
+  attached: boolean; owned: boolean; busy: boolean; browsing: boolean;
+  rows: ConversationRow[]; live: LiveSnapshot | null; version: string; end: number; before: number | null;
+  optimistic: { text: string; at: number } | null; queue: QueueItem[]; queueWorking: boolean;
+  models: ModelOptions | null; model: string; modelLoading: boolean; modelError: boolean;
+  sending: boolean; stopping: boolean; nextChat: string; draft: string; error: string; toast: string;
+  nav: { deviceId: string; id: string }[]; navIndex: number; revision: number; olderRevision: number;
+}
+export function createAntigravity(env?: ChannelEnvironment, entry: { device?: string | null; session?: string | null } = {}) {
+  const channel = createChannel(env);
+  const store = createStore<AgyState>(() => ({ devices: [], deviceId: '', catalog: [], selected: null, target: '', attached: false, owned: false, busy: false, browsing: true,
+    rows: [], live: null, version: '', end: 0, before: null, optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false,
+    sending: false, stopping: false, nextChat: '', draft: '', error: '', toast: '', nav: [], navIndex: -1, revision: 0, olderRevision: 0 }));
+  let generation = 0, reading = false, forceRefresh = false, queueRequest = 0, modelRequest = 0;
+  let poll: ReturnType<typeof setInterval> | undefined, queueTimer: ReturnType<typeof setInterval> | undefined, createTimer: ReturnType<typeof setTimeout> | undefined;
+  const modelChoices = new Map<string, string>();
+  const error = (value: unknown) => store.setState({ error: errorMessage(value) });
+  const stopPolling = () => { clearInterval(poll); clearInterval(queueTimer); clearTimeout(createTimer); };
+  const clear = () => {
+    generation++; reading = forceRefresh = false; stopPolling();
+    channel.failPending('连接或选择已改变，已发出的操作请查看本机结果');
+    store.setState({ attached: false, owned: false, busy: false, rows: [], live: null, version: '', end: 0, before: null,
+      optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false,
+      sending: false, stopping: false, nextChat: '', draft: '', error: '' });
+  };
+  const call = <T = unknown>(op: AgentOperation, args: Record<string, unknown> = {}): Promise<T> => {
+    const { attached, selected } = store.getState();
+    if (!attached || !selected) return Promise.reject(new Error('请先连接共享入口'));
+    try { return channel.call<T>('agy-call', { sessionId: selected.id, deviceId: selected.deviceId, op, args, acquire: ['create', 'message', 'stop', 'dequeue'].includes(op) }, 'agy-result'); }
+    catch (failure) { return Promise.reject(failure); }
+  };
+  const modelKey = () => JSON.stringify([store.getState().deviceId, store.getState().selected?.id]);
+  const choose = (item: AgyItem | null, browsing = false, record = true) => {
+    const previous = store.getState(); clear();
+    let nav = previous.nav, navIndex = previous.navIndex;
+    if (record && item && !browsing && (nav[navIndex]?.deviceId !== item.deviceId || nav[navIndex]?.id !== item.id)) {
+      nav = [...nav.slice(0, navIndex + 1), { deviceId: item.deviceId, id: item.id }].slice(-40); navIndex = nav.length - 1;
+    }
+    store.setState({ selected: item, browsing: browsing || !item, target: item?.kind === 'project' ? item.id : previous.target, nav, navIndex });
+    if (channel.store.getState().connection === 'online') {
+      try { channel.send(item ? { type: 'attach', provider: 'agy', deviceId: item.deviceId, sessionId: item.id } : { type: 'detach' }); }
+      catch (failure) { error(failure); }
+    }
+  };
+  const loadModels = async () => {
+    const gen = generation, request = ++modelRequest, { attached, selected } = store.getState();
+    const ready = !!(attached && selected?.writable && selected.kind !== 'plugin');
+    store.setState({ models: null, model: '', modelLoading: ready, modelError: false });
+    if (!ready) return;
+    try {
+      const data = await call<ModelOptions>('models');
+      if (gen !== generation || request !== modelRequest) return;
+      if (!Array.isArray(data.models)) throw new Error('本机模型列表无效');
+      const preferred = modelChoices.get(modelKey()) || data.selected;
+      const model = data.models.find(m => m.id === preferred)?.id || '';
+      store.setState({ models: data, model, modelLoading: false });
+      if (model) modelChoices.set(modelKey(), model);
+    } catch (failure) { if (gen === generation && request === modelRequest) store.setState({ modelLoading: false, modelError: true, error: errorMessage(failure) }); }
+  };
+  const loadQueue = async () => {
+    const state = store.getState();
+    if (!state.attached || state.selected?.kind !== 'chat' || state.sending || state.queueWorking) return;
+    const gen = generation, request = ++queueRequest;
+    try {
+      const value = await call<QueuedMessage[]>('queue');
+      if (!Array.isArray(value)) throw new Error('本机返回的排队状态无效');
+      if (gen === generation && request === queueRequest) {
+        const accepted = new Set(store.getState().queue.filter(q => q.sent).map(q => q.id));
+        store.setState({ queue: value.map(q => ({ ...q, sent: accepted.has(q.id) })) });
+      }
+    } catch (failure) { if (gen === generation && request === queueRequest) error('排队消息同步失败：' + errorMessage(failure)); }
+  };
+  const replaced = (version: string) => {
+    const previous = store.getState().version;
+    if (!previous) return false;
+    const [inode, size] = previous.split(':'), [nextInode, nextSize] = version.split(':');
+    return inode !== nextInode || Number(nextSize) < Number(size) || (Number(nextSize) === Number(size) && version !== previous);
+  };
+  const refresh = async (older = false, force = false): Promise<void> => {
+    const current = store.getState();
+    if (!current.attached || current.selected?.kind !== 'chat' || (older && !current.before)) return;
+    if (reading) { forceRefresh ||= force; return; }
+    const gen = generation; reading = true;
+    try {
+      const page = await call<ConversationPage>('history', older ? { before: current.before } : { version: force ? undefined : current.version || undefined });
+      if (gen !== generation) return;
+      if (!page.unchanged && (!Array.isArray(page.messages) || typeof page.version !== 'string')) throw new Error('历史记录格式无效');
+      if (older && replaced(page.version!)) { forceRefresh = true; return; }
+      const reset = !page.unchanged && !older && (replaced(page.version!) || Number(page.before) > current.end);
+      const messages = new Map((reset ? [] : current.rows).map(row => [row.offset, row]));
+      let before = !page.unchanged && (!current.version || older || reset) ? page.before ?? null : current.before;
+      if (!page.unchanged && !older) for (const offset of messages.keys()) if (Number(offset) >= (page.before || 0)) messages.delete(offset);
+      for (const row of page.messages || []) messages.set(row.offset, row);
+      const live = older ? current.live : page.live || null;
+      while (!older && before && ![...messages.values()].some(row => row.role === '你')) {
+        const earlier = await call<ConversationPage>('history', { before });
+        if (gen !== generation) return;
+        if (replaced(earlier.version!)) { forceRefresh = true; return; }
+        if (earlier.before !== null && Number(earlier.before) >= before) throw new Error('历史游标没有前进');
+        before = earlier.before ?? null;
+        for (const row of earlier.messages || []) messages.set(row.offset, row);
+      }
+      const rows = [...messages.values()];
+      let optimistic = store.getState().optimistic;
+      if (optimistic && [...rows, ...(live?.rows || [])].some(r => r.role === '你' && r.text?.trim() === optimistic!.text.trim() && (!r.at || r.at >= optimistic!.at - 5000))) optimistic = null;
+      store.setState({ rows, live, before, optimistic, version: !older && !page.unchanged ? page.version! : current.version,
+        end: !older && !page.unchanged ? page.end! : current.end,
+        selected: page.runStatus ? { ...store.getState().selected!, runStatus: page.runStatus } : store.getState().selected,
+        revision: store.getState().revision + 1, olderRevision: older ? store.getState().olderRevision + 1 : store.getState().olderRevision,
+        ...(page.timingError ? { error: page.timingError } : page.live?.truncated ? { error: '实时记录过大，当前显示最近步骤；较早内容可通过历史记录查看' } : {}) });
+    } catch (failure) { if (gen === generation) error(failure); }
+    finally { if (gen === generation) { reading = false; if (forceRefresh) { forceRefresh = false; void refresh(false, true); } } }
+  };
+  const renderCatalog = (devices: AgyDevice[]) => {
+    const current = store.getState();
+    const device = devices.find(d => d.id === current.deviceId) || devices.find(d => d.id === entry.device) || devices.find(d => d.agy?.length) || devices[0];
+    const deviceId = device?.id || '', catalog = (device?.agy || []).map(item => ({ ...item, deviceId }));
+    const targets = catalog.filter(item => item.kind === 'project');
+    const target = (current.deviceId === deviceId && targets.find(item => item.id === current.target)?.id) || targets[0]?.id || '';
+    store.setState({ devices, deviceId, catalog, target });
+    if (entry.session) { const item = catalog.find(item => item.id === entry.session); if (item) { entry.session = null; choose(item); return; } }
+    const created = catalog.find(item => item.id === current.nextChat);
+    if (created?.kind === 'chat' && created.deviceId === current.selected?.deviceId && created.projectId === current.selected?.projectId) { choose(created); return; }
+    const selected = catalog.find(item => item.id === current.selected?.id && item.deviceId === current.selected.deviceId);
+    if (selected) {
+      store.setState({ selected });
+      if (selected.writable !== current.selected?.writable) void loadModels();
+      if (selected.kind === 'chat' && selected.runStatus !== current.selected?.runStatus) {
+        if (selected.runStatus !== 'CASCADE_RUN_STATUS_RUNNING') store.setState({ queue: store.getState().queue.filter(q => !q.local) });
+        void loadQueue(); void refresh(false, true);
+      }
+    } else if (current.selected || targets.length) choose(targets.find(item => item.id === target) || null, true);
+  };
+  channel.store.subscribe((next, previous) => {
+    if (next.connection !== previous.connection && next.connection !== 'online') {
+      clear(); store.setState({ devices: [], catalog: [], selected: null, browsing: true });
+    }
+    if (next.error) error(next.error);
+  });
+  channel.subscribe(message => {
+    const { selected, attached } = store.getState();
+    if (message.type === 'catalog') {
+      if (!Array.isArray(message.devices)) throw new Error('设备目录无效');
+      renderCatalog(message.devices);
+    } else if (message.type === 'attached' && selected && message.sessionId === selected?.id && message.deviceId === selected.deviceId) {
+      store.setState({ attached: true }); void loadModels();
+      if (selected.kind === 'chat') {
+        stopPolling(); void refresh(); void loadQueue();
+        poll = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void refresh(); }, 700);
+        queueTimer = setInterval(() => void loadQueue(), 4000);
+      }
+    } else if (message.type === 'control' && selected && attached && message.sessionId === selected?.id && message.deviceId === selected.deviceId) {
+      store.setState({ owned: message.owned === true, busy: message.busy === true });
+    } else if (message.type === 'detached') { choose(null, true); error(message.reason); }
+    else if (message.type === 'error') error(message.error);
+  });
+  const dropQueue = (id: string) => store.setState({ queue: store.getState().queue.filter(q => q.id !== id) });
+  const submit = async (now = false, queued: QueueItem | null = null) => {
+    const s = store.getState();
+    if (!s.attached || !s.selected?.writable || s.busy || s.sending || s.queueWorking || s.nextChat) return;
+    const text = queued?.text ?? s.draft;
+    if (!text.trim()) return;
+    if (!s.model) { error('请先选择可用模型，排队消息仍保留'); return; }
+    const gen = generation, draft = s.selected.kind === 'project'; queueRequest++;
+    const delivery = queued ? 'now' : !draft && s.selected.runStatus === 'CASCADE_RUN_STATUS_RUNNING' ? now ? 'now' : 'queue' : undefined;
+    store.setState({ sending: true, error: '' });
+    try {
+      if (queued) {
+        const current = await call<QueuedMessage[]>('queue');
+        if (gen !== generation) return;
+        if (!Array.isArray(current)) throw new Error('本机返回的排队状态无效');
+        if (!current.some(q => q.id === queued.id)) { dropQueue(queued.id); store.setState({ toast: '该排队消息已被处理，已同步队列' }); return; }
+      }
+      if (!draft && delivery !== 'queue') store.setState({ optimistic: { text, at: Date.now() } });
+      if (!queued) store.setState({ draft: '' });
+      const value = await call<{ id?: string }>(draft ? 'create' : 'message', { text, model: s.model, ...(delivery && { delivery }) });
+      if (gen !== generation) return;
+      if (queued) {
+        store.setState({ queue: store.getState().queue.map(q => q.id === queued.id ? { ...q, sent: true } : q) });
+        try { await call('dequeue', { messageId: queued.id }); if (gen === generation) dropQueue(queued.id); }
+        catch (failure) { if (gen === generation) error('消息已发送，但排队副本移除失败，请删除该排队项以避免再次发送：' + errorMessage(failure)); }
+        if (gen !== generation) return;
+      }
+      if (delivery === 'queue') store.setState({ queue: [...store.getState().queue, { id: '', text, local: true }], toast: '已排队，当前执行结束后发送' });
+      else if (delivery) store.setState({ toast: '已打断当前执行并发送' });
+      if (draft) {
+        if (!value?.id) throw new Error('未收到新会话 ID，请先在 Mac 查看');
+        store.setState({ nextChat: value.id }); modelChoices.set(JSON.stringify([s.deviceId, value.id]), s.model);
+        createTimer = setTimeout(() => { store.setState({ nextChat: '', error: 'Mac 已创建会话，目录仍在同步，请返回项目列表查看。' }); }, 30000);
+        renderCatalog(store.getState().devices);
+      } else await refresh(false, true);
+    } catch (failure) {
+      if (gen === generation) store.setState({ optimistic: null, ...(!queued && !store.getState().draft ? { draft: text } : {}), error: errorMessage(failure) });
+    } finally { if (gen === generation) { store.setState({ sending: false }); if (delivery === 'queue') void loadQueue(); } }
+  };
+  return {
+    store, channel, call, choose, loadModels, loadQueue, refresh, submit,
+    dispose() { clear(); channel.stop(); },
+    selectModel(model: string) { modelChoices.set(modelKey(), model); store.setState({ model }); },
+    selectDevice(deviceId: string) { choose(null); store.setState({ deviceId }); renderCatalog(store.getState().devices); },
+    back() { const s = store.getState(); choose(s.catalog.find(i => i.kind === 'project' && i.projectId === s.selected?.projectId) || s.catalog.find(i => i.id === s.target) || null, true, false); },
+    jump(delta: number) {
+      const s = store.getState(), next = s.nav[s.navIndex + delta]; if (!next) return;
+      store.setState({ navIndex: s.navIndex + delta, deviceId: next.deviceId }); renderCatalog(s.devices);
+      const item = store.getState().catalog.find(i => i.id === next.id); if (item) choose(item, false, false);
+    },
+    toggleControl() {
+      const { attached, selected, owned, busy } = store.getState(); if (!attached || !selected?.writable || busy) return;
+      try { channel.send({ type: 'control', deviceId: selected.deviceId, sessionId: selected.id, acquire: !owned }); } catch (failure) { error(failure); }
+    },
+    async stop() {
+      const s = store.getState(); if (!s.attached || !s.selected?.writable || s.busy || s.stopping) return;
+      const gen = generation; store.setState({ stopping: true, error: '' });
+      try { await call('stop'); if (gen === generation) store.setState({ toast: '已请求停止，等待本机确认' }); }
+      catch (failure) { if (gen === generation) error(failure); }
+      finally { if (gen === generation) store.setState({ stopping: false }); }
+    },
+    async queueAction(message: QueueItem, action: string) {
+      const s = store.getState(); if (s.sending || s.queueWorking) return;
+      if (!s.attached || s.selected?.kind !== 'chat' || !s.selected.writable || s.busy) { error('当前无法调整排队消息，请检查连接和操作权限'); return; }
+      if (message.local || (message.sent && action !== 'delete')) return;
+      if (action === 'now') { await submit(true, message); return; }
+      if (action === 'edit' && s.draft.trim()) { error('请先发送或清空输入框中的草稿，再编辑排队消息'); return; }
+      const gen = generation; queueRequest++; store.setState({ queueWorking: true, error: '' });
+      try { await call('dequeue', { messageId: message.id }); if (gen !== generation) return; dropQueue(message.id); if (action === 'edit') store.setState({ draft: message.text }); }
+      catch (failure) { if (gen === generation) error(failure); }
+      finally { if (gen === generation) store.setState({ queueWorking: false }); }
+    },
+  };
+}
+export type Antigravity = ReturnType<typeof createAntigravity>;

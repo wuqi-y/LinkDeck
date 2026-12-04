@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { customSelect } from '../web/agy-select.mjs';
+import { customSelect } from '../frontend/renderers/agy-select.ts';
 import { menuDom } from './helpers/menu-dom.mjs';
 
 const options = [{ value: 'one', label: '项目一' }, { value: 'two', label: '项目二' }];
@@ -73,7 +73,7 @@ const models = [
 ];
 
 test('model families expose their effort choices and return focus after selection', async t => {
-  const { modelPicker } = await import('../web/agy-models.mjs');
+  const { modelPicker } = await import('../frontend/renderers/agy-models.ts');
   const { document, anchor, menu, key } = menuDom(t);
   const label = document.createElement('span');
   anchor.append(label);

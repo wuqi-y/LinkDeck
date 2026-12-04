@@ -1,0 +1,10 @@
+import './root.css';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { HashRouter } from 'react-router';
+import { DesktopPage } from './desktop/DesktopPage.tsx';
+import '../web/console.css';
+import '../client/ui/style.css';
+const root = document.getElementById('root');
+if (!root) throw new Error('桌面页面挂载节点缺失');
+createRoot(root).render(<StrictMode><HashRouter><DesktopPage /></HashRouter></StrictMode>);

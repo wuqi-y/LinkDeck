@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Auth, tokenMatches } from '../server/auth.mjs';
-import { authorizeUpgrade, sameOrigin } from '../server/http.mjs';
+import { Auth, tokenMatches } from '../server/auth.ts';
+import { authorizeUpgrade, sameOrigin } from '../server/http.ts';
 
 const clientToken = 'c'.repeat(43), webToken = 'w'.repeat(43);
 

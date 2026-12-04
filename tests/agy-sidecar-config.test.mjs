@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installSidecar, sessionsEnabled, setSessionsEnabled } from '../client/agy/sidecar-config.mjs';
+import { installSidecar, sessionsEnabled, setSessionsEnabled } from '../client/agy/sidecar-config.ts';
 
 const id = 'remote-ssh-sessions';
 async function profile(t) {
@@ -55,6 +55,9 @@ test('enabled installations upgrade old manifests and source revisions without t
     assert.equal(await readFile(config, 'utf8'), settings);
     assert.equal(await sessionsEnabled(dir), true);
   }
+  await writeFile(manifest, JSON.stringify({ ...current, args: [current.args.at(-1).replace(/\.ts$/, '.mjs')], env: undefined }));
+  await installSidecar(dir);
+  assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')), current);
   const installed = await stat(manifest);
   await installSidecar(dir);
   assert.equal((await stat(manifest)).mtimeMs, installed.mtimeMs);

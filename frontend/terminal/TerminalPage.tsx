@@ -1,0 +1,211 @@
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useStore } from 'zustand';
+import { useNavigate } from 'react-router';
+import { createTerminal, type Terminal, type TerminalDevice } from './store.ts';
+import type { TerminalSession, Scrollback } from '../../shared/terminal.ts';
+import { TerminalView, type TerminalViewBindings } from './TerminalView.tsx';
+import { TerminalDirectory, directoryRows } from './Directory.tsx';
+import { ScreenLines } from './Screen.tsx';
+import { terminalKey, ctrlSequence, QUICK_SEQUENCES } from './keyboard.ts';
+import { useChannel } from '../ui/lifecycle.ts';
+import { readPreference, replayAnimation, useMedia, useTheme, writePreference } from '../ui/preferences.ts';
+import { errorMessage } from '../../shared/errors.ts';
+
+const clamp = (n: number) => Math.min(22, Math.max(8, Math.round(n * 2) / 2));
+export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
+  const [terminal] = useState(() => supplied || createTerminal());
+  const state = useStore(terminal.store), connection = useStore(terminal.channel.store);
+  const navigate = useNavigate(), mobile = useMedia('(max-width: 820px)');
+  const { theme, toggle: toggleTheme } = useTheme('#f7f9fb', '#0b0e13');
+  const [query, setQuery] = useState(''), [token, setToken] = useState(''), [showToken, setShowToken] = useState(false), [loggingIn, setLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState(''), [drawer, setDrawer] = useState(false), [collapsed, setCollapsed] = useState(() => readPreference('remote-ssh-sidebar-collapsed') === '1');
+  const [enter, setEnter] = useState(() => readPreference('remote-ssh-enter-mode') === 'enter');
+  const [more, setMore] = useState(() => readPreference('remote-ssh-more-keys') === '1'), [sticky, setSticky] = useState(false);
+  const [font, setFont] = useState(() => clamp(Number(readPreference('remote-ssh-font-size')) || (mobile ? 11.5 : 13.5)));
+  const shortcutsClose = useRef<HTMLButtonElement>(null);
+  const [shortcuts, setShortcuts] = useState(false), [following, setFollowing] = useState(true), [copied, setCopied] = useState(false);
+  const [toast, updateToast] = useState({ message: '', tone: 'info' }), [leaving, setLeaving] = useState(false);
+  const setToast = (message: string, tone = 'info') => { setLeaving(false); updateToast({ message, tone }); };
+  const screen = useRef<HTMLElement>(null), composer = useRef<HTMLTextAreaElement>(null), search = useRef<HTMLInputElement>(null);
+  const oldHistory = useRef<Scrollback | null>(null), repeat = useRef<{ delay?: ReturnType<typeof setTimeout>; interval?: ReturnType<typeof setInterval>; repeated: boolean }>({ repeated: false });
+  const allowed = connection.connection === 'online' && state.attached && state.owned;
+  const activeDevice = state.devices.find(d => d.id === state.selected?.deviceId);
+  const activeSession = activeDevice?.sessions.find(s => s.id === state.selected?.sessionId);
+  const count = state.devices.reduce((sum, d) => sum + d.sessions.length, 0);
+  const stopRepeat = () => { clearTimeout(repeat.current.delay); clearInterval(repeat.current.interval); };
+  useChannel(terminal.channel);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('remote-selection') || 'null');
+      if (saved && typeof saved.deviceId === 'string' && typeof saved.sessionId === 'string') terminal.select(saved);
+    } catch (error) { terminal.store.setState({ error: '无法读取上次选择的会话：' + errorMessage(error) }); }
+    return stopRepeat;
+  }, [terminal]);
+  useEffect(() => {
+    if (connection.authenticated && new URLSearchParams(location.search).get('next') === 'agy') navigate('/agy', { replace: true });
+  }, [connection.authenticated, navigate]);
+  useEffect(() => {
+    if (!allowed) { stopRepeat(); setSticky(false); return; }
+    composer.current?.focus();
+  }, [allowed]);
+  useEffect(() => { if (shortcuts) shortcutsClose.current?.focus(); }, [shortcuts]);
+  useEffect(() => {
+    if (!toast.message) return;
+    const fade = setTimeout(() => setLeaving(true), 2400), remove = setTimeout(() => updateToast({ message: '', tone: 'info' }), 2580);
+    return () => { clearTimeout(fade); clearTimeout(remove); };
+  }, [toast]);
+  useEffect(() => terminal.store.subscribe((next, previous) => {
+    if (!next.attached) return;
+    if (next.owned && !previous.owned) setToast('已接管终端输入', 'success');
+    else if (!next.owned && previous.owned && !next.busy) setToast('已释放输入控制权');
+  }), [terminal]);
+  useEffect(() => { if (!mobile) setDrawer(false); }, [mobile]);
+  useLayoutEffect(() => {
+    document.querySelectorAll<HTMLButtonElement>('#special-keys button').forEach(button => { button.disabled = !allowed; });
+    document.querySelector('#toggle-token .icon-eye')?.toggleAttribute('hidden', showToken);
+    document.querySelector('#toggle-token .icon-eye-off')?.toggleAttribute('hidden', !showToken);
+  }, [allowed, showToken]);
+  useLayoutEffect(() => { screen.current?.closest('.main-panel')?.querySelector('.terminal-meta')?.classList.toggle('owned', allowed); }, [allowed]);
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1200); return () => clearTimeout(timer); }, [copied]);
+  useEffect(() => {
+    const update = () => {
+      const vv = window.visualViewport;
+      document.documentElement.style.setProperty('--vvh', `${Math.round(vv?.height || window.innerHeight)}px`);
+      document.documentElement.style.setProperty('--vvo', `${Math.round(vv?.offsetTop || 0)}px`);
+    };
+    update(); window.addEventListener('resize', update); window.visualViewport?.addEventListener('resize', update); window.visualViewport?.addEventListener('scroll', update);
+    return () => { window.removeEventListener('resize', update); window.visualViewport?.removeEventListener('resize', update); window.visualViewport?.removeEventListener('scroll', update); };
+  }, []);
+  useLayoutEffect(() => {
+    const box = composer.current;
+    if (box) { box.style.height = 'auto'; const max = Math.max(96, Math.round(window.innerHeight * .22)); box.style.height = `${Math.min(box.scrollHeight, max)}px`; box.style.overflowY = box.scrollHeight > max ? 'auto' : 'hidden'; }
+  }, [state.draft, allowed]);
+  useLayoutEffect(() => {
+    const node = screen.current;
+    if (!node) return;
+    if (following) node.scrollTop = node.scrollHeight;
+    else if (oldHistory.current && state.history) node.scrollTop += (oldHistory.current.first - state.history.first) * parseFloat(getComputedStyle(node.querySelector('#grid')!).lineHeight);
+    oldHistory.current = state.history;
+  }, [state.frame, state.history, following]);
+  const setError = (error: unknown) => terminal.store.setState({ error: errorMessage(error) });
+  const openDrawer = (open: boolean) => {
+    if (mobile) setDrawer(open); else { setCollapsed(!open); writePreference('remote-ssh-sidebar-collapsed', open ? '0' : '1'); }
+    if (open) requestAnimationFrame(() => search.current?.focus());
+  };
+  const select = (device: TerminalDevice, session: TerminalSession) => {
+    const selection = { deviceId: device.id, sessionId: session.id };
+    terminal.select(selection); setFollowing(true); setSticky(false); setDrawer(false);
+    try { sessionStorage.setItem('remote-selection', JSON.stringify(selection)); } catch (error) { setError(`无法保存会话选择：${errorMessage(error)}`); }
+    screen.current?.focus();
+  };
+  const sendComposer = (execute: boolean) => { if (terminal.sendComposer(execute)) composer.current?.focus(); };
+  const toolbar = (button: HTMLButtonElement) => {
+    if (button.disabled) return;
+    const { seq, char, ctrl, key } = button.dataset;
+    const value = seq ? QUICK_SEQUENCES[seq] : char ? sticky ? ctrlSequence(char) : char : ctrl ? ctrlSequence(ctrl) : key ? (sticky ? ctrlSequence(key) : null) || terminalKey({ key }) : null;
+    if (value && terminal.input(value) && seq === 'ctrl-enter') terminal.feedback('已发送 Ctrl+↵', true);
+    if (seq || char || ctrl || key) { navigator.vibrate?.(6); setSticky(false); if (!matchMedia('(pointer: coarse)').matches) screen.current?.focus(); }
+  };
+  const changeFont = (value: number) => { const size = clamp(value); setFont(size); writePreference('remote-ssh-font-size', String(size)); setToast(`终端字号 ${size}px`); };
+  const keyHandler = (event: KeyboardEvent) => {
+    if (!connection.authenticated || event.isComposing || event.keyCode === 229) return;
+    const active = document.activeElement, inTerminal = active === screen.current && allowed;
+    const inInput = active?.tagName === 'INPUT' || active?.tagName === 'TEXTAREA';
+    if (event.key === 'Escape') {
+      if (shortcuts) { event.preventDefault(); setShortcuts(false); return; }
+      if (mobile && drawer) { event.preventDefault(); setDrawer(false); return; }
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (event.ctrlKey && inTerminal) return;
+      event.preventDefault(); openDrawer(true); requestAnimationFrame(() => search.current?.select());
+    } else if ((event.metaKey && event.key === '\\') || (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'b')) {
+      event.preventDefault(); openDrawer(mobile ? !drawer : collapsed);
+    } else if ((event.metaKey && event.key.toLowerCase() === 'j') || (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'i')) {
+      event.preventDefault(); terminal.toggleControl();
+    } else if (event.altKey && !event.ctrlKey && !event.metaKey && /^[1-9]$/.test(event.key)) {
+      const row = directoryRows(state.devices, query).filter(row => row.device.status === 'ready')[Number(event.key) - 1];
+      if (row) { event.preventDefault(); select(row.device, row.session); }
+    } else if (event.key === '?' && !inInput && !inTerminal && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault(); setShortcuts(value => !value);
+    }
+  };
+  useEffect(() => { document.addEventListener('keydown', keyHandler); return () => document.removeEventListener('keydown', keyHandler); });
+  const bindings: TerminalViewBindings = {
+    login: { hidden: connection.authenticated === true }, workspace: { hidden: connection.authenticated !== true, className: `workspace${mobile && drawer ? ' drawer-open' : ''}${!mobile && collapsed ? ' sidebar-collapsed' : ''}` },
+    'login-form': { onSubmit: async event => {
+      event.preventDefault(); setLoggingIn(true); setLoginError('');
+      try { await terminal.channel.login(token.trim()); setToken(''); } catch (error) { setLoginError(errorMessage(error)); } finally { setLoggingIn(false); }
+    } },
+    'web-token': { value: token, type: showToken ? 'text' : 'password', onChange: event => setToken(event.target.value) },
+    'toggle-token': { onClick: () => setShowToken(v => !v), 'aria-pressed': showToken, 'aria-label': showToken ? '隐藏访问密钥' : '显示访问密钥' },
+    'login-error': { hidden: !(loginError || connection.error) }, 'login-button': { disabled: loggingIn },
+    logout: { onClick: () => void terminal.channel.logout().catch(setError) },
+    'drawer-toggle': { onClick: () => openDrawer(mobile ? !drawer : collapsed), 'aria-expanded': mobile ? drawer : !collapsed },
+    'drawer-close': { onClick: () => openDrawer(false) }, 'drawer-backdrop': { hidden: !mobile || !drawer, onClick: () => openDrawer(false) },
+    'mobile-session-trigger': { onClick: () => openDrawer(true), className: `mobile-session-trigger${state.attached ? ' attached' : ''}` },
+    'browse-sessions': { onClick: () => openDrawer(true), hidden: !!activeSession || !count },
+    'session-search': { ref: search, value: query, onChange: event => setQuery(event.target.value) },
+    'search-clear': { hidden: !query, onClick: () => { setQuery(''); search.current?.focus(); } },
+    'drawer-badge': { hidden: count === 0 },
+    'connection-status': { className: `status-pill ${connection.connection === 'online' ? 'online' : connection.connection === 'connecting' ? 'connecting' : 'error'}` },
+    'theme-toggle': { onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggleTheme(); setToast(theme === 'dark' ? '已切换为浅色主题' : '已切换为深色主题'); }, title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式' },
+    control: { disabled: connection.connection !== 'online' || !state.attached || state.busy, className: `primary${state.owned ? ' owned' : ''}`, onClick: () => terminal.toggleControl() },
+    'quick-takeover': { onClick: () => terminal.toggleControl() }, notice: { hidden: !state.error }, 'notice-dismiss': { onClick: () => terminal.store.setState({ error: '' }) },
+    'screen-meta': { hidden: !state.frame }, 'copy-screen': { disabled: !state.frame, className: `btn-ghost btn-icon${copied ? ' btn-copied' : ''}`, onClick: async () => { const text = state.frame?.lines.join('\n'); if (!text) return; try { await navigator.clipboard.writeText(text); setCopied(true); setToast('已复制当前终端屏幕内容', 'success'); } catch { setError('浏览器禁止剪贴板写入，请手动选中终端文本复制'); } } },
+    terminal: { ref: screen, className: `terminal${allowed ? ' interactive' : ''}`, onScroll: () => { const node = screen.current!; setFollowing(node.scrollHeight - node.scrollTop - node.clientHeight < 36); },
+      onKeyDown: event => {
+        if (!allowed || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const control = sticky && !event.metaKey && !event.altKey ? ctrlSequence(event.key) : null;
+        const text = control ?? terminalKey(event.nativeEvent);
+        if (text !== null) { event.preventDefault(); terminal.input(text); if (control !== null) setSticky(false); }
+      },
+      onPaste: event => { if (!allowed) return; event.preventDefault(); terminal.store.setState({ draft: state.draft + event.clipboardData.getData('text/plain') }); composer.current?.focus(); } },
+    grid: { hidden: !state.frame, style: { '--column': state.frame?.cursor.x, '--row': state.frame?.cursor.y } as CSSProperties },
+    scrollback: { hidden: !state.history?.lines.length }, 'empty-screen': { hidden: !!state.frame },
+    'scroll-bottom': { hidden: !state.frame || following || !!screen.current && screen.current.scrollHeight - screen.current.clientHeight <= 24, onClick: () => setFollowing(true) },
+    'font-dec': { disabled: font <= 8, onClick: () => changeFont(font - .5) }, 'font-inc': { disabled: font >= 22, onClick: () => changeFont(font + .5) },
+    'font-fit': { onClick: () => { const node = screen.current!, style = getComputedStyle(node), width = node.querySelector('#screen')!.getBoundingClientRect().width; const available = node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight); const fits = state.frame && width > 0 && available > 0; const size = clamp(fits ? Math.min(20, font * available / width) : mobile ? 11.5 : 13.5); changeFont(size); setToast(`${fits ? '已适配屏宽' : '已重置字号'} (${size}px)`); } },
+    'enter-mode': { title: enter ? '当前 Enter 直接执行，Shift+Enter 换行；点击切换' : '当前 Ctrl/⌘+Enter 执行，Enter 换行；点击切换', onClick: () => { setEnter(!enter); writePreference('remote-ssh-enter-mode', !enter ? 'enter' : 'ctrl-enter'); setToast(!enter ? '回车键将直接执行命令（Shift+Enter 换行）' : 'Ctrl/⌘+Enter 执行命令（Enter 换行）'); } },
+    'readonly-bar': { hidden: connection.connection !== 'online' || !state.attached || state.owned || state.busy },
+    'special-keys': { hidden: !allowed, onClick: event => { const button = (event.target as Element).closest('button'); if (button && button.id !== 'sticky-ctrl' && button.id !== 'toggle-more-keys') { if (repeat.current.repeated) { repeat.current.repeated = false; return; } toolbar(button); } },
+      onPointerDown: event => { const button = (event.target as Element).closest<HTMLButtonElement>('.key-repeat'); if (!button || event.button !== 0 || !allowed) return; stopRepeat(); repeat.current.repeated = false; repeat.current.delay = setTimeout(() => { repeat.current.repeated = true; repeat.current.interval = setInterval(() => toolbar(button), 85); }, 360); },
+      onPointerOut: event => { const button = (event.target as Element).closest('.key-repeat'); if (button && (!(event.relatedTarget instanceof Node) || !button.contains(event.relatedTarget))) stopRepeat(); },
+      onPointerUp: stopRepeat, onPointerCancel: stopRepeat, onPointerLeave: stopRepeat },
+    'sticky-ctrl': { disabled: !allowed, 'aria-pressed': allowed && sticky, onClick: () => { navigator.vibrate?.(6); setSticky(!sticky); } }, 'sticky-ctrl-badge': { hidden: !allowed || !sticky },
+    'toggle-more-keys': { disabled: !allowed, 'aria-expanded': more, onClick: () => { navigator.vibrate?.(6); setMore(!more); writePreference('remote-ssh-more-keys', !more ? '1' : '0'); } }, 'more-keys': { hidden: !more },
+    'input-form': { onSubmit: event => { event.preventDefault(); sendComposer(true); } },
+    composer: { ref: composer, disabled: !allowed, value: state.draft, onChange: event => terminal.store.setState({ draft: event.target.value }), placeholder: allowed ? enter ? '输入命令，Enter 执行 / Shift+↵ 换行…' : '输入命令，Ctrl+↵ 或 ⌘+↵ 执行…' : '接管输入后可编辑命令或发送快捷键', onKeyDown: event => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      const seq = sticky && !event.metaKey && !event.altKey ? ctrlSequence(event.key) : null;
+      if (seq) { event.preventDefault(); terminal.input(seq); setSticky(false); }
+      else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); sendComposer(!event.shiftKey); }
+      else if (enter && event.key === 'Enter' && !event.shiftKey && !event.altKey) { event.preventDefault(); sendComposer(true); }
+      else if (event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); terminal.navigateHistory(event.key === 'ArrowUp' ? -1 : 1); }
+    } },
+    'send-text': { disabled: !allowed, onClick: () => sendComposer(false) }, execute: { disabled: !allowed },
+    'composer-clear': { hidden: !state.draft || !allowed, onClick: () => { terminal.store.setState({ draft: '' }); composer.current?.focus(); } },
+    'history-prev': { disabled: !allowed || !state.commands.length || state.historyIndex === 0, onClick: () => { terminal.navigateHistory(-1); composer.current?.focus(); } },
+    'history-next': { disabled: !allowed || state.historyIndex === -1, onClick: () => { terminal.navigateHistory(1); composer.current?.focus(); } },
+    'shortcuts-open': { onClick: () => setShortcuts(true) }, 'shortcuts-close': { ref: shortcutsClose, onClick: () => setShortcuts(false) },
+    'shortcuts-modal': { hidden: !shortcuts, onClick: event => { if (event.target === event.currentTarget) setShortcuts(false); } },
+  };
+  const content: Partial<Record<keyof TerminalViewBindings, ReactNode>> = {
+    'device-list': <TerminalDirectory devices={state.devices} query={query} selected={state.selected} select={select} />,
+    'device-count': `${state.devices.length} 台 / ${count} 会话`, 'drawer-badge': count,
+    'session-title': activeSession?.title || '选择终端', 'mobile-session-label': activeSession?.title || '选择终端', 'session-path': activeSession ? activeSession.cwd || '目录未上报' : '',
+    'session-location': activeSession ? `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : 'iTerm2',
+    'empty-title': activeSession ? '正在同步屏幕…' : count ? '请选择一个终端会话' : '等待 Mac 设备上线',
+    'empty-subtitle': activeSession ? `${activeDevice!.name} / ${activeSession.title}` : count ? '从会话列表中点击任意 iTerm2 分屏即可实时查看屏幕输出。' : '请先在 Mac 客户端点击「连接服务」并授权终端。',
+    'connection-status': connection.connection === 'online' ? '已连接' : connection.connection === 'connecting' ? '连接中' : '已断开',
+    'login-error': loginError || connection.error, 'login-button': loggingIn ? '正在验证…' : '登录工作台',
+    'notice-text': state.error, control: state.owned ? '释放输入' : state.busy ? '他人控制中' : '接管输入',
+    'control-state': !state.attached ? '尚未连接会话' : state.owned ? '键盘已接管' : state.busy ? '只读 · 其他页面正在输入' : '只读模式',
+    screen: <ScreenLines frame={state.frame} />, scrollback: state.history?.lines.length ? state.history.lines.join('\n') + '\n' : '',
+    'screen-meta': state.frame ? `${state.frame.cols} × ${state.frame.rows}` : '', 'input-feedback': state.feedback, 'input-status': state.inputStatus,
+    'font-fit': font, 'enter-mode-label': enter ? '↵ 直接执行' : 'Ctrl+↵ 执行', 'execute-kbd': enter ? '↵' : 'Ctrl+↵', 'toggle-more-keys': more ? '收起' : '更多',
+    'toast-region': toast.message ? <div className={`toast ${toast.tone}${leaving ? ' leaving' : ''}`}>{toast.message}</div> : null,
+    'theme-toggle': <svg className="icon" viewBox="0 0 24 24">{theme === 'light' ? <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /> : <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></>}</svg>,
+  };
+  useLayoutEffect(() => { screen.current?.closest<HTMLElement>('.main-panel')?.style.setProperty('--term-font-size', `${font}px`); }, [font]);
+  return <TerminalView bindings={bindings} content={content} />;
+}

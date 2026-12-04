@@ -1,113 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
-import { queueCard } from '../web/agy-queue.mjs';
+import { queueCard } from '../frontend/renderers/agy-queue.ts';
+import { agyPage, queued } from './helpers/antigravity.mjs';
+import { tick } from './helpers/transport.mjs';
 
-const source = await readFile(new URL('../web/agy.js', import.meta.url), 'utf8');
-// Exercise the page's actual click/submission handlers without connecting a
-// WebSocket or opening the desktop application.
-const handlers = source.slice(source.indexOf('async function loadQueue('), source.indexOf('function replacedLog('))
-  + source.slice(source.indexOf('async function submitPrompt('), source.indexOf("$('compose').onsubmit"));
-
-function page(request = async op => op === 'queue' ? [queued] : {}) {
-  const nodes = new Map();
-  const $ = id => {
-    if (!nodes.has(id)) nodes.set(id, { value: '', style: {}, disabled: id === 'send', focus() {} });
-    return nodes.get(id);
-  };
-  const sent = [], removed = [], recovered = [], errors = [], snapshots = [];
-  const context = {
-    $, generation: 1, selected: { id: 'chat-a', kind: 'chat', writable: true, runStatus: 'CASCADE_RUN_STATUS_RUNNING' },
-    attached: true, busy: false, sending: false, queueWorking: false, queueRequest: 0, stopping: false, nextChat: null,
-    picker: { value: 'model-a' }, optimistic: null,
-    queue: { drop: id => removed.push(id), markSent: (...args) => recovered.push(args), show: value => snapshots.push(value), lock() {} },
-    call: async (op, args) => { sent.push({ op, args, session: context.selected.id }); return request(op, args); },
-    error: message => { if (message) errors.push(message); },
-    sizePrompt() {}, controls() {}, drawMessages() {}, showToast() {}, refresh: async () => {},
-  };
-  vm.createContext(context);
-  vm.runInContext(handlers, context);
-  return { context, nodes, $, sent, removed, recovered, errors, snapshots, act: (message, action = 'now') => context.queueAction(message, action) };
-}
-
-const queued = { id: 'queued-1', text: '213' };
-
-test('queue send-now delivers its own text even when the empty composer send button is disabled', async () => {
-  const ui = page();
-  assert.equal(ui.$('send').disabled, true);
-  await ui.act(queued);
-  assert.deepEqual(ui.sent.map(event => event.op), ['queue', 'message', 'dequeue']);
-  assert.equal(ui.sent[1].args.text, '213');
-  assert.equal(ui.sent[1].args.delivery, 'now');
-  assert.equal(ui.$('prompt').value, '');
+test('queue send-now delivers its own text with an empty composer', async t => {
+  const ui = await agyPage(t); await ui.act();
+  assert.deepEqual(ui.sent().map(e => e.op), ['queue', 'message', 'dequeue']);
+  assert.equal(ui.sent()[1].args.text, '213'); assert.equal(ui.sent()[1].args.delivery, 'now');
+  assert.equal(ui.state().draft, ''); assert.deepEqual(ui.state().queue, []);
 });
-
-test('sending a queued item preserves an unrelated composer draft', async () => {
-  const ui = page();
-  ui.$('prompt').value = 'a different draft';
-  await ui.act(queued);
-  assert.equal(ui.$('prompt').value, 'a different draft');
-  assert.equal(ui.sent.find(event => event.op === 'message').args.text, queued.text);
+test('sending a queued item preserves an unrelated composer draft', async t => {
+  const ui = await agyPage(t); ui.client.store.setState({ draft: 'a different draft' }); await ui.act();
+  assert.equal(ui.state().draft, 'a different draft'); assert.equal(ui.sent()[1].args.text, queued.text);
 });
-
-test('missing model and failed sends never delete a queued message', async () => {
-  const unavailable = page();
-  unavailable.context.picker.value = '';
-  await unavailable.act(queued);
-  assert.equal(unavailable.sent.length, 0);
-  assert.match(unavailable.errors.at(-1), /模型/);
-  const failed = page(async op => { if (op === 'queue') return [queued]; throw new Error('offline'); });
-  await failed.act(queued);
-  assert.deepEqual(failed.sent.map(event => event.op), ['queue', 'message']);
-  assert.deepEqual(failed.removed, []);
-  assert.match(failed.errors.at(-1), /offline/);
+test('missing model and failed sends never delete a queued message', async t => {
+  const ui = await agyPage(t); ui.client.store.setState({ model: '' }); await ui.act();
+  assert.equal(ui.sent().length, 0); assert.match(ui.state().error, /模型/);
+  ui.client.store.setState({ model: 'model-a' }); ui.socket.handler = async op => { if (op === 'queue') return [queued]; throw new Error('offline'); };
+  await ui.act(); assert.deepEqual(ui.sent().map(e => e.op), ['queue', 'message']);
+  assert.deepEqual(ui.state().queue, [queued]); assert.match(ui.state().error, /offline/);
 });
-
-test('queue actions serialize clicks and do not delete from another selected conversation', async () => {
-  let complete;
-  const ui = page(() => new Promise(resolve => { complete = resolve; }));
-  const first = ui.act(queued);
-  await ui.act(queued);
-  assert.equal(ui.sent.length, 1);
-  ui.context.generation++;
-  ui.context.selected = { ...ui.context.selected, id: 'chat-b' };
-  complete({});
-  await first;
-  assert.deepEqual(ui.sent.map(event => event.session), ['chat-a']);
-  assert.deepEqual(ui.removed, []);
+test('queue actions serialize clicks and never delete from a newly selected conversation', async t => {
+  let complete; const ui = await agyPage(t, () => new Promise(resolve => { complete = resolve; }));
+  const first = ui.act(); await ui.act(); await tick(); assert.equal(ui.sent().length, 1);
+  ui.client.choose({ ...ui.state().selected, id: 'chat-b' }); complete([queued]); await first;
+  assert.deepEqual(ui.sent().map(e => e.sessionId), ['chat-a']);
 });
-
-test('failed queue deletion reports that delivery already succeeded', async () => {
-  const ui = page(async op => { if (op === 'dequeue') throw new Error('delete failed'); return op === 'queue' ? [queued] : {}; });
-  await ui.act(queued);
-  assert.deepEqual(ui.recovered.map(args => args[0]), [queued.id]);
-  assert.match(ui.errors.at(-1), /消息已发送.*排队副本移除失败/);
-  assert.deepEqual(ui.removed, []);
+test('failed queue deletion reports accepted delivery and keeps the item delete-only', async t => {
+  const ui = await agyPage(t, async op => { if (op === 'dequeue') throw new Error('delete failed'); return op === 'queue' ? [queued] : {}; });
+  await ui.act(); assert.equal(ui.state().queue[0].sent, true); assert.match(ui.state().error, /消息已发送.*排队副本移除失败/);
+  const count = ui.sent().length; await ui.act(ui.state().queue[0]); assert.equal(ui.sent().length, count);
 });
-
-test('an older queue snapshot cannot resurrect a successfully sent and removed item', async () => {
-  let finishSnapshot;
-  const ui = page(op => op === 'queue' ? finishSnapshot ? [queued] : new Promise(resolve => { finishSnapshot = resolve; }) : {});
-  const pending = ui.context.loadQueue();
-  await ui.act(queued);
-  finishSnapshot([queued]);
-  await pending;
-  assert.deepEqual(ui.snapshots, []);
+test('an older queue snapshot cannot resurrect a sent and removed item', async t => {
+  let finish; const ui = await agyPage(t, op => op === 'queue' ? finish ? [queued] : new Promise(resolve => { finish = resolve; }) : {});
+  const pending = ui.client.loadQueue(); await tick(); await ui.act(); finish([queued]); await pending;
+  assert.deepEqual(ui.state().queue, []);
 });
-
-test('send-now checks that the server has not already consumed the queued item', async () => {
-  const ui = page(async () => []);
-  await ui.act(queued);
-  assert.deepEqual(ui.sent.map(event => event.op), ['queue']);
-  assert.deepEqual(ui.removed, [queued.id]);
-  assert.equal(ui.context.optimistic, null);
+test('send-now does not resend a queued item already consumed by the host', async t => {
+  const ui = await agyPage(t, async () => []); await ui.act();
+  assert.deepEqual(ui.sent().map(e => e.op), ['queue']); assert.deepEqual(ui.state().queue, []); assert.equal(ui.state().optimistic, null);
 });
-
-test('queue synchronization failures are visible instead of looking like an empty queue', async () => {
-  const ui = page(async () => { throw new Error('offline'); });
-  await ui.context.loadQueue();
-  assert.match(ui.errors.at(-1), /排队.*offline/);
+test('queue synchronization failures remain visible', async t => {
+  const ui = await agyPage(t, async () => { throw new Error('offline'); }); await ui.client.loadQueue(); assert.match(ui.state().error, /排队.*offline/);
 });
 
 function element() {

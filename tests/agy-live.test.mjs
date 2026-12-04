@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { transcriptRow } from '../client/agy/transcript.mjs';
-import { stepActivity } from '../client/agy/sidecar/message.mjs';
-import { trajectoryActivity } from '../client/agy/trajectory.mjs';
-import { AgyHost } from '../client/agy/host.mjs';
+import { transcriptRow } from '../client/agy/transcript.ts';
+import { stepActivity } from '../client/agy/sidecar/message.ts';
+import { trajectoryActivity } from '../client/agy/trajectory.ts';
+import { AgyHost } from '../client/agy/host.ts';
 
 const id = '01234567-89ab-4def-8abc-0123456789ab';
 const runtime = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:12345', ANTIGRAVITY_CSRF_TOKEN: 'fixture' };

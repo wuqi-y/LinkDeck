@@ -4,8 +4,8 @@ import { mkdtemp, mkdir, rm, symlink, writeFile, appendFile } from 'node:fs/prom
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { history, conversations } from '../client/agy/store.mjs';
-import { checkAgyCall } from '../shared/agy.mjs';
+import { history, conversations } from '../client/agy/store.ts';
+import { checkAgyCall } from '../shared/agy.ts';
 
 const id = '01234567-89ab-4def-8abc-0123456789ab';
 async function temp(t) {
@@ -59,7 +59,7 @@ const modelResponse = () => Response.json({ clientModelConfigs: [model, { ...mod
   defaultOverrideModelConfig: { modelOrAlias: model.modelOrAlias } });
 
 test('the composer appends a new user turn to the same cascade with the selected model', async () => {
-  const { sendMessage, modelOptions } = await import('../client/agy/sidecar/message.mjs');
+  const { sendMessage, modelOptions } = await import('../client/agy/sidecar/message.ts');
   const text = "你好\n'quoted' $HOME ; echo";
   let turns = 0;
   const request = async (url, options) => {
@@ -90,7 +90,7 @@ test('the composer appends a new user turn to the same cascade with the selected
 });
 
 test('stopping cancels the running invocation and follow-ups can queue or interrupt', async () => {
-  const { cancelCascade, sendMessage } = await import('../client/agy/sidecar/message.mjs');
+  const { cancelCascade, sendMessage } = await import('../client/agy/sidecar/message.ts');
   const seen = [];
   const request = async (url, options) => {
     seen.push([new URL(url).pathname.split('/').pop(), JSON.parse(options.body)]);
@@ -113,7 +113,7 @@ test('stopping cancels the running invocation and follow-ups can queue or interr
 });
 
 test('conversation model selection supports aliases and preserves the last input settings', async () => {
-  const { sendMessage, modelOptions } = await import('../client/agy/sidecar/message.mjs');
+  const { sendMessage, modelOptions } = await import('../client/agy/sidecar/message.ts');
   const alias = { modelId: 'alias-model', label: 'Alias model', modelOrAlias: { alias: 'MODEL_ALIAS_TEST' } };
   let disabled = false;
   const request = async (url, options) => {
@@ -159,7 +159,7 @@ test('only generic panel operations are eligible for forwarding and tools requir
 });
 
 test('the queue card reads pending agent messages and ignores malformed frames', async () => {
-  const { queuedText, queuedFromUpdate, queuedFromFrame } = await import('../client/agy/sidecar/queue.mjs');
+  const { queuedText, queuedFromUpdate, queuedFromFrame } = await import('../client/agy/sidecar/queue.ts');
   const vint = n => { const out = []; while (n > 127) { out.push((n & 0x7f) | 0x80); n >>>= 7; } out.push(n); return Buffer.from(out); };
   const enc = (field, bytes) => Buffer.concat([vint((field << 3) | 2), vint(bytes.length), bytes]);
   const queued = enc(19, enc(3, enc(1, Buffer.from('后续消息 321', 'utf8'))));
@@ -184,7 +184,7 @@ test('the queue card reads pending agent messages and ignores malformed frames',
 });
 
 test('project creation submits the first message and selected model to the local ConversationService', async () => {
-  const { createConversation } = await import('../client/agy/sidecar/message.mjs');
+  const { createConversation } = await import('../client/agy/sidecar/message.ts');
   const env = runtime;
   const args = { projectId: 'shared', text: 'first\nmessage', model: model.modelId };
   let calls = 0;
@@ -216,7 +216,7 @@ test('newly indexed conversations become readable as soon as their transcript ap
 });
 
 test('sidecar readiness requires a working authenticated conversation service', async () => {
-  const { probeRuntime } = await import('../client/agy/sidecar/message.mjs');
+  const { probeRuntime } = await import('../client/agy/sidecar/message.ts');
   const env = { ANTIGRAVITY_LS_ADDRESS: 'localhost:12345', ANTIGRAVITY_CSRF_TOKEN: 'fixture' };
   await assert.rejects(probeRuntime(env, async () => new Response(null, { status: 403 })), /403/);
   await probeRuntime(env, async (url, options) => {
@@ -248,7 +248,7 @@ test('history keeps visible execution details and system messages while omitting
 });
 
 test('execution commands decode string arguments and long output is explicitly truncated', async () => {
-  const { transcriptRow } = await import('../client/agy/transcript.mjs');
+  const { transcriptRow } = await import('../client/agy/transcript.ts');
   const call = transcriptRow({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command',
     args: { CommandLine: JSON.stringify('printf "<example>"\nnpm test'), toolSummary: 'Run checks', Cwd: 'private' } }] }, 0);
   assert.equal(call.calls[0].command, 'printf "<example>"\nnpm test');
@@ -260,7 +260,7 @@ test('execution commands decode string arguments and long output is explicitly t
 });
 
 test('syntax highlighter escapes HTML safely and emits token spans without inline styles', async () => {
-  const { highlightCode, normalizeLang } = await import('../web/agy-highlight.mjs');
+  const { highlightCode, normalizeLang } = await import('../frontend/renderers/agy-highlight.ts');
   assert.equal(normalizeLang('PostgreSQL'), 'sql');
   assert.equal(normalizeLang('TypeScript'), 'ts');
   const sql = highlightCode("SELECT path FROM request_logs WHERE path LIKE '%<script>%' -- note", 'sql');

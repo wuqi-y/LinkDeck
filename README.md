@@ -1,6 +1,6 @@
 # Remote SSH
 
-**Electron Client 主动连接自己的 Server，手机或电脑可访问 Mac 上的 iTerm2 终端和选定的 Antigravity 项目。**不需要构建前端，也不依赖 tmux 或 SSH 入站端口。
+**Electron Client 主动连接自己的 Server，手机或电脑可访问 Mac 上的 iTerm2 终端和选定的 Antigravity / Codex 项目。**Web 和 Electron 配置页统一使用 React + TypeScript + React Router + Zustand；本地 `npm run dev` 自动编译并热更新，不需要手动构建。不依赖 tmux 或 SSH 入站端口。
 
 ```text
 Mac: iTerm2 ← Python API → Electron Client ── WSS ── Server ── WSS ── 手机 Web
@@ -41,6 +41,24 @@ Client 从插件安装目录的 `mcp_config.json` 连接本地 stdio MCP 服务�
 会话共享范围按本机项目 ID 划分，同一工作区的 Web 登录可以访问勾选的会话项目和单独授权的插件。Server 在内存中处理数据，无需 MySQL。历史分页约 96 KiB，单条消息展示最多 64,000 字符。Mac 离线时无法查看，未确认的消息或 Git 操作不会自动重发。任务执行中，输入框右下角的红色方块可停止当前任务；此时再发的消息默认排队到本轮结束后执行，按住 Alt 回车或点闪电图标则打断当前执行并立即发送。排队的消息显示在输入框上方的「后续消息」卡片中，可立即发送、编辑或删除，与桌面客户端的排队列表保持一致。当前手机版未接入 agy 审批，真实设备联调仍需已运行的 App、Client 和 Server。
 
 
+## 多 Agent 工作台与 Codex
+
+- `/` 终端、`/agy` Antigravity 和 `/agents` 多 Agent 工作台共用 React 路由入口。可按设备、Agent、项目检索会话，Antigravity 条目链接到 `/agy` 的对应入口。
+- Mac Client →「Agent」的「共享 Codex 项目」只展示 Codex App 中添加的项目，**默认全选**。保存并重连后，可以在 `/agents` 查看项目内的 App 会话历史和项目文件、Diff、预览；排除 CLI、其他编辑器、子任务和明确无项目的会话。手动取消并保存后会保留选择。
+- **Codex 默认只读，可在 Client 单独开启远程操作**：桌面 App 和 Client 必须连接同一共享 app-server。高级地址留空连接已有的本机 Unix socket（`unix://`），也支持显式 Unix socket / 数字回环 WebSocket；不会自动启动独立 CLI。当前 App 的切换步骤见 [Codex 接入](docs/codex-integration.md)。
+- Web `/agents` 支持查看原会话、新建、继续会话、分叉、补充当前任务、停止、公开输出和审批。加入已有会话保留其本机设置；空闲时「断开网页会话」只解除本连接订阅，桌面订阅保留。
+- Client → Agent → 共享 Codex 项目提供「ChatGPT 共享模式」switch。启动 Client、切回窗口或点击「刷新」会读取 App 的实际进程和 socket 连接，显示已开启、已关闭、App 未运行或状态未知。开启与关闭都会正常重启 ChatGPT 并核验结果；关闭恢复独立运行，不停止共享 daemon。只有切换验证成功才调整远程操作草稿，确认项目后保存并重连。读取状态不会更改授权；切换失败会重新读取实际状态并显示原因。启动配置仅本次有效，运行中的桌面任务会中断。
+- 连接时核对 Codex Home 和桌面进程关系。桌面仍使用独立进程时只保留历史查看并明确提示；不强抢文件锁，普通连接不会重启桌面。已通过真实只读状态接口确认当前 App 的共享连接；开启、关闭和重启失败流程另有模拟测试，关闭后的实际重开及真实续聊仍需验收。模型服务的“仅允许官方客户端”403 需要单独验证，不能保证切换传输即解除限制。
+- 配置与验证边界见 [Codex 接入](docs/codex-integration.md)。`node --import=tsx scripts/probe-codex.ts` 仍用于只读诊断已有 WS/Unix 服务，不启动服务或测试写入。
+- Codex 的范围是当前用户 Codex 数据目录中所选工作目录的本地历史；不是 ChatGPT 云端聊天列表，也不代替按账户隔离。`CODEX_HOME` 可指定数据目录，默认 `~/.codex`。不要把不希望公开的目录加入共享。
+- 新增 Agent 只需实现 `AgentHost` 并注册在 `client/agents/registry.ts`；中转按设备、Provider、会话隔离权限、请求和结果。详见 [架构](docs/architecture.md)、[Codex 接入研究与限制](docs/codex-integration.md)。
+
+开发模式直接读取源码：`npm run dev` 同时启动 Web、Server 和 Electron，不需要手动 build。线上统一执行 `npm run build`，一次生成 `dist/server/`（服务端 JS）、`dist/workspace/`（三个 Web 入口）和 `dist/public/`（样式、图片、沙箱及 PDF 资源）。Electron 单独用 `npm run build:client` 生成 `dist/desktop/`。
+
+**Git 提交源码、配置和 `package-lock.json`，不提交 `dist/`。**构建产物已被 `.gitignore` 忽略，由服务器或 CI 从提交的源码生成。普通 `npm run server` / `npm run client` 使用发布产物，缺失时明确报错；更新 Web 产物后需要重启/重载 Server。
+
+页面、导航、表单和生命周期由 React 管理，业务状态由 Zustand 管理，WebSocket 鉴权、重连和请求关联共用一个通道实现。时间线、模型菜单、队列、文件预览及插件沙箱保留为已类型化的 DOM 渲染适配器，由 React 挂载和销毁，只管理指定内容区域；旧页面脚本已移除。原样式继续复用，具体维护边界见 [架构](docs/architecture.md)。
+
 ## 本机开始
 
 需要 macOS、Node.js 22.13+、npm、Python 3.9+，以及支持 Python API 的 iTerm2。
@@ -48,7 +66,7 @@ Client 从插件安装目录的 `mcp_config.json` 连接本地 stdio MCP 服务�
 在项目根目录执行：
 
 ```bash
-npm install
+npm ci
 npm run setup
 ```
 
@@ -60,23 +78,32 @@ npm run setup
 
 打开 iTerm2 → **Settings → General → Magic → Enable Python API**。不同版本文案可能是 “Enable Python API server”。保持至少一个终端会话打开。
 
-本地开发用一个终端启动三个部分。先退出已打开的 Mac Client，并在旧 Server 的终端按 Ctrl+C，然后执行：
+本地开发用一个终端启动 Server（同时提供 Web）和 Mac Client。先退出已打开的 Mac Client，并在旧 Server 的终端按 Ctrl+C，然后执行：
 
 ```bash
 npm run dev
 ```
 
-浏览器默认打开 `http://127.0.0.1:8787`，已经打开的旧页面第一次手动刷新即可。修改 Web 资源会自动刷新网页，修改 Client 界面会刷新 Electron 窗口。Server 或共享协议代码改动会重启 Server，需要重新登录 Web。Client 主进程、preload、共享协议或 Python 桥接改动会重启 Client，需要重新点击“连接 Server”。修改 `.env` 后，在运行开发命令的终端按 Ctrl+C 再运行一次。
+在浏览器打开 `http://127.0.0.1:8787`，保存源码即可更新，不需要执行 build：
 
-单独开发时可以用 `npm run dev:server`（含 Web）或 `npm run dev:client`。普通启动方式如下：
+- Web 和 Electron 的 React 组件使用 Vite Fast Refresh；导入的 CSS 使用 HMR。独立提供的 Web 样式、文件/插件沙箱入口变动会自动刷新页面。
+- Server 代码改动自动重启后端；Web 登录保存在内存中，重启后需重新登录。
+- Electron 主进程、preload 或 Python 桥接改动自动重启 Client；preload 会在启动前自动编译到 `dist/dev/preload.cjs`，重启后需重新点击“连接 Server”。共享协议变动会重启两端。
+- Electron 页面由启动脚本创建的 `127.0.0.1` 随机端口提供，随 Client 退出关闭；Web 仍与 API/WebSocket 共用 8787 端口（或 `.env` 中的 `PORT`）。
+
+修改 `.env` 后，在运行开发命令的终端按 Ctrl+C 再运行一次。开发模式会提供源码，仅用于开发调试；线上运行普通 Server。
+
+单独开发时可以用 `npm run dev:server`（含 Web）或 `npm run dev:client`；后者可单独连接远程 Server。普通运行方式如下，构建仅在首次运行或更新源码后执行：
 
 ```bash
 # 终端 1：Server 同时提供 Web 页面和 WebSocket 中转
+npm run build
 npm run server
 ```
 
 ```bash
 # 终端 2：Electron Client
+npm run build:client
 npm run client
 ```
 
@@ -90,14 +117,20 @@ Mac 在首次使用系统安全存储时可能显示钥匙串授权。Client 在
 
 同一 Wi-Fi 临时调试时，在 `.env` 中设 `HOST=0.0.0.0`，手机访问 `http://Mac的局域网IP:8787`。Client 仍可用 `http://127.0.0.1:8787` 连接。局域网 HTTP 是明文，限可信调试网络使用。
 
-线上 Server 使用 Node.js 22.13+ 和 PM2，不需要 Electron、Python 或 iTerm2。在服务器项目根目录安装依赖并生成配置：
+线上 Server 使用 Node.js 22.13+ 和 PM2，不需要运行 Electron、Python 或 iTerm2。将源码拉到服务器后，在项目根目录安装构建依赖，一次构建 Web + 服务端并生成配置：
 
 ```bash
-npm ci --omit=dev
+# 跳过 Electron 二进制下载，但保留 Vite 等构建依赖
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev
+npm run build
 npm run setup:server
 # 服务器尚未安装 PM2 时执行
 npm install -g pm2
 ```
+
+也可由 CI 执行相同安装/构建步骤，并运行 `npm run test:release` 检查产物。部署时携带 `dist/server/`、`dist/workspace/`、`dist/public/`、`package.json`、`package-lock.json` 和 `ecosystem.config.cjs`，保持目录结构；服务器执行 `npm ci --omit=dev`，并单独配置 `.env`。这种部署方式不需要业务 TS 源码、Vite 或 TS 加载器；运行依赖仍需安装。首次 `.env` 可在源码 checkout 中执行 `npm run setup:server` 生成，再安全放入部署目录，不进入 Git 或公共发布包。
+
+构建产物传输不需要把 `dist` 提交回 Git。不要在构建前省略 devDependencies；Vite、TypeScript 和 esbuild 等工具位于其中。
 
 部署前在服务器 `.env` 配置 `PUBLIC_ORIGIN=https://你的域名`，通过 TLS 反向代理转发到 `127.0.0.1:8787`。以 Caddy 为例：
 
@@ -114,7 +147,7 @@ pm2 start ecosystem.config.cjs
 pm2 save
 ```
 
-配置固定使用项目目录作为工作目录，每次启动都通过 Node 的 `--env-file=.env` 加载密钥、端口等配置，不把密钥写入 PM2 配置文件。进程环境中的同名变量优先于 `.env`；建议仅在 `.env` 管理这些变量，避免旧环境覆盖修改后的值。
+PM2 和 `npm run server` 都运行 `dist/server/index.mjs`。PM2 固定使用项目目录作为工作目录，每次启动都通过 Node 的 `--env-file=.env` 加载密钥、端口等配置，不把密钥写入 PM2 配置文件。进程环境中的同名变量优先于 `.env`；建议仅在 `.env` 管理这些变量，避免旧环境覆盖修改后的值。
 
 Server 的设备连接、Web 登录和输入控制权保存在内存中，因此使用 **单实例 cluster 模式（`instances: 1`）**，通过 `wait_ready` 支持 `pm2 reload` 优雅重载；在未引入外部共享存储前，不要将实例数增加到 1 以上。配置启用崩溃自动重启、3 秒重启间隔、256 MiB 内存重启阈值，连续 10 次未稳定运行 10 秒则停止重试；关闭文件监听，并留出 5 秒退出时间。日志使用 PM2 默认目录，附带时间戳。
 
@@ -123,8 +156,13 @@ Server 的设备连接、Web 登录和输入控制权保存在内存中，因此
 ```bash
 pm2 status remote-ssh-server
 pm2 logs remote-ssh-server --lines 100
-# 修改代码或 .env 后优雅重载；修改 PM2 配置后也使用这个命令
-# 若此前以 fork 模式运行，需先执行一次 pm2 delete remote-ssh-server && pm2 start ecosystem.config.cjs
+# 更新源码后，先重新安装依赖并构建，再重载
+git pull --ff-only
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev
+npm run build
+# 仅修改 .env 或 PM2 配置时，直接重载即可
+# 首次从旧 server/index.ts 入口或 fork 模式迁移：先 delete，再 start 新配置
+# pm2 delete remote-ssh-server && pm2 start ecosystem.config.cjs
 pm2 reload ecosystem.config.cjs --update-env
 pm2 save
 pm2 stop remote-ssh-server
@@ -144,19 +182,28 @@ pm2 stop remote-ssh-server
 npm run check
 ```
 
-包含 ESLint、Node 原生测试和 Python unittest。测试覆盖：角色鉴权、Origin 校验、Cookie 过期与撤销、输入锁、跨设备路由、断线不重放、背压、屏幕大小限制、中文输入与 iTerm2 广播隔离。
+包含 TypeScript 严格类型检查、ESLint、Node 原生测试和 Python unittest。测试覆盖：角色鉴权、Origin 校验、Cookie 过期与撤销、输入锁、跨设备路由、断线不重放、背压、屏幕大小限制、中文输入与 iTerm2 广播隔离；另有 React 实际挂载交互测试、与迁移前 HTML 的结构对照、路由卸载清理、终端输入确认、Antigravity 实时历史/队列、桌面共享选择和 IPC 来源校验。
 
-测试使用内存连接及 mock 的 iTerm2 API，不监听端口、不启动前后端 / Electron，也不向本机终端执行命令。真实 iTerm2 的授权、屏幕展示、手机软键盘及跨网络连接仍需启动后人工联调。没有运行过的真实链路不能视为已验收。
+测试使用内存连接、模拟 DOM 及 mock 的 iTerm2 API，不监听端口、不启动前后端 / Electron，也不向本机终端执行命令。`check` 不含构建。显式构建后可运行 `npm run test:release`：把产物搬到无源码、无开发依赖的临时目录，用原生 Node 加载服务端入口并检查页面、资源、鉴权和沙箱 CSP；监听被替换为测试桩，不开放端口。结构和事件测试不能验证真实布局像素、手机软键盘或系统授权；真实 iTerm2 / Antigravity、Electron 和跨网络链路仍需实际联调。
 
 ## 目录
 
 ```text
-client/           Electron 主进程、隔离 preload、配置页面、iTerm2 Python 桥接
+client/           TypeScript Electron 主进程、隔离 preload、iTerm2 Python 桥接
 server/           HTTP 登录、Web 静态资源、WebSocket 中转、输入控制权
-web/              无构建依赖的响应式手机 / 桌面 Web
+web/              原有样式、图片、文件/插件沙箱 HTML 与 TypeScript 启动脚本
+frontend/         React 页面、Router、Zustand 状态与类型化富内容渲染器
+dist/server/      服务端 ESM JS 构建输出（不提交）
+dist/workspace/   Web 发布构建输出（不提交）
+dist/public/      样式、图片、沙箱脚本和 PDF 资源及白名单（不提交）
+dist/desktop/     Electron 页面和 preload.cjs 构建输出（不提交）
+client/agents/    Agent 注册、适配与生命周期
+client/codex/     Codex 历史、文件与显式授权的 app-server 控制
+client/files/     各 Agent 共用的文件授权、读取、Diff
+docs/             架构边界与 Codex 接入研究
 shared/           消息格式、大小限制、Server URL 校验
-scripts/          安装配置和 Client 启动
-tests/            无端口的行为与安全边界测试
+scripts/          TypeScript 安装、构建、开发监听和 Client 启动脚本
+tests/            无端口行为、安全边界与旧页面结构回归测试
 ecosystem.config.cjs  线上 Server 的 PM2 cluster 单实例配置
 .env              本机开发配置（不提交）
 .client-data/     Client 运行时数据（不提交）

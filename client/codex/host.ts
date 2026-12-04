@@ -1,0 +1,169 @@
+import { checkAgentCall, errorMessage } from '../../shared/agents.ts';
+import type { AgentHost, AgentItem, AgentEvent, AgentCall } from '../../shared/agents.ts';
+import { codexHome, codexProjects, codexThreads, codexHistory, codexProjectId } from './store.ts';
+import { readLocalFile, readGitSummary } from '../files/read.ts';
+import { codexAccess, type CodexAccess, type CodexGitSummary } from '../../shared/codex.ts';
+import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
+import { CodexControl } from './control.ts';
+import type { RpcFactory } from './rpc.ts';
+
+export const CODEX_READ_ONLY = 'Codex 桌面历史 · 仅查看；桌面连接共享服务并在 Client 启用远程操作后可继续会话';
+export class CodexHost implements AgentHost {
+  private closed = false;
+  private timer?: ReturnType<typeof setTimeout>;
+  private items = new Map<string, AgentItem>();
+  private control?: CodexControl;
+  private refreshing?: Promise<void>;
+  private gitCache = new Map<string, { at: number; value: CodexGitSummary | null }>();
+  constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: (detail: string) => void,
+    private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory) {
+    const config = codexAccess(access);
+    if (config.codexWriteEnabled) this.control = new CodexControl(config.codexEndpoint, home, ids, () => this.disconnected(), factory);
+  }
+  async start() { await this.control?.start(); if (!this.closed) await this.poll(); }
+  private disconnected() {
+    if (this.closed) return;
+    // Revoke write capabilities immediately; do not wait for the next catalog poll.
+    for (const item of this.items.values()) {
+      item.writable = false; item.operations = item.kind === 'chat' ? ['history', 'file'] : [];
+      item.runStatus = 'disconnected';
+    }
+    this.publish({ type: 'agent-catalog', items: [...this.items.values()], detail: (this.control?.detail || CODEX_READ_ONLY).slice(0, 800) });
+    this.status(this.control?.detail || CODEX_READ_ONLY);
+  }
+  async poll() {
+    clearTimeout(this.timer);
+    await this.refresh();
+    if (!this.closed) this.timer = setTimeout(() => void this.poll(), 4000);
+  }
+  private async refresh() {
+    await this.withCatalog(() => this.refreshCatalog());
+  }
+  private async withCatalog(action: () => Promise<void>) {
+    if (this.closed) return;
+    // Membership-changing writes and polling share one queue. Polling during
+    // thread/start can observe an empty rollout and revoke an in-flight create.
+    const current = (this.refreshing || Promise.resolve()).then(() => { if (!this.closed) return action(); });
+    this.refreshing = current;
+    try { await current; } finally { if (this.refreshing === current) this.refreshing = undefined; }
+  }
+  private async refreshCatalog() {
+    try {
+      const projects = await codexProjects(this.home);
+      const saved = await codexThreads(this.home, this.ids);
+      const live = await this.control?.refresh(projects, saved);
+      const items: AgentItem[] = saved.map(thread => {
+        const project = projects.find(p => p.root === thread.cwd)!;
+        return { id: thread.id, title: thread.title, project: project.name, projectId: project.id,
+          kind: 'chat' as const, writable: false, operations: ['history', 'file', ...(this.control?.ready ? ['takeover', 'fork'] as const : [])] as AgentItem['operations'], updatedAt: thread.updatedAt };
+      });
+      if (this.control?.ready) {
+        for (const thread of live?.values() || []) {
+          const project = projects.find(p => p.root === thread.cwd)!;
+          const index = items.findIndex(item => item.id === thread.id);
+          const updatedAt = thread.updatedAt ?? (index >= 0 ? items[index].updatedAt : undefined);
+          const item: AgentItem = { id: thread.id, kind: 'chat', title: thread.title, project: project.name, projectId: project.id,
+            writable: thread.writable, runStatus: thread.status,
+            ...(updatedAt !== undefined && Number.isSafeInteger(updatedAt) && { updatedAt }),
+            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue'] as const : ['takeover', 'fork'] as const)] };
+          if (index < 0) items.push(item); else items[index] = item;
+        }
+      }
+      if (this.control) for (const project of projects.filter(p => this.ids.includes(p.id))) items.unshift({ id: project.id, kind: 'project',
+        title: '新建 Codex 会话', project: project.name, projectId: project.id, writable: this.control.ready, operations: this.control.ready ? ['create', 'models'] : [] });
+      if (items.length > 512) throw new Error('Codex 共享目录超过 512 项，请减少共享项目');
+      if (this.closed) return;
+      this.items = new Map(items.map(item => [item.id, item]));
+      const detail = this.control?.detail || CODEX_READ_ONLY;
+      this.publish({ type: 'agent-catalog', items, detail: detail.slice(0, 800) });
+      this.status(detail);
+    } catch (error) {
+      if (this.closed) return;
+      this.items.clear();
+      const detail = '读取 Codex 会话失败：' + errorMessage(error);
+      this.publish({ type: 'agent-catalog', items: [], detail: detail.slice(0, 800) });
+      this.status(detail);
+    }
+  }
+  async handle(call: AgentCall) {
+    if (['create', 'takeover', 'fork', 'release'].includes(call.op)) return this.withCatalog(() => this.handleCall(call));
+    return this.handleCall(call);
+  }
+  private async handleCall(call: AgentCall) {
+    try {
+      const item = this.items.get(call.sessionId);
+      if (!item || this.closed) throw new Error('Codex 共享入口已关闭');
+      const write = checkAgentCall(item, call.op, call.args);
+      const control = this.control;
+      if (control && ['create', 'message', 'steer', 'stop', 'respond', 'activity', 'takeover', 'fork', 'release', 'models', 'queue', 'dequeue'].includes(call.op)) {
+        const action = async () => {
+          // The browser cannot supply a cwd, endpoint, sandbox override or arbitrary RPC.
+          if (call.op === 'models') return control.models();
+          if (call.op === 'queue') return control.queue(item.id);
+          if (call.op === 'dequeue') return control.dequeue(item.id, String(call.args.messageId), call.args.action === 'steer' ? 'steer' : 'delete');
+          if (call.op === 'create') {
+            return control.create(item.id, String(call.args.text), {
+              ...(typeof call.args.model === 'string' && { model: call.args.model }),
+              ...(typeof call.args.effort === 'string' && { effort: call.args.effort }),
+            });
+          }
+          if (call.op === 'takeover' || call.op === 'fork') {
+            // Re-read authoritative membership at click time; stale catalogs cannot grant access.
+            const saved = (await codexThreads(this.home, this.ids)).find(t => t.id === item.id);
+            if (!saved) throw new Error('会话已移出共享项目');
+            return call.op === 'takeover' ? control.takeover(saved) : control.fork(saved);
+          }
+          if (call.op === 'release') return control.release(item.id);
+          if (call.op === 'activity') {
+            const activity = await control.activity(item.id, call.args.cursor as string | undefined);
+            if (!call.args.cursor) {
+              const root = await control.fileRoot(item.id).catch(() => '');
+              if (root) activity.git = await this.cachedGit(root);
+            }
+            return activity;
+          }
+          if (call.op === 'stop') return control.stop(item.id, String(call.args.expectedTurnId || ''));
+          if (call.op === 'respond') return control.respond(item.id, call.args);
+          if (call.op === 'message' && call.args.delivery === 'queue') return control.enqueue(item.id, String(call.args.text));
+          return control.message(item.id, String(call.args.text), call.op === 'steer' ? String(call.args.expectedTurnId) : undefined, {
+            ...(typeof call.args.model === 'string' && { model: call.args.model }),
+            ...(typeof call.args.effort === 'string' && { effort: call.args.effort }),
+          });
+        };
+        const value = write ? await control.execute(item.id, action) : await action();
+        // Confirm the mutation before a catalog read. A newly created rollout
+        // can still be flushing; a read failure must not erase its acknowledged ID.
+        this.result(call.requestId, value);
+        // A never-started thread may disappear on unsubscribe; acknowledge before
+        // catalog removal detaches its viewer and cancels outstanding requests.
+        if (['create', 'takeover', 'fork', 'release'].includes(call.op)) await this.refreshCatalog();
+        return;
+      }
+      const thread = (await codexThreads(this.home, this.ids)).find(t => t.id === call.sessionId);
+      if (call.op === 'file' && control?.ready && item.operations.includes('activity')) {
+        this.result(call.requestId, await readLocalFile([await control.fileRoot(item.id)], call.args)); return;
+      }
+      if (!thread || !this.ids.includes(codexProjectId(thread.cwd))) throw new Error('会话已移出共享项目');
+      const value = call.op === 'history'
+        ? await codexHistory(this.home, thread, call.args)
+        : await readLocalFile([thread.cwd], call.args);
+      this.result(call.requestId, value);
+    } catch (error) {
+      if (!this.closed) this.publish({ type: 'agent-result', requestId: call.requestId, error: errorMessage(error).slice(0, 800) });
+    }
+  }
+  private async cachedGit(root: string): Promise<CodexGitSummary | null> {
+    const cached = this.gitCache.get(root);
+    if (cached && Date.now() - cached.at < 4000) return cached.value;
+    try {
+      const value = await readGitSummary(root);
+      this.gitCache.set(root, { at: Date.now(), value });
+      return value;
+    } catch { return null; }
+  }
+  private result(requestId: string, value: unknown) {
+    if (Buffer.byteLength(JSON.stringify(value)) > MAX_FRAME_BYTES - 4096) throw new Error('Codex 返回内容超过传输上限，请在本机查看');
+    if (!this.closed) this.publish({ type: 'agent-result', requestId, value });
+  }
+  close() { this.closed = true; clearTimeout(this.timer); this.control?.close(); this.items.clear(); this.gitCache.clear(); }
+}

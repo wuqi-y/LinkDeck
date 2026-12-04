@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Relay } from '../server/relay.mjs';
+import { Relay } from '../server/relay.ts';
 
 class Socket {
   readyState = 1;

@@ -5,7 +5,7 @@ module.exports = {
     {
       name: 'remote-ssh-server',
       cwd: __dirname,
-      script: './server/index.mjs',
+      script: './dist/server/index.mjs',
       interpreter: 'node',
       // Use an absolute path because cluster workers evaluate execArgv in the
       // PM2 daemon's cwd before ProcessContainer switches to `cwd`.

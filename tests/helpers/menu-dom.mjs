@@ -28,6 +28,7 @@ export function menuDom(t) {
     append(...children) { for (const child of children) { child.parentElement = this; this.children.push(child); } }
     replaceChildren(...children) { this.children = []; this.text = ''; this.append(...children); }
     addEventListener(type, handler) { const handlers = this.listeners.get(type) || []; handlers.push(handler); this.listeners.set(type, handlers); }
+    removeEventListener(type, handler) { this.listeners.set(type, (this.listeners.get(type) || []).filter(fn => fn !== handler)); }
     contains(element) { return element === this || this.children.some(child => child.contains(element)); }
     matches(selector) {
       return selector.split(',').some(part => {

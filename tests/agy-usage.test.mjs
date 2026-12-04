@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { rendererUsage } from '../client/agy/usage.mjs';
-import { AgyHost } from '../client/agy/host.mjs';
-import { checkAgyCall } from '../shared/agy.mjs';
-import { resetLabel, usagePanel } from '../web/agy-usage.mjs';
-import { modelPicker } from '../web/agy-models.mjs';
+import { rendererUsageExpression } from '../client/agy/usage.ts';
+import { AgyHost } from '../client/agy/host.ts';
+import { checkAgyCall } from '../shared/agy.ts';
+import { resetLabel, usagePanel } from '../frontend/renderers/agy-usage.ts';
+import { modelPicker } from '../frontend/renderers/agy-models.ts';
 import { menuDom } from './helpers/menu-dom.mjs';
 
 const profile = ['.gemini', 'antigravity'];
@@ -25,7 +25,7 @@ function renderer() {
   const context = vm.createContext({ navigator: { userAgent: 'Antigravity/2.37.0' }, sshRemote: { kind: 'local' },
     document: { querySelector: () => source }, fetch() { throw new Error('no quota API calls'); },
     profile, refresh: false, state, store });
-  return { state, store, context, read: () => vm.runInContext(`(${rendererUsage.toString()})(profile, refresh)`, context) };
+  return { state, store, context, read: () => vm.runInContext(rendererUsageExpression(context.profile, context.refresh), context) };
 }
 
 test('reads native memory cache, preserving zero/full quota and allowing only display fields', async () => {

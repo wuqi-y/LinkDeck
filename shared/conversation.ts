@@ -1,0 +1,50 @@
+export interface PlanItem { title: string; status: string }
+export interface DisplayCall {
+  name: string;
+  title: string;
+  command?: string;
+  path?: string;
+  plan?: PlanItem[];
+  focus?: string;
+  index?: number;
+}
+export interface Timing {
+  index?: number;
+  at?: number;
+  started?: number;
+  end?: number;
+  state?: string;
+  background?: boolean;
+}
+export interface ConversationRow extends Timing {
+  offset: number | string;
+  role: string;
+  text?: string;
+  title?: string;
+  output?: string;
+  hidden?: boolean;
+  calls?: DisplayCall[];
+  call?: DisplayCall;
+  plan?: PlanItem[];
+  focus?: string;
+  file?: string;
+  added?: number;
+  removed?: number;
+  exitCode?: number;
+  truncated?: boolean;
+}
+export interface Activity extends Timing { index: number; row?: ConversationRow; truncated?: boolean }
+export interface LiveSnapshot { start: number; end: number; rows: ConversationRow[]; truncated?: boolean }
+export interface ConversationPage {
+  unchanged?: boolean;
+  messages?: ConversationRow[];
+  before?: number | null;
+  end?: number;
+  version?: string;
+  runStatus?: string;
+  live?: LiveSnapshot;
+  timingError?: string;
+}
+export interface QueuedMessage { id: string; text: string; delivery?: string }
+export interface ModelOption { id: string; family: string; variant: string; tag: string }
+export interface ModelOptions { models: ModelOption[]; selected: string }

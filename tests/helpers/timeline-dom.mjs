@@ -13,6 +13,7 @@ export function timelineDom(t) {
   };
   Object.defineProperties(prototype, {
     firstChild: { get() { return this.children[0]; } },
+    firstElementChild: { get() { return this.children[0]; } },
     lastElementChild: { get() { return this.children.at(-1); } },
     childElementCount: { get() { return this.children.length; } },
   });

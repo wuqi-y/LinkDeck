@@ -1,0 +1,60 @@
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
+import { relative, isAbsolute, sep, resolve } from 'node:path';
+export interface HistoryRow { offset: number; role: string; text: string; at?: number }
+const PAGE_BYTES = 96 * 1024;
+const MAX_RECORD_BYTES = 8 * 1024 * 1024;
+
+/** Cursor units are bytes, so older pages remain stable as a live log grows. */
+export async function readJsonlPage<Row extends { offset: number | string; role: string }>(root: string, file: string, args: { before?: number; version?: string }, row: (value: unknown, offset: number) => Row | null | undefined | '' | 0, validate?: (metadata: unknown) => void) {
+  const base = await realpath(root), target = await realpath(file);
+  const rel = relative(resolve(root), resolve(file));
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || target !== resolve(base, rel)) throw new Error('会话记录路径异常：超出允许目录或包含符号链接');
+  const fd = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const stat = await fd.stat();
+    if (!stat.isFile()) throw new Error('会话记录不是普通文件');
+    if (await realpath(file) !== target) throw new Error('会话记录路径在读取时发生变化');
+    if (validate) {
+      let size = Math.min(stat.size, 64 * 1024);
+      for (;;) {
+        const bytes = Buffer.alloc(size);
+        const { bytesRead } = await fd.read(bytes, 0, size, 0);
+        const data = bytes.subarray(0, bytesRead), newline = data.indexOf(10);
+        if (newline >= 0) { validate(JSON.parse(data.toString('utf8', 0, newline))); break; }
+        if (bytesRead < size || size >= stat.size || size >= MAX_RECORD_BYTES) throw new Error('会话记录元数据不完整或过大');
+        size = Math.min(size * 2, stat.size, MAX_RECORD_BYTES);
+      }
+    }
+    const version = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    if (!args.before && args.version === version) return { unchanged: true, version };
+    const end = Math.min(args.before ?? stat.size, stat.size);
+    let start = Math.max(0, end - PAGE_BYTES), chunk: Buffer, offset: number;
+    for (;;) {
+      const readStart = Math.max(0, start - 1);
+      const bytes = Buffer.alloc(end - readStart);
+      const { bytesRead } = await fd.read(bytes, 0, bytes.length, readStart);
+      chunk = bytes.subarray(0, bytesRead);
+      offset = start === 0 ? 0 : chunk.indexOf(10) + 1;
+      if (start === 0 || (offset > 0 && chunk.indexOf(10, offset) >= 0)) { start = readStart; break; }
+      if (bytes.length >= MAX_RECORD_BYTES) throw new Error('单条会话记录超过 8 MiB，请在桌面端查看');
+      // Leave one byte for checking whether the first record crosses a boundary.
+      start = Math.max(0, end - Math.min(MAX_RECORD_BYTES - 1, bytes.length * 2));
+    }
+    const messages: Row[] = [];
+    const before = start + offset || null;
+    let position = offset, total = 0;
+    while (position < chunk.length) {
+      const next = chunk.indexOf(10, position);
+      if (next < 0) break; // An incomplete append is not a corrupt record.
+      const text = chunk.toString('utf8', position, next);
+      if (text.trim()) {
+        const message = row(JSON.parse(text), start + position);
+        if (message) { total += Buffer.byteLength(JSON.stringify(message)); messages.push(message); }
+      }
+      position = next + 1;
+    }
+    if (total > 768 * 1024) throw new Error('本页会话内容超过传输上限，请在桌面端查看');
+    return { messages, before, version, end: start + position };
+  } finally { await fd.close(); }
+}

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMessage, relayUrl, validateInput, validateScreen, validateSessions } from '../shared/protocol.mjs';
-import { terminalKey, normalizeInput, ctrlSequence, QUICK_SEQUENCES } from '../web/keyboard.mjs';
-import { mergeHistory } from '../web/scrollback.mjs';
+import { parseMessage, relayUrl, validateInput, validateScreen, validateSessions } from '../shared/protocol.ts';
+import { terminalKey, normalizeInput, ctrlSequence, QUICK_SEQUENCES } from '../frontend/terminal/keyboard.ts';
+import { mergeHistory } from '../frontend/terminal/scrollback.ts';
 
 test('remote transport requires TLS and never embeds credentials in URLs', () => {
   assert.equal(relayUrl('http://127.0.0.1:8787'), 'ws://127.0.0.1:8787/connect/client');

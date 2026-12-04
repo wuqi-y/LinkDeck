@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FILE_CHUNK_BYTES, MAX_PREVIEW_BYTES, previewFormat } from '../shared/file-types.mjs';
+import { FILE_CHUNK_BYTES, MAX_PREVIEW_BYTES, previewFormat } from '../shared/file-types.ts';
 import { timelineDom } from './helpers/timeline-dom.mjs';
 
 test('preview formats cover images, PDF, HTML, Markdown, tables and browser media', () => {
@@ -17,7 +17,7 @@ function chunk(bytes, offset = 0) {
 }
 
 test('preview transfer assembles bytes only on request and stops requesting on close', async () => {
-  const { loadPreview } = await import('../web/agy-file-transfer.mjs');
+  const { loadPreview } = await import('../frontend/renderers/agy-file-transfer.ts');
   const bytes = Buffer.alloc(FILE_CHUNK_BYTES + 10, 231), requests = [];
   const value = await loadPreview('a.png', async (_, args) => {
     requests.push(args);
@@ -38,7 +38,7 @@ test('preview transfer assembles bytes only on request and stops requesting on c
 });
 
 test('preview transfer rejects malformed, oversized or inconsistent responses', async () => {
-  const { loadPreview } = await import('../web/agy-file-transfer.mjs');
+  const { loadPreview } = await import('../frontend/renderers/agy-file-transfer.ts');
   for (const patch of [{ size: MAX_PREVIEW_BYTES + 1 }, { offset: 1 }, { data: '??' }, { data: '' }, { mime: 'text/html' }, { version: '' }]) {
     await assert.rejects(loadPreview('a.png', async () => ({ ...chunk(Buffer.from([0, 255])), ...patch }), new AbortController().signal), /无效/);
   }
@@ -49,7 +49,7 @@ test('preview transfer rejects malformed, oversized or inconsistent responses', 
 
 test('image preview uses a MIME blob, exposes decode errors and releases object URLs', async t => {
   const { document } = timelineDom(t);
-  const { mountPreview } = await import('../web/agy-file-preview.mjs');
+  const { mountPreview } = await import('../frontend/renderers/agy-file-preview.ts');
   const urls = [], revoked = [];
   t.mock.method(URL, 'createObjectURL', blob => { urls.push(blob); return 'blob:test'; });
   t.mock.method(URL, 'revokeObjectURL', url => revoked.push(url));
@@ -67,7 +67,7 @@ test('image preview uses a MIME blob, exposes decode errors and releases object 
 });
 
 test('delimited previews preserve quoted commas and newlines and reject broken quoting', async () => {
-  const { parseTable } = await import('../web/agy-file-preview.mjs');
+  const { parseTable } = await import('../frontend/renderers/agy-file-preview.ts');
   assert.deepEqual(parseTable('name,note\r\n"a,b","line 1\nline 2"\r\n"q""q",x\r\n', ','),
     [['name', 'note'], ['a,b', 'line 1\nline 2'], ['q"q', 'x']]);
   assert.deepEqual(parseTable('a\tb\n1\t2', '\t'), [['a', 'b'], ['1', '2']]);

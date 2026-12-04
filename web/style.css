@@ -1258,6 +1258,10 @@
   background: var(--agent);
   box-shadow: 0 0 0 2px var(--agent-soft);
 }
+.mode-dot.codex-dot {
+  background: #ff79c6;
+  box-shadow: 0 0 0 2px rgb(255 121 198 / 18%);
+}
 
 @keyframes ambient-breathe {
   from {

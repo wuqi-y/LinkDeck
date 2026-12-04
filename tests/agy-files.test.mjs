@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile, symlink, realpath } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { checkAgyCall } from '../shared/agy.mjs';
+import { checkAgyCall } from '../shared/agy.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -31,9 +31,9 @@ test('shared file requests are read-only and reject malformed parameters', () =>
 
 test('preview chunks preserve binary bytes, stay within frame limits and detect changed files', async t => {
   const { root } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
-  const { FILE_CHUNK_BYTES, MAX_PREVIEW_BYTES } = await import('../shared/file-types.mjs');
-  const { MAX_FRAME_BYTES } = await import('../shared/protocol.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
+  const { FILE_CHUNK_BYTES, MAX_PREVIEW_BYTES } = await import('../shared/file-types.ts');
+  const { MAX_FRAME_BYTES } = await import('../shared/protocol.ts');
   const bytes = Buffer.alloc(FILE_CHUNK_BYTES * 2 + 7);
   for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
   await writeFile(join(root, 'image.png'), bytes);
@@ -61,7 +61,7 @@ test('preview chunks preserve binary bytes, stay within frame limits and detect 
 
 test('preview requests enforce shared roots and validate chunk cursors', async t => {
   const { dir, root } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
   await writeFile(join(dir, 'secret.png'), 'private');
   await symlink(join(dir, 'secret.png'), join(root, 'escape.png'));
   for (const path of ['../secret.png', 'escape.png']) {
@@ -75,7 +75,7 @@ test('preview requests enforce shared roots and validate chunk cursors', async t
 
 test('on-demand file reads return fresh disk content and preserve link line numbers', async t => {
   const { root, file } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
   const first = await readLocalFile([root], { path: pathToFileURL(file).href + '#L2-L4', view: 'file' });
   assert.equal(first.path, await realpath(file));
   assert.equal(first.content, 'export const message = "本地代码";\n');
@@ -88,7 +88,7 @@ test('on-demand file reads return fresh disk content and preserve link line numb
 
 test('diff reads include staged and unstaged changes, new files and deleted files', async t => {
   const { root, file } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
   await git(root, 'init', '-q');
   await git(root, 'add', '.');
   await git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'baseline');
@@ -114,7 +114,7 @@ test('diff reads include staged and unstaged changes, new files and deleted file
 
 test('short file references resolve uniquely and never guess between matching files', async t => {
   const { root } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
   assert.match((await readLocalFile([root], { path: 'hello world.ts' })).content, /本地代码/);
   await mkdir(join(root, 'other'));
   await writeFile(join(root, 'other', 'hello world.ts'), 'another');
@@ -123,7 +123,7 @@ test('short file references resolve uniquely and never guess between matching fi
 
 test('file reads cannot escape shared roots through traversal or symlinks', async t => {
   const { dir, root } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
   await writeFile(join(dir, 'private.txt'), 'private');
   await symlink(join(dir, 'private.txt'), join(root, 'link.txt'));
   for (const path of ['../private.txt', join(dir, 'private.txt'), 'link.txt', 'https://example.com/a']) {
@@ -135,7 +135,7 @@ test('file reads cannot escape shared roots through traversal or symlinks', asyn
 
 test('unsupported content and ambiguous multi-root paths fail without returning partial source', async t => {
   const { dir, root } = await fixture(t);
-  const { readLocalFile, MAX_FILE_BYTES } = await import('../client/agy/files.mjs');
+  const { readLocalFile, MAX_FILE_BYTES } = await import('../client/files/read.ts');
   await writeFile(join(root, 'binary'), Buffer.from([0, 1, 2]));
   await writeFile(join(root, 'encoding'), Buffer.from([0xff, 0xfe]));
   await writeFile(join(root, 'large'), Buffer.alloc(MAX_FILE_BYTES + 1, 65));
@@ -152,7 +152,7 @@ test('unsupported content and ambiguous multi-root paths fail without returning 
 
 test('diffs find nested repositories and compare unborn repositories against an empty file', async t => {
   const { root, file } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
   await git(join(root, 'src'), 'init', '-q');
   const value = await readLocalFile([root], { path: file, view: 'diff' });
   assert.match(value.diff, /\+export const message/);
@@ -160,7 +160,7 @@ test('diffs find nested repositories and compare unborn repositories against an 
 
 test('binary files keep Git diff summaries and their bytes are sent only by preview requests', async t => {
   const { root } = await fixture(t);
-  const { readLocalFile } = await import('../client/agy/files.mjs');
+  const { readLocalFile } = await import('../client/files/read.ts');
   await git(root, 'init', '-q');
   await writeFile(join(root, 'image.png'), Buffer.from([0, 255, 1]));
   const added = await readLocalFile([root], { path: 'image.png', view: 'diff' });
@@ -191,7 +191,7 @@ test('the host uploads source only for an explicit file request and rechecks sha
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   });
-  const { AgyHost } = await import('../client/agy/host.mjs');
+  const { AgyHost } = await import('../client/agy/host.ts');
   const sent = [];
   const host = new AgyHost({ projectIds: ['test'] }, msg => sent.push(msg), () => {});
   t.after(() => host.close());

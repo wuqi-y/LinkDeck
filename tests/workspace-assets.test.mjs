@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { workspaceAssets } from '../server/workspace-assets.ts';
+test('asset enumeration includes only public outputs and rejects incomplete deployments', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'workspace-assets-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const url = pathToFileURL(root + '/');
+  await assert.rejects(workspaceAssets(url), /产物不完整/);
+  await writeFile(join(root, 'index.html'), '<main>test fixture</main>');
+  await mkdir(join(root, 'assets')); await mkdir(join(root, '.vite'));
+  await writeFile(join(root, 'assets/app.js'), 'export {};');
+  await writeFile(join(root, 'assets/app.js.map'), '{}');
+  await writeFile(join(root, '.vite/manifest.json'), '{}');
+  await writeFile(join(root, 'secret.txt'), 'not public');
+  await symlink(join(root, 'secret.txt'), join(root, 'assets/symlink.js'));
+  const assets = await workspaceAssets(url);
+  assert.deepEqual([...assets.keys()].sort(), ['/workspace/assets/app.js', '/workspace/index.html']);
+  assert.equal((await workspaceAssets(new URL('missing/', url))).size, 0);
+});

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PluginPanels } from '../client/agy/plugins.mjs';
+import { PluginPanels } from '../client/agy/plugins.ts';
 
 async function install(dir, id, version = '1', mode = '') {
   const root = join(dir, 'plugins', id);

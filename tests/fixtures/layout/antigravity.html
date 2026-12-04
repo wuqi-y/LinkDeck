@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#20222a">
+  <title>Agent 工作台 · LinkDeck</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/agy.css">
+  <link rel="stylesheet" href="/file-viewer.css">
+  <script type="module" src="/agy.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 18V6a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v2M3 19l3-9h15l-3 9z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15.2 15.2 4.8 4.8"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15A8.5 8.5 0 0 1 9 4a8.5 8.5 0 1 0 11 11z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m11 6-6 6 6 6M5 12h14"/></symbol>
+    <symbol id="i-nav-back" viewBox="0 0 24 24"><path d="m11 6-6 6 6 6M5 12h14"/></symbol>
+    <symbol id="i-nav-forward" viewBox="0 0 24 24"><path d="m13 6 6 6-6 6M19 12H5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 10a7.5 7.5 0 1 0-1.1 7.2M19.5 5v5h-5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M14 5.5 18.5 10 8 20.5H3.5V16z"/><path d="m12.5 7 4.5 4.5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></symbol>
+    <symbol id="i-plugin" viewBox="0 0 24 24"><path d="M4 10V5h5a3 3 0 1 1 6 0h4v5a3 3 0 1 0 0 6v4h-5a3 3 0 1 0-6 0H4z"/></symbol>
+    <symbol id="i-progress" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M6 10l2 2 3-4"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/></symbol>
+    <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M14.5 4v16"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="4" width="11" height="13" rx="2"/><path d="M5 8v10a2 2 0 0 0 2 2h9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5 9.5-9.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="m14.5 4.5 5 5-2 2-1.5-.5-4.5 4.5.5 2.5-1.5 1.5-3.5-3.5-4 4-1-1 4-4-3.5-3.5 1.5-1.5 2.5.5 4.5-4.5-.5-1.5z"/></symbol>
+    <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 5v6m-3-3h6M9 17h6"/><rect x="4" y="3" width="16" height="18" rx="2.5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 10 3 2.5-3 2.5M12.5 15h4"/></symbol>
+    <symbol id="i-wrap" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12a3 3 0 0 1 0 6h-4m2-2-2 2 2 2M4 17h4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></symbol>
+  </svg>
+
+  <div class="shell" data-view="browse" data-sidebar="open">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a class="brand tool" href="/" title="返回 LinkDeck 终端工作台" aria-label="返回 LinkDeck 终端工作台">
+          <svg viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="spectrum" x2=".75" y2="1"><stop stop-color="#f2c948"/><stop offset=".34" stop-color="#fb716e"/><stop offset=".6" stop-color="#6796ee"/><stop offset="1" stop-color="#48b6ed"/></linearGradient></defs><path fill="url(#spectrum)" d="M2 24c5-6 7-19 11-20 6-2 6 8 9 14 1 3 3 5 4 6-4 0-7-4-10-9-2-3-4-2-6 1-3 5-5 8-8 8z"/></svg>
+        </a>
+        <button class="tool" id="sidebar-toggle" type="button" aria-label="切换侧边栏" title="切换侧边栏 (⌘\)" aria-expanded="true"><svg class="icon"><use href="#i-sidebar"/></svg></button>
+        <button class="tool" id="nav-back" type="button" aria-label="上一会话" title="上一会话" disabled><svg class="icon"><use href="#i-nav-back"/></svg></button>
+        <button class="tool" id="nav-forward" type="button" aria-label="下一会话" title="下一会话" disabled><svg class="icon"><use href="#i-nav-forward"/></svg></button>
+        <button class="tool" id="search-toggle" type="button" aria-label="搜索项目与会话" title="搜索 (⌘K)" aria-expanded="false"><svg class="icon"><use href="#i-search"/></svg></button>
+      </div>
+      <div class="topbar-main">
+        <button class="tool" id="back" type="button" aria-label="返回项目列表" title="返回项目列表"><svg class="icon"><use href="#i-back"/></svg></button>
+        <div class="heading"><small id="project"></small><span class="crumb-sep" aria-hidden="true">/</span><h1 id="title">新建会话</h1></div>
+        <div class="topbar-actions">
+          <nav class="mode-switcher" aria-label="切换工作区">
+            <a href="/" class="mode-tab">终端</a>
+            <span class="mode-tab active" aria-current="page">Antigravity</span>
+            <a href="/codex" class="mode-tab">Codex</a>
+          </nav>
+          <button id="control" type="button" class="text-action" hidden></button>
+          <button class="tool" id="refresh" type="button" aria-label="刷新目录" title="刷新"><svg class="icon"><use href="#i-refresh"/></svg></button>
+          <button id="progress-toggle" type="button" class="tool" aria-label="会话概览" title="会话概览" aria-expanded="false"><svg class="icon"><use href="#i-overview"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <aside class="sidebar" aria-label="会话导航">
+      <div class="sidebar-top">
+        <button class="new-chat" id="new-chat" type="button"><svg class="icon"><use href="#i-plus"/></svg><span>新建会话</span></button>
+        <div id="search-wrap" class="search-wrap" hidden>
+          <svg class="icon search-leading" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="search" type="search" aria-label="搜索" placeholder="搜索项目、插件或会话">
+          <button id="search-clear" class="search-clear" type="button" aria-label="清空搜索" hidden><svg class="icon"><use href="#i-x"/></svg></button>
+        </div>
+      </div>
+      <section id="browse" aria-label="共享项目与插件">
+        <div id="tree"></div>
+        <p id="empty" class="hint" role="status">正在连接本机设备…</p>
+      </section>
+      <div class="sidebar-footer">
+        <div class="device-picker" title="选择在线 Mac 设备">
+          <span class="dot" id="dot"></span>
+          <button id="device" type="button" aria-label="选择在线设备" aria-controls="device-menu">连接中</button>
+          <div id="device-menu" class="select-menu" aria-label="在线设备" hidden></div>
+          <svg class="icon"><use href="#i-down"/></svg>
+        </div>
+        <button class="tool" id="theme-toggle" type="button" aria-label="切换明暗主题" title="切换明暗主题"><svg class="icon"><use id="theme-icon" href="#i-sun"/></svg></button>
+        <a class="tool terminal-link" href="/" title="切换到终端工作台" aria-label="切换到终端工作台"><svg class="icon"><use href="#i-terminal"/></svg></a>
+      </div>
+    </aside>
+
+    <main class="workspace" data-overview-pinned="true">
+      <section id="active" aria-label="当前会话或插件">
+        <div id="chat">
+          <nav id="turn-rail" class="turn-rail" aria-label="对话轮次导航" hidden></nav>
+          <div id="messages">
+            <button id="older" type="button" class="text-action" hidden>加载更早消息</button>
+            <div id="timeline" aria-label="对话记录"></div>
+          </div>
+          <button id="scroll-bottom" type="button" class="scroll-bottom" aria-label="回到底部" title="回到底部" hidden><svg class="icon"><use href="#i-arrow-down"/></svg></button>
+        </div>
+        <form id="entry-form" hidden>
+          <label for="entry-args">插件入口参数（JSON）</label>
+          <pre id="entry-schema"></pre>
+          <textarea id="entry-args" rows="3">{}</textarea>
+          <button class="text-action">打开面板</button>
+        </form>
+        <div id="plugin"></div>
+      </section>
+
+      <div id="overview-backdrop" class="overview-backdrop" hidden></div>
+      <aside id="overview" aria-label="会话概览" hidden>
+        <div class="overview-heading">
+          <strong>概览</strong>
+          <div class="overview-actions">
+            <button id="pin-overview" type="button" class="tool" aria-label="固定概览面板" title="固定侧栏避让" aria-pressed="true"><svg class="icon"><use href="#i-pin"/></svg></button>
+            <button id="close-overview" type="button" class="tool" aria-label="收起概览" title="收起概览"><svg class="icon"><use href="#i-x"/></svg></button>
+          </div>
+        </div>
+        <div id="progress"></div>
+      </aside>
+
+      <footer>
+        <div class="composer-alerts"><p id="status" role="status"></p><p id="error" role="alert"></p></div>
+        <section id="queue" class="queue-card" hidden>
+          <button id="queue-toggle" type="button" class="queue-heading" aria-expanded="true" aria-controls="queue-list">
+            <span>后续消息</span><span id="queue-count" class="queue-count">0</span>
+            <small>当前任务完成后自动发送</small>
+            <svg class="icon"><use href="#i-down"/></svg>
+          </button>
+          <ul id="queue-list"></ul>
+        </section>
+        <form id="compose">
+          <textarea id="prompt" aria-label="消息" rows="1" maxlength="16384" placeholder="输入消息…" disabled></textarea>
+          <div class="compose-tools">
+            <div id="destination" class="destination">
+              <button id="target" type="button" aria-label="新会话所属项目" aria-controls="target-menu"><svg class="icon"><use href="#i-folder"/></svg><span id="target-label"></span><svg class="icon"><use href="#i-down"/></svg></button>
+              <div id="target-menu" class="select-menu" aria-label="项目" hidden></div>
+            </div>
+            <div id="model-picker" hidden>
+              <button id="model" type="button" data-tip="选择模型" aria-expanded="false" aria-controls="model-menu"><span id="model-label">选择模型</span><svg class="icon"><use href="#i-down"/></svg></button>
+              <div id="model-menu" role="group" aria-label="模型" hidden></div>
+            </div>
+            <span class="spacer"></span>
+            <span id="run-pill" class="run-pill" hidden><i class="pulse-dot" aria-hidden="true"></i><span id="run-label">执行中</span></span>
+            <button id="stop" class="compose-action stop" type="button" aria-label="停止任务" title="停止任务" hidden><svg class="icon"><use href="#i-stop"/></svg></button>
+            <button id="send-now" class="compose-action" aria-label="立即发送（打断当前执行）" title="立即发送：打断当前执行（Alt+Enter）" hidden disabled><svg class="icon"><use href="#i-bolt"/></svg></button>
+            <button id="send" aria-label="发送消息" title="发送消息" disabled><svg class="icon"><use href="#i-arrow-up"/></svg></button>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </div>
+  <dialog id="file-viewer" class="file-viewer" aria-labelledby="file-viewer-title">
+    <div class="file-viewer-header">
+      <div><strong id="file-viewer-title">本地文件</strong><p class="file-path"></p></div>
+      <button class="tool file-close" type="button" aria-label="关闭文件查看" title="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="file-viewer-toolbar">
+      <div class="file-viewer-tabs" aria-label="查看方式">
+        <button class="file-view-preview" type="button" aria-pressed="false" hidden>预览</button>
+        <button class="file-view-source" type="button" aria-pressed="true">源码</button>
+        <button class="file-view-diff" type="button" aria-pressed="false">Diff</button>
+      </div>
+      <button class="file-copy text-action" type="button" disabled>复制代码</button>
+    </div>
+    <div class="file-viewer-status"><p class="file-notice" role="status"></p><button class="file-retry text-action" type="button" hidden>重试</button></div>
+    <div class="file-content" tabindex="0" aria-label="本地文件内容"></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

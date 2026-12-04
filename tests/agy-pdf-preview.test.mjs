@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { timelineDom } from './helpers/timeline-dom.mjs';
-import { mountPdf } from '../web/agy-pdf-preview.mjs';
+import { mountPdf } from '../frontend/renderers/agy-pdf-preview.ts';
 
 function pdfFixture() {
   const content = '0 0 1 rg 10 10 80 80 re f';

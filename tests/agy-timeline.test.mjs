@@ -1,12 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-
-// The web server aliases the bundled Markdown renderer; resolve that alias for Node.
-const source = (await readFile(new URL('../web/agy-timeline.mjs', import.meta.url), 'utf8'))
-  .replaceAll("'./markdown-it.mjs'", JSON.stringify(import.meta.resolve('markdown-it/browser')))
-  .replaceAll(/'\.\/(agy-[^']+\.mjs)'/g, (_, name) => JSON.stringify(new URL('../web/' + name, import.meta.url).href));
-const { groupTurns } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+import { groupTurns, renderTimeline, mergeLiveRows } from '../frontend/renderers/agy-timeline.ts';
 
 test('working commentary remains visible between tool groups, instead of hiding inside execution details', () => {
   const [turn] = groupTurns([
@@ -52,7 +46,7 @@ test('live tool rows reconcile by explicit step index and remain visible when a 
   assert.equal(orphan.steps[0].state, 'RUNNING');
 });
 
-const { renderTimeline } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+
 const { timelineDom } = await import('./helpers/timeline-dom.mjs');
 
 test('file and review entries request local content only when clicked', t => {
@@ -109,7 +103,7 @@ test('running turns display their real focus and checklist alongside the visible
 });
 
 test('live snapshots replace only their step window and never duplicate persisted messages', async () => {
-  const { mergeLiveRows } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+
   assert.equal(typeof mergeLiveRows, 'function');
   const persisted = [
     { offset: 0, index: 0, role: '你', text: '任务' },
