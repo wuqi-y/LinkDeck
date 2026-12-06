@@ -35,7 +35,7 @@ export function App() {
     const previous = document.activeElement as HTMLElement | null;
     (panel?.querySelector<HTMLInputElement>('input') || panel?.querySelector<HTMLElement>('button, a'))?.focus();
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !panel?.querySelector('.popover-panel')) { event.preventDefault(); setDrawer(false); }
+      if (event.key === 'Escape' && !panel?.querySelector('.popover-trigger[aria-expanded=true]')) { event.preventDefault(); setDrawer(false); }
       if (event.key !== 'Tab') return;
       const elements = [...panel?.querySelectorAll<HTMLElement>('a, button, input') || []]
         .filter(element => !element.hasAttribute('disabled') && element.getClientRects().length);
@@ -70,7 +70,7 @@ export function App() {
       {authenticated && <button ref={sidebarToggle} className="icon-button rail-toggle" aria-label="切换项目栏" title="切换项目栏（⌘ / Ctrl + \\）" aria-controls="project-directory" aria-expanded={sidebar} onClick={toggleSidebar}><Icon name="sidebar" /></button>}
       <Link className="rail-link active" to="/agents" aria-label="Agent 工作台" title="Agent 工作台"><Icon name="home" size={24} /></Link>
       <a className="rail-link" href="/" aria-label="终端" title="终端"><Icon name="terminal" size={24} /></a>
-      <a className="rail-link" href="/agy" aria-label="Antigravity" title="Antigravity"><Icon name="orbit" size={24} /></a>
+      <a className="rail-link" href="/agy" aria-label="Antigravity" title="Antigravity"><Icon name="antigravity" size={24} /></a>
       <div className="rail-bottom">
         <span className={`connection-indicator ${connection}`} role="status" aria-label={connection === 'online' ? '已连接' : connection === 'connecting' ? '连接中' : '未连接'} title={connection === 'online' ? '已连接' : connection === 'connecting' ? '连接中' : '未连接'} />
         {settings}

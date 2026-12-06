@@ -246,3 +246,36 @@ test('sending from a project acquires control atomically and follows readiness c
   relay.handleViewer(other, raw(create));
   assert.equal(other.sessionId, project.id);
 });
+
+test('older terminal rows are read without input control and validated before reaching the viewer', t => {
+  const { relay, host, device, viewer, socket, attach } = fixture(t);
+  attach('s1');
+  relay.handleViewer(viewer, raw({ type: 'scrollback', before: 1200, requestId: 'old1' }));
+  const forwarded = host.last('scrollback');
+  assert.deepEqual({ sessionId: forwarded.sessionId, before: forwarded.before }, { sessionId: 's1', before: 1200 });
+  assert.throws(() => relay.handleViewer(viewer, raw({ type: 'scrollback', before: -1, requestId: 'old2' })), /历史位置/);
+  // An input acknowledgement cannot answer a scrollback request.
+  relay.handleDevice(device, raw({ type: 'input-result', requestId: forwarded.requestId }));
+  assert.equal(socket.last('input-result'), undefined);
+  assert.throws(() => relay.handleDevice(device, raw({ type: 'scrollback-result', requestId: forwarded.requestId, value: { first: 0, top: 2, floor: 0, cols: 80, lines: ['a'] } })), /历史分页/);
+  const value = { first: 1198, top: 1200, floor: 0, cols: 80, lines: ['a', 'b'] };
+  relay.handleDevice(device, raw({ type: 'scrollback-result', requestId: forwarded.requestId, value }));
+  assert.deepEqual(socket.last('scrollback-result'), { type: 'scrollback-result', provider: 'terminal', requestId: 'old1', error: null, value });
+});
+
+test('wheel steps for a full-screen program are forwarded without a lease but not past another page that holds input', t => {
+  const { relay, host, device, viewer, socket, attach, control } = fixture(t);
+  attach('s1');
+  relay.handleViewer(viewer, raw({ type: 'scroll', lines: -3, x: 4, y: 2, requestId: 'w1' }));
+  const forwarded = host.last('scroll');
+  assert.deepEqual({ sessionId: forwarded.sessionId, lines: forwarded.lines, x: forwarded.x, y: forwarded.y }, { sessionId: 's1', lines: -3, x: 4, y: 2 });
+  for (const bad of [{ lines: 0 }, { lines: 11 }, { lines: 1, x: 0 }, { lines: 1.5 }]) {
+    assert.throws(() => relay.handleViewer(viewer, raw({ type: 'scroll', ...bad, requestId: 'w2' })), /滚动/);
+  }
+  relay.handleDevice(device, raw({ type: 'scroll-result', requestId: forwarded.requestId }));
+  assert.equal(socket.last('scroll-result').requestId, 'w1');
+  const otherSocket = new Socket(), other = relay.addViewer(otherSocket, 'another-login');
+  relay.handleViewer(other, raw({ type: 'attach', deviceId: device.id, sessionId: 's1' }));
+  control();
+  assert.throws(() => relay.handleViewer(other, raw({ type: 'scroll', lines: 1, requestId: 'w3' })), /另一个页面/);
+});

@@ -38,7 +38,10 @@ export interface NativeInput { userConfig?: UserConfig; userAgentSpec?: unknown 
 export interface SidecarCall {
   op?: string; id?: string; start?: number; projectId?: string; text?: string; model?: string;
   lastInput?: number; delivery?: string; messageId?: string;
+  /** Host-side uploads, resolved by the Client; the phone never names a path. */
+  attachments?: SidecarAttachment[];
 }
+export interface SidecarAttachment { path: string; name: string; mime: string; image: boolean }
 export interface QuotaBucket { displayName?: string; window?: string; disabled?: boolean; remaining?: { case: string; value: number }; resetTime?: { seconds: string | number; nanos?: number } }
 export interface QuotaState {
   authState?: { current?: { state?: string } }; userStatus?: { email?: string; userTier?: { name?: string } };

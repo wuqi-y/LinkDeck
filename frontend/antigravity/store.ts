@@ -1,6 +1,8 @@
 import { createStore } from 'zustand/vanilla';
 import { createChannel, type ChannelEnvironment } from '../state/channel.ts';
 import { errorMessage } from '../../shared/errors.ts';
+import { readPreference, writePreference } from '../ui/preferences.ts';
+import type { AttachmentRef } from '../../shared/attachments.ts';
 import type { AgentItem, AgentOperation } from '../../shared/agents.ts';
 import type { ConversationPage, ConversationRow, LiveSnapshot, ModelOptions, QueuedMessage } from '../../shared/conversation.ts';
 
@@ -36,7 +38,7 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
   const call = <T = unknown>(op: AgentOperation, args: Record<string, unknown> = {}): Promise<T> => {
     const { attached, selected } = store.getState();
     if (!attached || !selected) return Promise.reject(new Error('请先连接共享入口'));
-    try { return channel.call<T>('agy-call', { sessionId: selected.id, deviceId: selected.deviceId, op, args, acquire: ['create', 'message', 'stop', 'dequeue'].includes(op) }, 'agy-result'); }
+    try { return channel.call<T>('agy-call', { sessionId: selected.id, deviceId: selected.deviceId, op, args, acquire: ['create', 'message', 'stop', 'dequeue', 'upload'].includes(op) }, 'agy-result'); }
     catch (failure) { return Promise.reject(failure); }
   };
   const modelKey = () => JSON.stringify([store.getState().deviceId, store.getState().selected?.id]);
@@ -61,7 +63,9 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       const data = await call<ModelOptions>('models');
       if (gen !== generation || request !== modelRequest) return;
       if (!Array.isArray(data.models)) throw new Error('本机模型列表无效');
-      const preferred = modelChoices.get(modelKey()) || data.selected;
+      // New chats start from the last model picked in this browser for the device.
+      const saved = selected.kind === 'project' ? readPreference(`agy-model:${selected.deviceId}`) : '';
+      const preferred = modelChoices.get(modelKey()) || (data.models.some(m => m.id === saved) ? saved : '') || data.selected;
       const model = data.models.find(m => m.id === preferred)?.id || '';
       store.setState({ models: data, model, modelLoading: false });
       if (model) modelChoices.set(modelKey(), model);
@@ -165,31 +169,33 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     else if (message.type === 'error') error(message.error);
   });
   const dropQueue = (id: string) => store.setState({ queue: store.getState().queue.filter(q => q.id !== id) });
-  const submit = async (now = false, queued: QueueItem | null = null) => {
+  /** Resolves true once the host accepted the message (attachments can then be cleared). */
+  const submit = async (now = false, queued: QueueItem | null = null, attachments: AttachmentRef[] = []): Promise<boolean> => {
     const s = store.getState();
-    if (!s.attached || !s.selected?.writable || s.busy || s.sending || s.queueWorking || s.nextChat) return;
+    if (!s.attached || !s.selected?.writable || s.busy || s.sending || s.queueWorking || s.nextChat) return false;
     const text = queued?.text ?? s.draft;
-    if (!text.trim()) return;
-    if (!s.model) { error('请先选择可用模型，排队消息仍保留'); return; }
+    const files = queued ? [] : attachments;
+    if (!text.trim() && !files.length) return false;
+    if (!s.model) { error('请先选择可用模型，排队消息仍保留'); return false; }
     const gen = generation, draft = s.selected.kind === 'project'; queueRequest++;
     const delivery = queued ? 'now' : !draft && s.selected.runStatus === 'CASCADE_RUN_STATUS_RUNNING' ? now ? 'now' : 'queue' : undefined;
     store.setState({ sending: true, error: '' });
     try {
       if (queued) {
         const current = await call<QueuedMessage[]>('queue');
-        if (gen !== generation) return;
+        if (gen !== generation) return false;
         if (!Array.isArray(current)) throw new Error('本机返回的排队状态无效');
-        if (!current.some(q => q.id === queued.id)) { dropQueue(queued.id); store.setState({ toast: '该排队消息已被处理，已同步队列' }); return; }
+        if (!current.some(q => q.id === queued.id)) { dropQueue(queued.id); store.setState({ toast: '该排队消息已被处理，已同步队列' }); return false; }
       }
       if (!draft && delivery !== 'queue') store.setState({ optimistic: { text, at: Date.now() } });
       if (!queued) store.setState({ draft: '' });
-      const value = await call<{ id?: string }>(draft ? 'create' : 'message', { text, model: s.model, ...(delivery && { delivery }) });
-      if (gen !== generation) return;
+      const value = await call<{ id?: string }>(draft ? 'create' : 'message', { text, model: s.model, ...(delivery && { delivery }), ...(files.length && { attachments: files }) });
+      if (gen !== generation) return true;
       if (queued) {
         store.setState({ queue: store.getState().queue.map(q => q.id === queued.id ? { ...q, sent: true } : q) });
         try { await call('dequeue', { messageId: queued.id }); if (gen === generation) dropQueue(queued.id); }
         catch (failure) { if (gen === generation) error('消息已发送，但排队副本移除失败，请删除该排队项以避免再次发送：' + errorMessage(failure)); }
-        if (gen !== generation) return;
+        if (gen !== generation) return true;
       }
       if (delivery === 'queue') store.setState({ queue: [...store.getState().queue, { id: '', text, local: true }], toast: '已排队，当前执行结束后发送' });
       else if (delivery) store.setState({ toast: '已打断当前执行并发送' });
@@ -199,14 +205,20 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
         createTimer = setTimeout(() => { store.setState({ nextChat: '', error: 'Mac 已创建会话，目录仍在同步，请返回项目列表查看。' }); }, 30000);
         renderCatalog(store.getState().devices);
       } else await refresh(false, true);
+      return true;
     } catch (failure) {
       if (gen === generation) store.setState({ optimistic: null, ...(!queued && !store.getState().draft ? { draft: text } : {}), error: errorMessage(failure) });
+      return false;
     } finally { if (gen === generation) { store.setState({ sending: false }); if (delivery === 'queue') void loadQueue(); } }
   };
   return {
     store, channel, call, choose, loadModels, loadQueue, refresh, submit,
     dispose() { clear(); channel.stop(); },
-    selectModel(model: string) { modelChoices.set(modelKey(), model); store.setState({ model }); },
+    selectModel(model: string) {
+      modelChoices.set(modelKey(), model); store.setState({ model });
+      const { deviceId } = store.getState();
+      if (deviceId) writePreference(`agy-model:${deviceId}`, model);
+    },
     selectDevice(deviceId: string) { choose(null); store.setState({ deviceId }); renderCatalog(store.getState().devices); },
     back() { const s = store.getState(); choose(s.catalog.find(i => i.kind === 'project' && i.projectId === s.selected?.projectId) || s.catalog.find(i => i.id === s.target) || null, true, false); },
     jump(delta: number) {

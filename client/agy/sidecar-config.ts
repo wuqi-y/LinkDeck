@@ -11,8 +11,8 @@ const script = fileURLToPath(new URL('./sidecar/main.ts', import.meta.url));
 const revisionKey = 'REMOTE_SSH_SESSIONS_REVISION';
 
 async function sidecarRevision() {
-  const files = ['./sidecar/main.ts', './sidecar/message.ts', './sidecar/queue.ts', './sidecar/ipc.ts',
-    './trajectory.ts', './transcript.ts', '../../shared/agy.ts', '../../shared/agent-policy.ts', '../../shared/file-types.ts', '../../shared/protocol.ts', '../../shared/errors.ts', './types.ts'];
+  const files = ['./sidecar/main.ts', './sidecar/message.ts', './sidecar/queue.ts', './sidecar/ipc.ts', './sidecar/media.ts',
+    './trajectory.ts', './transcript.ts', '../../shared/agy.ts', '../../shared/agent-policy.ts', '../../shared/attachments.ts', '../../shared/file-types.ts', '../../shared/protocol.ts', '../../shared/errors.ts', './types.ts'];
   const sources = await Promise.all(files.map(file => readFile(new URL(file, import.meta.url))));
   const hash = createHash('sha256');
   for (const source of sources) hash.update(source).update('\0');

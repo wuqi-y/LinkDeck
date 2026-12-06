@@ -7,13 +7,25 @@ import { join } from 'node:path';
 import * as desktop from '../client/codex/discovery.ts';
 import { openCodexSocket } from '../client/codex/socket.ts';
 
-test('desktop discovery connects to the existing Unix service without selecting an independent CLI', async () => {
-  const checked = [];
-  const result = await desktop.detectCodexEndpoint({ endpoint: '', probe: async endpoint => checked.push(endpoint) });
-  assert.deepEqual(checked, ['unix://']);
-  assert.equal(result.endpoint, '');
-  assert.match(result.detail, /共享服务/);
-  assert.doesNotMatch(result.detail, /stdio/);
+test('shared service status uses only socket ownership and process metadata, never RPC initialize', async () => {
+  assert.equal(typeof desktop.inspectSharedService, 'function');
+  const calls = [];
+  const run = async (file, args) => {
+    calls.push({ file, args });
+    if (file === '/usr/sbin/lsof') return { stdout: 'p900\nf19\ntunix\nd0xabc\nn/private/tmp/shared.sock\np900\nf33\ntunix\nd0xdef\nn/private/tmp/shared.sock\n' };
+    if (file === '/bin/ps') return { stdout: '900 800 /fixture/daemon/bin/codex' };
+    assert.fail('status discovery may not start a client or server');
+  };
+  const result = await desktop.inspectSharedService('unix://', '/fixture/home', {
+    resolveSocket: async path => { assert.equal(path, '/fixture/home/app-server-control/app-server-control.sock'); return '/private/tmp/shared.sock'; }, run,
+  });
+  assert.deepEqual(result, { pid: 900, socketPath: '/private/tmp/shared.sock' });
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].args.includes('/private/tmp/shared.sock'));
+  await assert.rejects(desktop.inspectSharedService('unix://', '/fixture/home', {
+    resolveSocket: async () => '/private/tmp/shared.sock',
+    run: async file => file === '/bin/ps' ? { stdout: '900 800 /fixture/unrelated-process' } : run(file, []),
+  }), /无法确认.*Codex/);
 });
 
 // The desktop runtime and a CLI launched by this project use the same executable.

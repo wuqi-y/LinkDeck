@@ -20,7 +20,7 @@ const server = createServer(socket => {
       let value;
       if (message.ping === true) {
         await probeRuntime();
-        value = { userTurns: true, create: true, dataDir: process.env.ANTIGRAVITY_APP_DATA_DIR };
+        value = { userTurns: true, create: true, media: true, dataDir: process.env.ANTIGRAVITY_APP_DATA_DIR };
       } else if (message.op === 'create') value = await createConversation(message);
       else if (message.op === 'message') value = await sendMessage(message);
       else if (message.op === 'stop') value = await cancelCascade(message);

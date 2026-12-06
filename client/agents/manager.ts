@@ -13,6 +13,8 @@ type Status = (id: string, detail: string, reports: unknown[]) => void;
 /** A connection owns its hosts: reconnect never reuses a previous generation. */
 export class AgentManager<Config> {
   private hosts = new Map<string, AgentHost>();
+  private revisions = new Map<string, symbol>();
+  private started = false;
   private closed = false;
   constructor(private definitions: AgentDefinition<Config>[], private publish: Publish, private status: Status) {
     const ids = definitions.map(def => providerId(def.id));
@@ -20,44 +22,60 @@ export class AgentManager<Config> {
   }
 
   async start(config: Config): Promise<void> {
-    if (this.closed || this.hosts.size) throw new Error('Agent 管理器已启动或已关闭');
+    if (this.closed || this.started) throw new Error('Agent 管理器已启动或已关闭');
+    this.started = true;
     // One broken application must not prevent another adapter from connecting.
-    await Promise.all(this.definitions.filter(def => def.enabled(config)).map(async def => {
-      const emit = (event: AgentEvent) => {
-        if (this.closed) return;
-        if (event.type === 'agent-catalog') event = { ...event, items: agentCatalog(event.items), detail: event.detail.slice(0, 800) };
-        this.publish({ ...event, provider: def.id, ...(event.type === 'agent-catalog' && { name: def.name }) });
-      };
-      try {
-        const host = def.create(config, emit, (detail, reports = []) => {
-          if (!this.closed) this.status(def.id, detail, reports);
-        });
-        this.hosts.set(def.id, host);
-        await host.start();
-      } catch (error) {
-        const host = this.hosts.get(def.id);
-        this.hosts.delete(def.id);
-        if (host) await this.closeHost(def.id, host);
-        const detail = `${def.name} 启动失败：${errorMessage(error)}`;
-        emit({ type: 'agent-catalog', items: [], detail });
-        if (!this.closed) this.status(def.id, detail, []);
-      }
-    }));
+    await Promise.all(this.definitions.filter(def => def.enabled(config)).map(def => this.configure(def.id, config)));
+  }
+
+  async configure(id: string, config: Config): Promise<void> {
+    const def = this.definitions.find(def => def.id === providerId(id));
+    if (this.closed || !def) throw new Error('Agent 管理器已关闭或 Provider 不存在');
+    const revision = Symbol(), previous = this.hosts.get(id);
+    this.revisions.set(id, revision);
+    this.hosts.delete(id);
+    const current = () => !this.closed && this.revisions.get(id) === revision;
+    const emit = (event: AgentEvent) => {
+      if (!current()) return;
+      if (event.type === 'agent-catalog') event = { ...event, items: agentCatalog(event.items), detail: event.detail.slice(0, 800) };
+      this.publish({ ...event, provider: id, ...(event.type === 'agent-catalog' && { name: def.name }) });
+    };
+    // Revoke the relay catalog before awaiting shutdown. Late reads and results
+    // from the old host must never restore access after the local switch is off.
+    const enabled = def.enabled(config), detail = enabled ? `${def.name} 正在连接` : `${def.name} 远程访问已关闭`;
+    emit({ type: 'agent-catalog', items: [], detail });
+    this.status(id, detail, []);
+    if (previous) await this.closeHost(id, previous, current);
+    if (!current() || !enabled) return;
+    try {
+      const host = def.create(config, emit, (detail, reports = []) => { if (current()) this.status(id, detail, reports); });
+      this.hosts.set(id, host);
+      await host.start();
+    } catch (error) {
+      if (!current()) return;
+      const host = this.hosts.get(id);
+      this.hosts.delete(id);
+      if (host) await this.closeHost(id, host, current);
+      const detail = `${def.name} 启动失败：${errorMessage(error)}`;
+      emit({ type: 'agent-catalog', items: [], detail });
+      if (current()) this.status(id, detail, []);
+    }
   }
 
   async handle(provider: string, call: AgentCall): Promise<void> {
+    const revision = this.revisions.get(provider);
     try {
       const host = this.hosts.get(providerId(provider));
       if (this.closed || !host) throw new Error('本机已停止共享此 Agent');
       await host.handle(call);
     } catch (error) {
-      if (!this.closed) this.publish({ type: 'agent-result', provider, requestId: call.requestId, error: errorMessage(error).slice(0, 800) });
+      if (!this.closed && this.revisions.get(provider) === revision) this.publish({ type: 'agent-result', provider, requestId: call.requestId, error: errorMessage(error).slice(0, 800) });
     }
   }
 
-  private async closeHost(id: string, host: AgentHost): Promise<void> {
+  private async closeHost(id: string, host: AgentHost, current = () => !this.closed): Promise<void> {
     try { await host.close(); }
-    catch (error) { this.status(id, `断开失败：${errorMessage(error)}`, []); }
+    catch (error) { if (current()) this.status(id, `断开失败：${errorMessage(error)}`, []); }
   }
 
   close(): void {

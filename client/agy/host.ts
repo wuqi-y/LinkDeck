@@ -15,6 +15,7 @@ import { deliver, endpoint } from './sidecar/ipc.ts';
 import { PluginPanels } from './plugins.ts';
 import { localUsage } from './usage.ts';
 import { readLocalFile } from '../files/read.ts';
+import { uploads } from '../files/upload.ts';
 
 async function readActivity(id: string, start: number) {
   if (!await sessionsEnabled(configDir)) return;
@@ -178,11 +179,17 @@ export class AgyHost {
           chat = (await conversations(dataDir, [item.projectId!])).find(row => row.id === sessionId);
           if (!chat) throw new Error('会话已移出共享项目');
         }
-        if (op === 'file') {
+        if (op === 'upload') {
+          // Stored privately on this Mac; a later message references it by ID.
+          if (!await sessionsEnabled(configDir)) throw new Error('LinkDeck 桌面端已关闭「允许手机新建和续聊」');
+          value = await uploads.chunk(args);
+        } else if (op === 'file') {
           // Source is read only for a viewer's click, never during catalog or
           // history polling. Roots come from local sharing configuration.
           const roots = [...project!.roots];
           if (chat) roots.push(join(dataDir, 'brain', chat.id));
+          // Files this browser attached open like project files (no Git diff).
+          if (args.view !== 'diff') roots.push(uploads.root);
           value = await readLocalFile(roots, args);
         } else if (op === 'usage') {
           // Concurrent viewers share one native refresh. Polling only reads local
@@ -200,6 +207,10 @@ export class AgyHost {
           if (!socket || this.closed) throw new Error('本机会话扩展未连接');
           // The project comes from the host catalog, never from the phone's arguments.
           const payload: SidecarCall = { op, id: chat?.id };
+          const attachments = op === 'create' || op === 'message'
+            ? uploads.resolve(args.attachments).map(({ path, name, mime, image }) => ({ path, name, mime, image })) : [];
+          if (attachments.length && !socket.media) throw new Error('会话扩展尚未加载附件支持，请稍后重试或重启 Antigravity');
+          if (attachments.length) payload.attachments = attachments;
           if (op === 'create') Object.assign(payload, { projectId: item.projectId, text: args.text, model: args.model });
           else if (op === 'message') Object.assign(payload, { lastInput: chat?.lastInput, text: args.text, model: args.model, delivery: args.delivery });
           else if (op === 'dequeue') payload.messageId = String(args.messageId);

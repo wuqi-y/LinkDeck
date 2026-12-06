@@ -9,12 +9,20 @@ import { UUID } from '../../shared/agy.ts';
 import { readJsonlPage } from '../storage/jsonl.ts';
 import { codexRow } from './transcript.ts';
 import { object } from '../../shared/agents.ts';
+import { codexThreadTitle } from '../../shared/codex.ts';
 
 export const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
 export interface CodexProject { id: string; name: string; root: string; appProjectId: string }
 export interface CodexThread { id: string; title: string; cwd: string; rollout: string; updatedAt: number; historyMode: 'legacy' | 'paginated' }
 const projectId = (root: string) => 'codex.' + createHash('sha256').update(root).digest('hex');
 const REQUIRED = ['id', 'cwd', 'title', 'rollout_path', 'updated_at', 'archived'];
+
+async function readOnlyDatabase(file: string) {
+  const wal = await lstat(file + '-wal').catch(error => { if (errorCode(error) !== 'ENOENT') throw error; return null; });
+  if (wal?.size) await access(file + '-shm');
+  const uri = pathToFileURL(file); uri.search = wal?.size ? 'mode=ro' : 'mode=ro&immutable=1';
+  return new DatabaseSync(uri.href, { readOnly: true });
+}
 
 async function database(home: string) {
   // This is a versioned local compatibility adapter, not a public Codex schema.
@@ -30,15 +38,46 @@ async function database(home: string) {
     if (names.some(name => /^state_\d+\.sqlite$/.test(name))) throw new Error('当前 Codex 索引版本不受支持，请更新接入适配器', { cause: error });
     return null;
   }
-  const wal = await lstat(file + '-wal').catch(error => { if (errorCode(error) !== 'ENOENT') throw error; return null; });
-  if (wal?.size) await access(file + '-shm');
-  const uri = pathToFileURL(file); uri.search = wal?.size ? 'mode=ro' : 'mode=ro&immutable=1';
-  const db = new DatabaseSync(uri.href, { readOnly: true });
+  const db = await readOnlyDatabase(file);
   try {
     const columns = new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name));
     if (REQUIRED.some(name => !columns.has(name))) throw new Error('当前 Codex 索引格式不受支持，请更新接入适配器');
     return db;
   } catch (error) { db.close(); throw error; }
+}
+
+async function appUserThreads(home: string, roots: string[]) {
+  const file = join(home, 'sqlite', 'codex.db');
+  const threads = new Map<string, { cwd: string; projectId: string | null }>();
+  try {
+    const directory = await lstat(join(home, 'sqlite'));
+    if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Codex App 会话目录不是普通目录或包含符号链接');
+    const info = await lstat(file);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error('Codex App 会话目录不是普通文件或包含符号链接');
+  } catch (error) {
+    // Older App versions do not maintain this catalog; their existing explicit
+    // project/originator checks remain the only source of membership.
+    if (errorCode(error) === 'ENOENT') return threads;
+    throw error;
+  }
+  const db = await readOnlyDatabase(file);
+  try {
+    const columns = new Set(db.prepare('PRAGMA table_info(local_thread_catalog)').all().map(row => row.name));
+    if (['host_id', 'thread_id', 'cwd', 'source_kind', 'thread_source', 'project_id', 'missing_candidate'].some(name => !columns.has(name))) {
+      throw new Error('当前 Codex App 会话目录格式不受支持，请更新接入适配器');
+    }
+    // The App catalog proves visibility, not which client originally created a
+    // chat. Restrict it to local user chats; cwd alone cannot authorize sharing.
+    const rows = db.prepare(`SELECT thread_id, cwd, project_id FROM local_thread_catalog
+      WHERE host_id = 'local' AND source_kind = 'vscode' AND thread_source IN ('user', 'voice_chat')
+      AND missing_candidate = 0 AND cwd IN (${roots.map(() => '?').join(',')})`).all(...roots);
+    for (const row of rows) {
+      if (typeof row.thread_id !== 'string' || !UUID.test(row.thread_id) || typeof row.cwd !== 'string'
+        || row.project_id !== null && typeof row.project_id !== 'string') throw new Error('Codex App 会话目录记录无效');
+      threads.set(row.thread_id, { cwd: row.cwd, projectId: row.project_id });
+    }
+    return threads;
+  } finally { db.close(); }
 }
 
 export async function codexProjects(home = codexHome): Promise<CodexProject[]> {
@@ -77,6 +116,7 @@ export async function codexThreads(home: string, ids: string[]): Promise<CodexTh
   const projectless = state['projectless-thread-ids'] ?? [];
   if (!Array.isArray(projectless) || projectless.some(id => typeof id !== 'string')) throw new Error('Codex App 无项目会话索引格式无效');
   const assignments = object(state['thread-project-assignments'] ?? {}), legacyProjects = object(state['local-projects'] ?? {});
+  const appThreads = await appUserThreads(home, roots);
   const db = await database(home);
   if (!db) return [];
   try {
@@ -84,11 +124,11 @@ export async function codexThreads(home: string, ids: string[]): Promise<CodexTh
     const columns = new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name));
     if (['source', 'originator', 'project_id'].some(name => !columns.has(name))) throw new Error('当前 Codex App 会话来源索引格式不受支持');
     const mode = columns.has('history_mode') ? 'history_mode' : "'legacy'";
-    // Our own threads are visible after reconnect only with a durable App project
-    // assignment. Originator or a matching cwd alone cannot authorize CLI chats.
-    const rows = db.prepare(`SELECT id, title, cwd, rollout_path, updated_at, originator, project_id, ${mode} AS history_mode FROM threads
+    // Newer indexes keep the App's own thread name next to the raw first message.
+    const name = columns.has('name') ? 'name' : 'NULL';
+    const rows = db.prepare(`SELECT id, ${name} AS name, title, cwd, rollout_path, updated_at, source, originator, project_id, ${mode} AS history_mode FROM threads
       WHERE archived = 0 AND cwd IN (${placeholders}) AND source IN ('vscode', 'exec')
-      AND (originator = 'Codex Desktop' OR originator IS NULL OR (originator = 'remote_ssh' AND project_id IS NOT NULL)) ORDER BY updated_at DESC`).all(...roots);
+      ORDER BY updated_at DESC`).all(...roots);
     return rows.flatMap<CodexThread>(row => {
       if (typeof row.id !== 'string' || !UUID.test(row.id) || typeof row.cwd !== 'string' || typeof row.rollout_path !== 'string') return [];
       if (projectless.includes(row.id)) return [];
@@ -98,11 +138,18 @@ export async function codexThreads(home: string, ids: string[]): Promise<CodexTh
       const legacyProject = assignment && typeof assignment.projectId === 'string' ? legacyProjects[assignment.projectId] : undefined;
       const legacyRoots = legacyProject === undefined ? [] : object(legacyProject).rootPaths;
       const assigned = assignment?.projectKind === 'local' && (assignment.projectId === project.appProjectId || Array.isArray(legacyRoots) && legacyRoots.includes(row.cwd));
-      // Older desktop rows lack originator. Require explicit App membership for
-      // those rows; a matching cwd alone must not expose CLI/editor conversations.
-      if (row.project_id === null && (assignment ? !assigned : row.originator !== 'Codex Desktop')) return [];
+      const catalog = appThreads.get(row.id);
+      if (catalog && (catalog.cwd !== row.cwd || catalog.projectId !== null && catalog.projectId !== project.appProjectId)) return [];
+      if (assignment && !assigned) return [];
+      const appVisible = row.source === 'vscode' && (catalog !== undefined || row.project_id === project.appProjectId);
+      const legacyVisible = (row.originator === 'Codex Desktop' || row.originator === null
+        || row.originator === 'remote_ssh' && row.project_id !== null)
+        && (row.project_id !== null || assigned || row.originator === 'Codex Desktop');
+      // Shared daemons have a process-wide originator. Accept the App's own
+      // local user catalog without weakening the legacy membership boundary.
+      if (!appVisible && !legacyVisible) return [];
       if (row.history_mode !== 'legacy' && row.history_mode !== 'paginated') throw new Error('当前 Codex 历史格式不受支持');
-      return [{ id: row.id, title: String(row.title || row.id).slice(0, 256), cwd: row.cwd, rollout: row.rollout_path, updatedAt: Number(row.updated_at) * 1000, historyMode: row.history_mode }];
+      return [{ id: row.id, title: codexThreadTitle(row.name, row.title, row.id), cwd: row.cwd, rollout: row.rollout_path, updatedAt: Number(row.updated_at) * 1000, historyMode: row.history_mode }];
     }).slice(0, 480);
   } finally { db.close(); }
 }

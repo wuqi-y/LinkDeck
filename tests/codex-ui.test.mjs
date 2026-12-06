@@ -10,6 +10,7 @@ import { createWorkspace } from '../frontend/state/workspace.ts';
 import { environment, Socket } from './helpers/transport.mjs';
 import { reactDom } from './helpers/react-dom.mjs';
 import { ErrorNotice } from '../frontend/components/ErrorNotice.tsx';
+import { contextUsage } from '../frontend/codex/CodexComposer.tsx';
 
 const idle = { messages: [{ id: 'row', role: 'Codex', text: '<script>escaped</script>' }], cursor: null, runStatus: 'idle', turnId: null, requests: [], notice: '' };
 const chat = { id: 'chat', kind: 'chat', title: 'Chat', project: 'Project', writable: true, operations: ['activity', 'message', 'steer', 'stop', 'respond'] };
@@ -236,7 +237,7 @@ test('Codex sidebar shows only Codex projects and excludes Antigravity', async t
   assert.doesNotMatch(sidebarText, /Agy Thread/);
 });
 
-test('Codex UI renders reasoning summary, inline diff cards, model/effort picker, queue steer/delete, and context ring', async t => {
+test('Codex UI folds finished reasoning, renders inline diff cards, model/effort picker, queue steer/delete, and context ring', async t => {
   const queueChat = { ...chat, operations: ['activity', 'message', 'steer', 'stop', 'respond', 'models', 'queue', 'dequeue'] };
   const f = await fixture(t, {
     item: queueChat,
@@ -284,11 +285,21 @@ test('Codex UI renders reasoning summary, inline diff cards, model/effort picker
     },
   });
 
-  // Thinking disclosure & inline diff card
-  assert.match(f.dom.document.body.textContent, /已思考过程/);
-  assert.match(f.dom.document.body.textContent, /Analyze layout tokens/);
-  assert.match(f.dom.document.body.textContent, /src\/app\.ts/);
-  assert.ok(f.dom.document.querySelector('.cx-context-ring'));
+  // As in the Codex App, a finished thought folds behind "已完成思考" and file edits are collapsed rows
+  const trigger = label => [...f.dom.document.querySelectorAll('.cx-disc-trigger')].find(b => b.textContent.includes(label));
+  assert.equal(trigger('已完成思考').getAttribute('aria-expanded'), 'false');
+  assert.doesNotMatch(f.dom.document.body.textContent, /Analyze layout tokens/);
+  await f.dom.act(async () => trigger('已完成思考').click());
+  assert.match(f.dom.document.querySelector('.cx-thought-body').textContent, /Analyze layout tokens/);
+  assert.equal(trigger('已编辑的文件').getAttribute('aria-expanded'), 'false');
+  assert.match(trigger('已编辑的文件').textContent, /app\.ts\s*\+1/);
+  await f.dom.act(async () => trigger('已编辑的文件').click());
+  assert.match(f.dom.document.querySelector('.cx-diff-path').textContent, /src\/app\.ts/);
+  // The context card under the ring reads like the App's: label, percentage and whole-k tokens.
+  const context = f.dom.document.querySelector('.cx-context');
+  assert.equal(context.getAttribute('aria-label'), '背景信息用量：25%');
+  const tip = f.dom.document.getElementById(context.getAttribute('aria-describedby'));
+  assert.deepEqual([...tip.children].map(node => node.textContent), ['背景信息窗口：', '25% 已用（剩余 75%）', '已用 32k 标记，共 128k']);
 
   // Queue panel: steer and delete
   assert.match(f.dom.document.querySelector('.cx-queue-tray').textContent, /Next check tests/);
@@ -352,4 +363,50 @@ test('Codex sidebar sorts running and most recent projects and chats to the top'
   assert.deepEqual(projectNames, ['RunningProj', 'RecentProj', 'OldProj', 'EmptyProj']);
   const runChats = [...dom.document.querySelector('.cx-project-group').querySelectorAll('.cx-thread-title')].map(el => el.textContent);
   assert.deepEqual(runChats, ['Active Older', 'Idle Newer']);
+});
+
+test('dragging the sidebar edge resizes within bounds, folds it past the threshold and pulls it back open', async t => {
+  const dom = await reactDom(t);
+  const socket = new Socket();
+  const workspace = createWorkspace(environment(socket));
+  await dom.render(
+    createElement(WorkspaceContext.Provider, { value: workspace },
+      createElement(MemoryRouter, { initialEntries: ['/codex'] }, createElement(CodexPage))),
+  );
+  await dom.act(async () => {
+    socket.onopen();
+    socket.receive({ type: 'catalog', devices: [] });
+  });
+  const shell = () => dom.document.querySelector('.cx-shell');
+  const handle = dom.document.querySelector('.cx-sidebar-resizer');
+  dom.document.getElementById('codex-directory').getBoundingClientRect = () => ({ width: 280 });
+  const pointer = (target, type, clientX) => dom.act(async () => {
+    target.dispatchEvent(Object.assign(new dom.window.Event(type, { bubbles: true }), { clientX, button: 0 }));
+  });
+  await pointer(handle, 'pointerdown', 300);
+  assert.ok(shell().classList.contains('resizing'));
+  await pointer(dom.window, 'pointermove', 360);
+  assert.equal(shell().style.getPropertyValue('--cx-sidebar-w'), '340px');
+  await pointer(dom.window, 'pointermove', 2000);
+  assert.equal(shell().style.getPropertyValue('--cx-sidebar-w'), '480px');
+  await pointer(dom.window, 'pointermove', 200);
+  assert.equal(shell().style.getPropertyValue('--cx-sidebar-w'), '220px');
+  await pointer(dom.window, 'pointermove', 100);
+  assert.ok(shell().classList.contains('sidebar-collapsed'));
+  assert.equal(dom.document.getElementById('codex-directory').hidden, true);
+  // Same drag, back out past the threshold: the sidebar returns at the minimum width.
+  await pointer(dom.window, 'pointermove', 250);
+  assert.ok(shell().classList.contains('sidebar-open'));
+  await pointer(dom.window, 'pointerup', 250);
+  assert.equal(shell().classList.contains('resizing'), false);
+});
+
+test('context usage matches the App: last-turn tokens over the window, capped, rounded to whole k', () => {
+  assert.deepEqual(
+    (({ status, tokens }) => ({ status, tokens }))(contextUsage({ used: 134_000, limit: 475_000, total: 900_000 })),
+    { status: '28% 已用（剩余 72%）', tokens: '已用 134k 标记，共 475k' },
+  );
+  assert.equal(contextUsage({ used: 300_000, limit: 475_000, total: 0 }).status, '63% 已满');
+  assert.equal(contextUsage({ used: 600_000, limit: 475_000, total: 0 }).tokens, '已用 475k 标记，共 475k');
+  assert.equal(contextUsage({ used: 10, limit: null, total: 10 }), null);
 });

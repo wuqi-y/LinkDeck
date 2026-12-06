@@ -1,6 +1,6 @@
 import { AGENT_LEASE_OPERATIONS } from '../shared/agents.ts';
 import { randomUUID } from 'node:crypto';
-import { MAX_FRAME_BYTES, parseMessage, requireId, requireString, validateInput, validateScreen, validateSessions } from '../shared/protocol.ts';
+import { MAX_FRAME_BYTES, parseMessage, requireId, requireString, validateInput, validateScreen, validateScroll, validateScrollbackPage, validateScrollbackRequest, validateSessions } from '../shared/protocol.ts';
 import { agentCatalog, checkAgentCall, providerId } from '../shared/agents.ts';
 import type { AgentCatalog } from '../shared/agents.ts';
 import { legacyCapabilities } from '../shared/legacy-agy.ts';
@@ -23,7 +23,9 @@ interface Viewer {
 interface Pending {
   viewer: Viewer; device: Device; requestId: string; sessionId: string;
   timer: ReturnType<typeof setTimeout>; provider: string;
-  responseType: 'input-result' | 'agent-result' | 'agy-result';
+  responseType: 'input-result' | 'scrollback-result' | 'scroll-result' | 'agent-result' | 'agy-result';
+  /** What the device answers with; a legacy `agy-call` is forwarded as `agent-call`, so it can differ from `responseType`. */
+  deviceResponse: string;
 }
 
 // Nothing is persisted here: reconnect supplies fresh state, never pending writes.
@@ -174,6 +176,17 @@ export class Relay {
     } else if (!agent && message.type === 'input') {
       write = true;
       command = { type: 'input', text: validateInput(message.text) };
+    } else if (!agent && message.type === 'scrollback') {
+      // Reading older rows is a view operation; it needs no input control.
+      write = false;
+      command = { type: 'scrollback', before: validateScrollbackRequest(message.before) };
+    } else if (!agent && message.type === 'scroll') {
+      // Scrolling a full-screen program is navigation, like the wheel in iTerm2.
+      // It needs no lease, but never interferes with another page's input.
+      const owner = this.owners.get(key);
+      if (owner && owner !== viewer) throw new Error('另一个页面正在控制此会话');
+      write = false;
+      command = { type: 'scroll', ...validateScroll(message) };
     } else throw new Error('未知的 Web 消息');
     const requestId = requireId(message.requestId, '请求 ID');
     const requests = [...this.pending.values()].filter(r => r.viewer === viewer);
@@ -187,7 +200,9 @@ export class Relay {
     const id = randomUUID();
     const timer = setTimeout(() => this.finish(id, '确认超时，执行结果未知；请查看原会话'), agent ? 190_000 : 10_000);
     timer.unref?.();
-    this.pending.set(id, { viewer, device, requestId, sessionId: viewer.sessionId, timer, provider, responseType: legacy ? 'agy-result' : agent ? 'agent-result' : 'input-result' });
+    const deviceResponse = `${String(command.type).replace(/-call$/, '')}-result`;
+    const responseType = legacy ? 'agy-result' : deviceResponse as Pending['responseType'];
+    this.pending.set(id, { viewer, device, requestId, sessionId: viewer.sessionId, timer, provider, responseType, deviceResponse });
     if (!this.send(device.socket, { ...command, requestId: id, sessionId: viewer.sessionId })) this.finish(id, '宿主连接不可用，输入未发送');
   }
 
@@ -237,12 +252,16 @@ export class Relay {
     } else if (message.type === 'screen') {
       const screen = validateScreen(message);
       for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && viewer.sessionId === screen.sessionId) this.send(viewer.socket, { ...screen, deviceId: device.id });
-    } else if (['input-result', 'agy-result', 'agent-result'].includes(message.type)) {
+    } else if (['input-result', 'scrollback-result', 'scroll-result', 'agy-result', 'agent-result'].includes(message.type)) {
       const id = requireId(message.requestId, '请求 ID');
       const error = message.error == null ? null : requireString(message.error, '输入错误', 1000);
-      const provider = message.type === 'input-result' ? 'terminal' : message.type === 'agy-result' ? 'agy' : providerId(message.provider);
+      const terminal = ['input-result', 'scrollback-result', 'scroll-result'].includes(message.type);
+      const provider = terminal ? 'terminal' : message.type === 'agy-result' ? 'agy' : providerId(message.provider);
       const pending = this.pending.get(id);
-      if (pending?.device === device && pending.provider === provider) this.finish(id, error, provider === 'terminal' ? undefined : message.value);
+      if (pending?.device !== device || pending.provider !== provider || pending.deviceResponse !== message.type) return;
+      const value = message.type === 'scrollback-result' ? (error ? undefined : validateScrollbackPage(message.value))
+        : terminal ? undefined : message.value;
+      this.finish(id, error, value);
     } else if (message.type === 'session-error') {
       const sessionId = requireId(message.sessionId, '会话 ID');
       const error = requireString(message.error, '会话错误', 1000);

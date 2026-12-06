@@ -7,6 +7,7 @@ import { errorMessage } from '../../shared/agents.ts';
 import { Message } from './Message.tsx';
 import { CodexSession } from './CodexSession.tsx';
 import { ErrorNotice } from './ErrorNotice.tsx';
+import { LoadOlder } from './LoadOlder.tsx';
 import { useConversationScroll } from '../ui/conversation-scroll.ts';
 import { useMedia } from '../ui/preferences.ts';
 import { useClipboard } from '../ui/clipboard.ts';
@@ -28,7 +29,7 @@ export function Conversation() {
   useEffect(() => {
     if (!infoOpen) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.popover-panel, dialog[open]')) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.popover-trigger[aria-expanded=true], dialog[open]')) {
         setInfoOpen(false); infoButton.current?.focus();
       }
     };
@@ -77,17 +78,18 @@ export function Conversation() {
     return () => { active = false; clearTimeout(timer); };
   }, [workspace, attached, deviceId, provider, sessionId, item?.operations.includes('history')]);
   const older = async () => {
-    if (reading || before === null) return;
+    if (reading || before === null) return true;
     const selection = workspace.store.getState().selection;
     setReading(true);
     try {
       const revision = ++requestRevision.current;
       const page = await workspace.call('history', { before });
-      if (revision !== requestRevision.current) return;
-      if (workspace.store.getState().selection !== selection) return;
+      if (revision !== requestRevision.current) return true;
+      if (workspace.store.getState().selection !== selection) return true;
       preserveScroll();
       updateHistory(page, true);
-    } catch (error) { if (workspace.store.getState().selection === selection) setError(errorMessage(error)); }
+      return true;
+    } catch (error) { if (workspace.store.getState().selection === selection) setError(errorMessage(error)); return false; }
     finally { setReading(false); }
   };
   const title = item?.kind === 'project' ? '新聊天' : item?.title || '等待共享会话';
@@ -108,7 +110,7 @@ export function Conversation() {
             {!item && <p className="empty-conversation">会话尚未共享或设备已离线。可以返回目录选择其他会话。</p>}
             {item && !item.writable && !item.operations.includes('takeover') && <p className="capability-note">{capability}</p>}
             <ErrorNotice message={error} />
-            {attached && before !== null && <button className="load-older" type="button" onClick={() => void older()} disabled={reading}>{reading ? '正在加载…' : '加载较早记录'}</button>}
+            {attached && before !== null && <LoadOlder load={older} loading={reading} />}
             <div className="transcript" aria-live="polite">{attached && item?.operations.includes('history') && messages.map(row => <Message key={row.offset} role={row.role} text={row.text} />)}</div>
             {attached && item?.operations.includes('history') && !messages.length && !error && <p className="empty-conversation">此会话暂无可展示的记录。</p>}
             {item?.kind === 'project' && <div className="new-conversation"><Icon name="folder" size={30} /><h2>{item.project}</h2><p>和 Codex 一起工作</p></div>}

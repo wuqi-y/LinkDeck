@@ -14,6 +14,8 @@ import type { Panel, Usage } from '../renderers/types.ts';
 import { useChannel } from '../ui/lifecycle.ts';
 import { readPreference, replayAnimation, useMedia, useTheme, writePreference } from '../ui/preferences.ts';
 import { errorMessage } from '../../shared/errors.ts';
+import { pastedFiles, useAttachments } from '../ui/attachments.ts';
+import { AttachButton, AttachmentTray } from '../components/AttachmentTray.tsx';
 
 // Each DOM renderer owns only its empty content slot. React owns the page,
 // lifecycle and controls; the Zustand store owns all transport/business state.
@@ -22,6 +24,8 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   const state = useStore(client.store), channel = useStore(client.channel.store), navigate = useNavigate();
   const desktop = useMedia('(min-width: 800px)'), wide = useMedia('(min-width: 1100px)');
   const { theme, toggle } = useTheme('#f0f1f5', '#20222a');
+  const files = useAttachments(client.call);
+  useEffect(() => { files.clear(); }, [state.selected?.id, files.clear]);
   const [sidebar, setSidebar] = useState(() => readPreference('remote-ssh-agy-sidebar') !== 'collapsed');
   const [overview, setOverview] = useState(wide), [pinned, setPinned] = useState(wide);
   const [searchOpen, setSearchOpen] = useState(false), [query, setQuery] = useState(''), [alt, setAlt] = useState(false);
@@ -58,6 +62,13 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   const running = chat && (state.selected?.runStatus === 'CASCADE_RUN_STATUS_RUNNING' || state.sending || !!state.optimistic);
   const locked = !state.attached || !state.selected?.writable || state.busy || state.sending || state.queueWorking || !!state.nextChat;
   const targets = state.catalog.filter(i => i.kind === 'project');
+  const canAttach = !plugin && !locked && Boolean(state.selected);
+  const hasInput = Boolean(state.draft.trim()) || files.refs.length > 0;
+  const filesBlocked = files.uploading || files.failed;
+  const send = (now: boolean) => {
+    if (filesBlocked) return;
+    void client.submit(now, null, files.refs).then(sent => { if (sent) files.clear(); });
+  };
   const device = state.devices.find(d => d.id === state.deviceId);
   function syncScroll() {
     const list = find('messages'), rail = find('turn-rail'), timeline = find('timeline');
@@ -161,13 +172,17 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     'close-overview': { onClick: () => { setOverview(false); find('progress-toggle').focus(); } }, 'pin-overview': { 'aria-pressed': pinned, onClick: () => setPinned(!pinned) },
     'entry-form': { hidden: !panel, onSubmit: e => { e.preventDefault(); try { const value = JSON.parse(args); if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请填写 JSON 对象'); if (panel && state.owned) { unmountPanel.current?.(); unmountPanel.current = mountPanel(find('plugin'), panel, value, client.call, report); setPanel(null); setPluginStatus(''); } } catch (failure) { report(failure); } } },
     'entry-args': { defaultValue: undefined, value: args, onChange: e => setArgs(e.target.value) },
-    compose: { hidden: plugin, className: running ? 'is-running' : '', onSubmit: e => { e.preventDefault(); void client.submit(false); } },
+    compose: { hidden: plugin, className: (running ? 'is-running' : '') + (files.items.length ? ' has-attachments' : ''), onSubmit: e => { e.preventDefault(); send(false); },
+      onDragOver: e => { if (canAttach && e.dataTransfer.types.includes('Files')) e.preventDefault(); },
+      onDrop: e => { if (!canAttach || !e.dataTransfer.files.length) return; e.preventDefault(); files.add([...e.dataTransfer.files]); } },
+    attachments: { hidden: !files.items.length },
     prompt: { ref: prompt, value: state.draft, disabled: locked, placeholder: draft ? '输入消息，开始新会话…' : running ? '输入消息…  Enter 排队 · Alt+Enter 立即发送' : '输入消息…',
-      onChange: e => client.store.setState({ draft: e.target.value }), onKeyDown: e => { if (e.key === 'Alt') setAlt(true); if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && (desktop || e.ctrlKey || e.metaKey)) { e.preventDefault(); void client.submit(e.altKey); } }, onKeyUp: e => { if (e.key === 'Alt') setAlt(false); } },
+      onChange: e => client.store.setState({ draft: e.target.value }), onKeyDown: e => { if (e.key === 'Alt') setAlt(true); if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && (desktop || e.ctrlKey || e.metaKey)) { e.preventDefault(); send(e.altKey); } }, onKeyUp: e => { if (e.key === 'Alt') setAlt(false); },
+      onPaste: e => { if (!canAttach) return; const pasted = pastedFiles(e); if (!pasted.length) return; e.preventDefault(); files.add(pasted); } },
     destination: { hidden: !draft }, 'model-picker': { hidden: !state.selected || plugin }, 'run-pill': { hidden: !running },
-    send: { disabled: locked || !state.model || !state.draft.trim(), title: running ? alt ? '立即发送：打断当前执行' : '排队：当前执行结束后发送' : '发送消息', 'aria-label': running ? alt ? '立即发送：打断当前执行' : '排队：当前执行结束后发送' : '发送消息' },
+    send: { disabled: locked || !state.model || !hasInput || filesBlocked, title: running ? alt ? '立即发送：打断当前执行' : '排队：当前执行结束后发送' : '发送消息', 'aria-label': running ? alt ? '立即发送：打断当前执行' : '排队：当前执行结束后发送' : '发送消息' },
     stop: { hidden: !running || !state.selected?.writable || state.busy, disabled: !state.attached || state.stopping, onClick: () => void client.stop() },
-    'send-now': { hidden: !running || desktop, disabled: locked || !state.model || !state.draft.trim(), onClick: () => void client.submit(true) }, toast: { hidden: !state.toast },
+    'send-now': { hidden: !running || desktop, disabled: locked || !state.model || !hasInput || filesBlocked, onClick: () => send(true) }, toast: { hidden: !state.toast },
   };
   // These data attributes drive the original responsive CSS without changing its DOM.
   useLayoutEffect(() => {
@@ -178,6 +193,8 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   return <div ref={root} style={{ display: 'contents' }}><AntigravityView bindings={bindings} content={{
     title: state.selected?.title || '新建会话', project: state.selected?.project || '', control: state.owned ? '释放操作' : state.busy ? '其他页面正在操作' : '打开面板',
     empty: !device ? '等待 Mac Client 连接…' : query ? '没有匹配的项目或会话' : device.chatDetail || '这台设备尚未上报共享项目或插件',
-    status, error: state.error, 'entry-schema': panel ? JSON.stringify(panel.tool.inputSchema, null, 2) : '', 'run-label': running && alt ? '立即发送' : '执行中', toast: state.toast,
+    status, error: state.error || files.notice || files.items.find(f => f.status === 'error')?.error || '',
+    attachments: <AttachmentTray items={files.items} onRemove={files.remove} onPreview={item => void adapters.current?.file.openLocal(item.file, item.name)} disabled={state.sending} />,
+    attach: canAttach || files.items.length ? <AttachButton className="compose-action" onFiles={files.add} disabled={!canAttach} /> : null, 'entry-schema': panel ? JSON.stringify(panel.tool.inputSchema, null, 2) : '', 'run-label': running && alt ? '立即发送' : '执行中', toast: state.toast,
   }} /></div>;
 }

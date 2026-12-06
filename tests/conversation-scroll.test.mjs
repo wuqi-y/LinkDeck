@@ -31,3 +31,23 @@ test('new output follows the bottom, reading older output stays put, and prepend
   await dom.render(createElement(View, { session: 'two' }));
   assert.equal(disconnected, 1); assert.equal(top, 2000);
 });
+
+test('the Codex page follows its own scroll pane rather than the outer main element', async t => {
+  const dom = await reactDom(t);
+  let resized;
+  globalThis.ResizeObserver = class { constructor(callback) { resized = callback; } observe() {} disconnect() {} };
+  function View() {
+    const content = useRef(null);
+    useConversationScroll(content, 'codex');
+    return createElement('main', null, createElement('div', { className: 'cx-scroll' }, createElement('section', { ref: content }, 'messages')));
+  }
+  await dom.render(createElement(View));
+  const pane = dom.document.querySelector('.cx-scroll');
+  let height = 900, top = 0;
+  Object.defineProperties(pane, {
+    scrollHeight: { get: () => height }, clientHeight: { value: 500 },
+    scrollTop: { get: () => top, set: value => { top = Math.max(0, Math.min(value, height - 500)); } },
+  });
+  resized(); assert.equal(top, 400);
+  height = 1300; resized(); assert.equal(top, 800);
+});

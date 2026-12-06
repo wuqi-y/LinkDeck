@@ -1,5 +1,6 @@
 import { requireId, requireString, validateInput } from './protocol.ts';
 import { MAX_PREVIEW_BYTES } from './file-types.ts';
+import { validateAttachmentRefs, validateUploadChunk } from './attachments.ts';
 
 export function validateAgentOperation(item: { kind: string; writable?: boolean }, op: unknown, args: Record<string, unknown> = {}) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('参数无效');
@@ -41,8 +42,16 @@ export function validateAgentOperation(item: { kind: string; writable?: boolean 
     }
     return true;
   }
+  // Chunked upload to a private host directory; a later message references it by ID.
+  if (['chat', 'project'].includes(item.kind) && op === 'upload') {
+    if (!item.writable) throw new Error('当前入口无法上传附件');
+    validateUploadChunk(args);
+    return true;
+  }
   if (item.kind === 'chat' && op === 'steer') {
-    if (!item.writable || !validateInput(args.text).trim() || String(args.text).includes('\0')) throw new Error('当前入口无法补充消息');
+    const attachments = validateAttachmentRefs(args.attachments);
+    const text = args.text === '' && attachments.length ? '' : validateInput(args.text);
+    if (!item.writable || (!text.trim() && !attachments.length) || text.includes('\0')) throw new Error('当前入口无法补充消息');
     requireId(args.expectedTurnId, '运行轮次');
     return true;
   }
@@ -63,8 +72,9 @@ export function validateAgentOperation(item: { kind: string; writable?: boolean 
     // Official composer: follow-ups queue until the turn ends, or interrupt and run now.
     if (item.kind === 'chat' && args.delivery !== undefined && !['queue', 'now'].includes(String(args.delivery))) throw new Error('投递方式无效');
     if (item.kind === 'project' && args.delivery !== undefined) throw new Error('投递方式无效');
-    const text = validateInput(args.text);
-    if (!item.writable || !text.trim() || text.includes('\0')) throw new Error('当前入口无法投递消息');
+    const attachments = validateAttachmentRefs(args.attachments);
+    const text = args.text === '' && attachments.length ? '' : validateInput(args.text);
+    if (!item.writable || (!text.trim() && !attachments.length) || text.includes('\0')) throw new Error('当前入口无法投递消息');
     return true;
   }
   if (item.kind === 'plugin') {

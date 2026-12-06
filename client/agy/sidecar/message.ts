@@ -7,6 +7,7 @@ import { checkAgyCall, UUID } from '../../../shared/agy.ts';
 import { requireString } from '../../../shared/protocol.ts';
 import { queuedFromFrame } from './queue.ts';
 import { activitySnapshot } from '../trajectory.ts';
+import { cascadeMedia, checkAttachments, type Media } from './media.ts';
 
 const conversations = 'product.v1.ConversationService/';
 const languageServer = 'exa.language_server_pb.LanguageServerService/';
@@ -155,15 +156,26 @@ export async function cancelCascade({ id }: SidecarCall, env = process.env, requ
   return { id, stopped: true };
 }
 
-export async function sendMessage({ id, text, model, lastInput, delivery }: SidecarCall, env = process.env, request = fetch) {
-  checkAgyCall({ kind: 'chat', writable: true }, 'message', { text, model, delivery });
+async function saveMedia(media: Omit<Media, 'uri'>, env: NodeJS.ProcessEnv, request: typeof fetch) {
+  const response = await service(languageServer + 'SaveMediaAsArtifact', { media }, env, request, 60_000);
+  const { uri } = await response.json();
+  return typeof uri === 'string' ? uri : '';
+}
+
+export async function sendMessage({ id, text, model, lastInput, delivery, attachments: files }: SidecarCall, env = process.env, request = fetch) {
+  const attachments = checkAttachments(files);
+  // An attachment-only message has no text; the policy check covers model and delivery.
+  checkAgyCall({ kind: 'chat', writable: true }, 'message', { text: text === '' && attachments.length ? '附件' : text, model, delivery });
   if (!id || !UUID.test(id)) throw new Error('会话 ID 无效');
   const [choice, input] = await Promise.all([
     selectedModel(model, env, request), previousInput({ id, lastInput }, env, request),
   ]);
   // agentapi send-message injects a SYSTEM_MESSAGE. A composer submission is a new USER_INPUT.
   // WHEN_IDLE queues until the current turn ends; NEXT_INVOCATION interrupts and runs now.
-  const body: { cascadeId: string; items: { text?: string }[]; clientMessageId: string; deliveryStrategy?: string; cascadeConfig?: UserConfig; customAgentSpec?: unknown } = { cascadeId: id, items: [{ text }], clientMessageId: randomUUID() };
+  const media = await cascadeMedia(attachments, item => saveMedia(item, env, request));
+  const body: { cascadeId: string; items: { text?: string }[]; media?: Media[]; clientMessageId: string; deliveryStrategy?: string; cascadeConfig?: UserConfig; customAgentSpec?: unknown } = {
+    cascadeId: id, items: text ? [{ text }] : [], clientMessageId: randomUUID(), ...(media.length && { media }),
+  };
   if (delivery) body.deliveryStrategy = delivery === 'now'
     ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
     : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
@@ -184,9 +196,11 @@ export async function sendMessage({ id, text, model, lastInput, delivery }: Side
   return { id };
 }
 
-export async function createConversation({ projectId, text, model }: SidecarCall, env = process.env, request = fetch) {
+export async function createConversation({ projectId, text, model, attachments }: SidecarCall, env = process.env, request = fetch) {
   requireString(projectId, '项目 ID', 160);
   checkAgyCall({ kind: 'project', writable: true }, 'create', { text, model });
+  // CreateConversation rejects media prompts ("media prompt content is not yet supported").
+  if (checkAttachments(attachments).length) throw new Error('Antigravity 新建会话暂不支持附件：请先发送文字创建会话，再在会话中附加图片或文件');
   const choice = await selectedModel(model, env, request);
   const response = await service(conversations + 'CreateConversation', { projectId, model: choice?.modelId, prompt: [{ text }] }, env, request);
   const { conversation } = await response.json();

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMessage, relayUrl, validateInput, validateScreen, validateSessions } from '../shared/protocol.ts';
+import { parseMessage, relayUrl, validateInput, validateScreen, validateScroll, validateScrollbackPage, validateSessions } from '../shared/protocol.ts';
 import { terminalKey, normalizeInput, ctrlSequence, QUICK_SEQUENCES } from '../frontend/terminal/keyboard.ts';
-import { mergeHistory } from '../frontend/terminal/scrollback.ts';
+import { mergeHistory, prependHistory } from '../frontend/terminal/scrollback.ts';
 
 test('remote transport requires TLS and never embeds credentials in URLs', () => {
   assert.equal(relayUrl('http://127.0.0.1:8787'), 'ws://127.0.0.1:8787/connect/client');
@@ -72,4 +72,31 @@ test('keyboard keeps browser shortcuts and IME composition out of terminal input
   assert.equal(ctrlSequence('ArrowUp'), null);
   assert.equal(QUICK_SEQUENCES['shift-tab'], '\x1b[Z');
   assert.equal(normalizeInput('a\r\nb\nc'), 'a\rb\rc');
+});
+
+test('live frames keep loaded older rows only while the window is full and contiguous', () => {
+  const rows = (from, to) => Array.from({ length: to - from }, (_, i) => `r${from + i}`);
+  const loaded = { first: 500, top: 2000, lines: rows(500, 2000) };
+  assert.deepEqual(mergeHistory(loaded, { first: 1001, top: 2001, lines: ['r2000'] }, true).first, 500);
+  // Without the flag (another width) or after iTerm2 dropped rows, only the live window remains.
+  assert.equal(mergeHistory(loaded, { first: 1001, top: 2001, lines: ['r2000'] }).first, 1001);
+  assert.equal(mergeHistory(loaded, { first: 1990, top: 2001, lines: ['r2000'] }, true).first, 1990);
+  assert.deepEqual(prependHistory({ first: 10, top: 12, lines: ['a', 'b'] }, { first: 8, top: 10, floor: 0, cols: 80, lines: ['x', 'y'] }),
+    { first: 8, top: 12, lines: ['x', 'y', 'a', 'b'] });
+  assert.equal(prependHistory({ first: 10, top: 12, lines: ['a', 'b'] }, { first: 7, top: 9, floor: 0, cols: 80, lines: ['x', 'y'] }), null);
+  const page = { first: 8, top: 10, floor: 2, cols: 80, lines: ['x', 'y'] };
+  assert.deepEqual(validateScrollbackPage(page), page);
+  for (const bad of [{ ...page, floor: 9 }, { ...page, lines: ['x'] }, { ...page, cols: 0 }, { ...page, first: 0, top: 600, lines: Array(600).fill('') }, { ...page, lines: ['a\nb', 'c'] }]) {
+    assert.throws(() => validateScrollbackPage(bad), /历史分页/);
+  }
+});
+
+test('screens flag full-screen programs and wheel requests stay within bounds', () => {
+  const screen = { type: 'screen', sessionId: 's1', cols: 80, rows: 1, lines: ['vim'], cursor: { x: 0, y: 0 } };
+  assert.deepEqual(validateScreen({ ...screen, alternate: true, mouse: true }), { ...screen, alternate: true, mouse: true });
+  assert.deepEqual(validateScreen({ ...screen, alternate: false }), screen);
+  assert.throws(() => validateScreen({ ...screen, mouse: 'yes' }), /模式/);
+  assert.deepEqual(validateScroll({ lines: -10, x: 2000, y: 1 }), { lines: -10, x: 2000, y: 1 });
+  assert.deepEqual(validateScroll({ lines: 1 }), { lines: 1 });
+  for (const bad of [{ lines: 0 }, { lines: -11 }, { lines: '1' }, { lines: 1, y: 1001 }]) assert.throws(() => validateScroll(bad), /滚动/);
 });

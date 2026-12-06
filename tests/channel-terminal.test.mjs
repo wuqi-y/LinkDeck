@@ -70,3 +70,70 @@ test('terminal acknowledgements retain pending counts, delivery status and timed
   assert.match(terminal.store.getState().error, /部分输入结果未知/);
   assert.equal(terminal.store.getState().inputStatus, '输入未确认');
 });
+
+test('scrolling to the top loads older terminal rows, keeps them through live frames and stops at the buffer floor', async t => {
+  const socket = new Socket(), terminal = createTerminal(environment(socket)); t.after(() => terminal.channel.stop());
+  terminal.channel.start(); await tick(); socket.onopen();
+  const selection = { deviceId: 'mac', sessionId: 'pane' };
+  socket.receive({ type: 'catalog', devices: [{ id: 'mac', name: 'Mac', status: 'ready', sessions: [{ id: 'pane', title: 'shell', window: '1', tab: '1' }] }] });
+  terminal.select(selection); socket.receive({ type: 'attached', ...selection });
+  const rows = (from, to) => Array.from({ length: to - from }, (_, i) => `line ${from + i}`);
+  const screen = (history, cols = 80) => socket.receive({ type: 'screen', ...selection, cols, rows: 1, lines: ['$'], cursor: { x: 1, y: 0 }, history });
+  screen({ first: 1200, top: 2200, lines: rows(1200, 2200) });
+  assert.equal(terminal.loadOlder(), true);
+  const request = socket.messages.at(-1);
+  assert.deepEqual({ type: request.type, before: request.before }, { type: 'scrollback', before: 1200 });
+  assert.equal(terminal.loadOlder(), false, 'one page at a time');
+  assert.equal(terminal.store.getState().loadingOlder, true);
+  socket.receive({ type: 'scrollback-result', requestId: request.requestId, value: { first: 700, top: 1200, floor: 400, cols: 80, lines: rows(700, 1200) } });
+  await tick();
+  let { history, loadingOlder, historyFloor } = terminal.store.getState();
+  assert.deepEqual([history.first, history.top, history.lines[0], loadingOlder, historyFloor], [700, 2200, 'line 700', false, 400]);
+  // A live frame slides the 1000-row window forward; the loaded rows stay.
+  screen({ first: 1201, top: 2201, lines: ['line 2200'] });
+  ({ history } = terminal.store.getState());
+  assert.deepEqual([history.first, history.top, history.lines.length, history.lines.at(-1)], [700, 2201, 1501, 'line 2200']);
+  terminal.loadOlder();
+  const next = socket.messages.at(-1);
+  socket.receive({ type: 'scrollback-result', requestId: next.requestId, value: { first: 400, top: 700, floor: 400, cols: 80, lines: rows(400, 700) } });
+  await tick();
+  assert.equal(terminal.store.getState().history.first, 400);
+  const count = socket.messages.length;
+  assert.equal(terminal.loadOlder(), false, 'the floor is reached');
+  assert.equal(socket.messages.length, count);
+  // A new width rewraps every row, so the loaded pages are dropped with it.
+  screen({ first: 1300, top: 2300, lines: rows(1300, 2300) }, 100);
+  assert.deepEqual([terminal.store.getState().history.first, terminal.store.getState().historyFloor], [1300, null]);
+  // A page read at another width is ignored.
+  terminal.loadOlder();
+  const stale = socket.messages.at(-1);
+  socket.receive({ type: 'scrollback-result', requestId: stale.requestId, value: { first: 1000, top: 1300, floor: 0, cols: 80, lines: rows(1000, 1300) } });
+  await tick();
+  assert.equal(terminal.store.getState().history.first, 1300);
+});
+
+test('wheel steps reach a mouse-aware full-screen program one request at a time and never a plain screen', async t => {
+  const socket = new Socket(), terminal = createTerminal(environment(socket)); t.after(() => terminal.channel.stop());
+  terminal.channel.start(); await tick(); socket.onopen();
+  const selection = { deviceId: 'mac', sessionId: 'pane' };
+  socket.receive({ type: 'catalog', devices: [{ id: 'mac', name: 'Mac', status: 'ready', sessions: [{ id: 'pane', title: 'claude', window: '1', tab: '1' }] }] });
+  terminal.select(selection); socket.receive({ type: 'attached', ...selection });
+  const screen = extra => socket.receive({ type: 'screen', ...selection, cols: 80, rows: 2, lines: ['a', 'b'], cursor: { x: 0, y: 0 }, history: { first: 0, top: 0, lines: [] }, ...extra });
+  screen({ alternate: true });
+  assert.equal(terminal.scroll(-1), false, 'no mouse reporting, nothing is sent');
+  screen({ alternate: true, mouse: true });
+  assert.equal(terminal.scroll(-3, { x: 5, y: 1 }), true);
+  const first = socket.messages.at(-1);
+  assert.deepEqual({ type: first.type, lines: first.lines, x: first.x, y: first.y }, { type: 'scroll', lines: -3, x: 5, y: 1 });
+  terminal.scroll(-4); terminal.scroll(-1); terminal.scroll(-20);
+  const sent = () => socket.messages.filter(m => m.type === 'scroll');
+  assert.deepEqual(sent().map(m => m.lines), [-3, -4, -1], 'three requests may be in flight; the rest wait');
+  socket.receive({ type: 'scroll-result', requestId: first.requestId }); await tick();
+  assert.equal(sent().at(-1).lines, -10, 'queued steps are sent in capped batches');
+  // Reversing direction drops what is still queued the other way.
+  terminal.scroll(2);
+  socket.receive({ type: 'scroll-result', requestId: sent()[1].requestId }); await tick();
+  assert.equal(sent().at(-1).lines, 2);
+  socket.receive({ type: 'scroll-result', requestId: sent().at(-1).requestId, error: '当前程序没有开启鼠标滚动' }); await tick();
+  assert.match(terminal.store.getState().error, /没有开启鼠标滚动/);
+});

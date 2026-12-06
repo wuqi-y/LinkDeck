@@ -1,11 +1,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { basename, isAbsolute } from 'node:path';
-import { realpath } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import type WebSocket from 'ws';
-import { localCodexUrl, type CodexEndpointDiscovery } from '../../shared/codex.ts';
+import { localCodexUrl } from '../../shared/codex.ts';
 import { AppServerRpc, type RpcEvents } from './rpc.ts';
-import { openCodexSocket } from './socket.ts';
+import { codexSocketPath, openCodexSocket } from './socket.ts';
 import { codexHome } from './store.ts';
 
 const execute = promisify(execFile);
@@ -45,11 +44,6 @@ export function codexServerPid(diagnostics: Record<string, unknown>): number {
   return Number(pid);
 }
 
-export async function verifyCodexHome(metadata: Record<string, unknown>) {
-  if (typeof metadata.codexHome !== 'string' || !isAbsolute(metadata.codexHome)
-    || await realpath(metadata.codexHome) !== await realpath(codexHome)) throw new Error('app-server 的 Codex Home 与本机不一致');
-}
-
 export class DesktopRpc extends AppServerRpc {
   private processes: () => Promise<string>;
   constructor(endpoint: string, home: string, events: RpcEvents, options: {
@@ -72,20 +66,38 @@ export class DesktopRpc extends AppServerRpc {
   }
 }
 
-async function probeEndpoint(endpoint: string) {
-  const rpc = new DesktopRpc(endpoint, codexHome, {
-    notification() {}, disconnected() {}, request() { rpc.close(); },
-  });
-  try {
-    const metadata = await rpc.connect();
-    await verifyCodexHome(metadata);
-  } finally { rpc.close(); }
+export function unixSocketRecords(output: string) {
+  const records: { pid: number; type: string; device: string; name: string }[] = [];
+  let pid = 0, record: typeof records[number] | undefined;
+  for (const line of output.split('\n')) {
+    if (line.startsWith('p') || line.startsWith('f')) {
+      if (record) records.push(record);
+      record = undefined;
+      if (line.startsWith('p')) pid = Number(line.slice(1));
+      else record = { pid, type: '', device: '', name: '' };
+    } else if (record) {
+      if (line.startsWith('t')) record.type = line.slice(1);
+      if (line.startsWith('d')) record.device = line.slice(1);
+      if (line.startsWith('n')) record.name = line.slice(1);
+    }
+  }
+  if (record) records.push(record);
+  return records;
 }
 
-export async function detectCodexEndpoint({ endpoint = process.env.CODEX_APP_SERVER_WS_URL || '', probe = probeEndpoint }: {
-  endpoint?: string; probe?: (endpoint: string) => Promise<void>;
-} = {}): Promise<CodexEndpointDiscovery> {
-  const url = endpoint.trim() ? localCodexUrl(endpoint.trim()) : 'unix://';
-  await probe(url);
-  return { endpoint: endpoint.trim() ? url : '', detail: '已连接本机 Codex 共享服务；桌面也连接此服务时可同步查看和继续会话。保存并重连后生效。' };
+/** initialize mutates process-wide identity in the current daemon. Status
+ * inspection must never establish an RPC client, even with remote access off. */
+export async function inspectSharedService(endpoint = 'unix://', home = codexHome, {
+  resolveSocket = codexSocketPath,
+  run = (file: string, args: string[]) => execute(file, args, { timeout: 3000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }),
+}: { resolveSocket?: typeof codexSocketPath; run?: (file: string, args: string[]) => Promise<{ stdout: string }> } = {}) {
+  const url = localCodexUrl(endpoint);
+  if (!url.startsWith('unix://')) throw new Error('后台状态检查仅支持本机 Unix socket');
+  const socketPath = await resolveSocket(url.slice('unix://'.length) || join(home, 'app-server-control/app-server-control.sock'));
+  const output = await run('/usr/sbin/lsof', ['-nP', '-a', '-U', '-F', 'pftdn', '--', socketPath]);
+  const owners = [...new Set(unixSocketRecords(output.stdout).filter(r => r.type === 'unix' && r.name === socketPath).map(r => r.pid))];
+  if (owners.length !== 1 || !Number.isSafeInteger(owners[0]) || owners[0] <= 0) throw new Error('无法确认 Codex 共享 socket 的唯一服务进程');
+  const pid = owners[0], table = parseProcessTable((await run('/bin/ps', ['-axo', 'pid=,ppid=,comm='])).stdout);
+  if (basename(table.get(pid)?.command || '') !== 'codex') throw new Error('无法确认共享 socket 属于 Codex 后台');
+  return { pid, socketPath };
 }

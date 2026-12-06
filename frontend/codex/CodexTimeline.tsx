@@ -1,289 +1,501 @@
-import { useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import MarkdownIt from 'markdown-it';
-import type { CodexCommandAction, CodexFileChangeSummary, CodexMessage } from '../../shared/codex.ts';
+import type { CodexFileChangeSummary, CodexMessage, CodexTurnInfo } from '../../shared/codex.ts';
 import { highlightCode, escapeHtml } from '../renderers/agy-highlight.ts';
 import { Icon } from '../components/Icon.tsx';
 import { useClipboard } from '../ui/clipboard.ts';
+import { useSmoothText } from '../ui/smooth-text.ts';
+import { decodeFileHref, isLocalFile } from '../renderers/file-links.ts';
+import { citationOpen } from './file-citation.ts';
+import {
+  buildTurns, explorationLines, groupIcon, groupSummary, isExploration, isGroupable, liveHeader,
+  rowKind, splitMentionedFiles, thoughtLabel, workedForLabel, type ActivityIcon, type Entry, type LiveHeader, type TurnView,
+} from './timeline-model.ts';
+
+export type OpenFile = (path: string, view?: 'file' | 'diff' | 'preview') => void;
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
+// "README.md" is not a website: only scheme or www links are auto-linked.
+markdown.linkify.set({ fuzzyLink: false });
+markdown.validateLink = url => /^(?:https?:|mailto:)/i.test(url) || isLocalFile(url);
+// A local link renders as a Codex App file citation; its label is replaced by the file name.
+markdown.core.ruler.after('inline', 'codex_file_citations', state => {
+  for (const block of state.tokens) {
+    if (block.type !== 'inline' || !block.children) continue;
+    const children = [];
+    let skipping = false;
+    for (const token of block.children) {
+      if (token.type === 'link_open' && isLocalFile(String(token.attrGet('href') || ''))) {
+        token.meta = { ...token.meta, citation: decodeFileHref(String(token.attrGet('href'))) };
+        children.push(token);
+        skipping = true;
+        continue;
+      }
+      if (skipping && token.type === 'link_close') { token.meta = { ...token.meta, citation: true }; skipping = false; }
+      else if (skipping) continue;
+      children.push(token);
+    }
+    block.children = children;
+  }
+});
+markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
+  const token = tokens[index];
+  if (typeof token.meta?.citation === 'string') return citationOpen(token.meta.citation);
+  token.attrSet('target', '_blank');
+  token.attrSet('rel', 'noopener noreferrer');
+  return renderer.renderToken(tokens, index, options);
+};
+markdown.renderer.rules.link_close = (tokens, index, options, _env, renderer) => (
+  tokens[index].meta?.citation ? '</button>' : renderer.renderToken(tokens, index, options));
 const defaultFence = markdown.renderer.rules.fence!;
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index];
   const rawInfo = token.info.trim().split(/\s+/)[0] || '';
   const langLabel = escapeHtml(rawInfo || 'text');
-  if (!rawInfo) {
-    return `<div class="cx-code-block"><div class="cx-code-header"><span>${langLabel}</span><button type="button" data-copy-code>复制代码</button></div>${defaultFence(tokens, index, options, env, renderer)}</div>`;
-  }
-  const highlighted = highlightCode(token.content, rawInfo);
-  return `<div class="cx-code-block"><div class="cx-code-header"><span>${langLabel}</span><button type="button" data-copy-code>复制代码</button></div><pre><code class="language-${langLabel}">${highlighted}</code></pre></div>`;
+  const header = `<div class="cx-code-header"><span>${langLabel}</span><button type="button" data-copy-code>复制代码</button></div>`;
+  if (!rawInfo) return `<div class="cx-code-block">${header}${defaultFence(tokens, index, options, env, renderer)}</div>`;
+  return `<div class="cx-code-block">${header}<pre><code class="language-${langLabel}">${highlightCode(token.content, rawInfo)}</code></pre></div>`;
 };
 
-function renderUnifiedDiff(diff: string) {
-  let leftLine = 0;
-  let rightLine = 0;
-  return diff.split('\n').map((line, index) => {
-    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    let cls = 'ctx';
-    let left: string | number = '';
-    let right: string | number = '';
-    if (hunk) {
-      leftLine = Number(hunk[1]);
-      rightLine = Number(hunk[2]);
-      cls = 'hunk';
-    } else if (/^(?:diff |index |--- |\+\+\+ |new file|deleted file)/.test(line)) {
-      cls = 'meta';
-    } else if (line.startsWith('+')) {
-      cls = 'add';
-      right = rightLine++;
-    } else if (line.startsWith('-')) {
-      cls = 'del';
-      left = leftLine++;
-    } else if (line.startsWith(' ')) {
-      left = leftLine++;
-      right = rightLine++;
-    }
-    return (
-      <div key={index} className={`cx-diff-line ${cls}`}>
-        <span className="cx-diff-num" aria-hidden="true">{left}</span>
-        <span className="cx-diff-num" aria-hidden="true">{right}</span>
-        <span className="cx-diff-text">{line}</span>
-      </div>
-    );
-  });
+const running = (row: CodexMessage) => row.status === 'inProgress';
+const basename = (path: string) => path.split('/').filter(Boolean).at(-1) || path;
+
+function Markdown({ text, className = '', onOpenFile }: { text: string; className?: string; onOpenFile?: OpenFile }) {
+  const { copy } = useClipboard();
+  const html = useMemo(() => markdown.render(text), [text]);
+  return (
+    <div
+      className={`cx-markdown markdown-body ${className}`}
+      onClick={event => {
+        const cite = (event.target as HTMLElement).closest<HTMLButtonElement>('.cx-cite');
+        if (cite) {
+          event.preventDefault();
+          if (cite.dataset.path) onOpenFile?.(cite.dataset.path);
+          return;
+        }
+        const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-copy-code]');
+        const code = button?.closest('.cx-code-block')?.querySelector('pre code');
+        if (!button || !code) return;
+        void copy(code.textContent || '', '代码已复制').then(() => {
+          button.textContent = '已复制';
+          setTimeout(() => { if (button.isConnected) button.textContent = '复制代码'; }, 1600);
+        });
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
 }
 
-function summarizeActions(actions: CodexCommandAction[] | undefined, running: boolean, command?: string) {
-  if (!actions?.length) {
-    return running ? (command ? `正在运行：${command}` : '正在运行命令…') : '已运行命令';
+/** Height + opacity disclosure (Codex App: 0.3s cubic(.19,1,.22,1) open, 0.15s close). Content mounts on first open. */
+export function Disclosure({
+  summary, children, className = '', defaultOpen = false, chevron = 'hover',
+}: { summary: ReactNode; children: ReactNode; className?: string; defaultOpen?: boolean; chevron?: 'hover' | 'always' }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [visited, setVisited] = useState(defaultOpen);
+  const id = useId();
+  return (
+    <div className={`cx-disc ${className}`} data-state={open ? 'open' : 'closed'}>
+      <button
+        type="button"
+        className={`cx-disc-trigger chevron-${chevron}`}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => { setVisited(true); setOpen(value => !value); }}
+      >
+        {summary}
+        <Icon name="chevron" size={12} className="cx-disc-chevron" />
+      </button>
+      <div id={id} className="cx-disc-panel" inert={!open}>
+        <div className="cx-disc-inner">{visited && children}</div>
+      </div>
+    </div>
+  );
+}
+
+function Shimmer({ children }: { children: ReactNode }) {
+  return <span className="cx-shimmer">{children}</span>;
+}
+
+/** Activity icon in the Codex App icon slot before a row label. */
+function RowIcon({ name }: { name: ActivityIcon }) {
+  return <Icon name={name} size={15} className="cx-row-icon" />;
+}
+
+// ---- Tools ----
+
+function commandParts(row: CodexMessage) {
+  let command = row.command || '';
+  let output = row.text;
+  if (!command) {
+    // Saved history rows carry "command\noutput".
+    const newline = output.indexOf('\n');
+    command = newline < 0 ? output : output.slice(0, newline);
+    output = newline < 0 ? '' : output.slice(newline + 1);
+  } else {
+    if (output.startsWith(command)) output = output.slice(command.length).replace(/^\n/, '');
+    if (row.status && output.startsWith(row.status)) output = output.slice(row.status.length).replace(/^\n/, '');
   }
-  const reads = actions.filter(a => a.type === 'read');
-  const searches = actions.filter(a => a.type === 'search');
-  const lists = actions.filter(a => a.type === 'listFiles');
-  const parts: string[] = [];
-  if (reads.length) parts.push(`${running ? '正在读取' : '已读取'} ${reads.length === 1 ? (reads[0].name || reads[0].path || '文件') : `${reads.length} 个文件`}`);
-  if (searches.length) parts.push(`${running ? '正在搜索' : '已搜索'} ${searches[0].query || searches[0].path || '工作区'}`);
-  if (lists.length) parts.push(`${running ? '正在浏览' : '已列出'} ${lists[0].path || '目录'}`);
-  if (!parts.length) return running ? '正在执行命令…' : '已执行命令';
-  return parts.join('，');
+  return { command, output };
 }
 
-function basenameOf(path: string) {
-  const parts = path.split('/');
-  return parts.at(-1) || path;
+function execFooter(row: CodexMessage) {
+  if (running(row)) return '';
+  if (typeof row.exitCode === 'number') return row.exitCode === 0 ? '成功' : `退出码 ${row.exitCode}`;
+  if (row.status === 'completed') return '成功';
+  if (row.status && row.status !== 'inProgress') return '已停止';
+  return '';
 }
 
-function ReasoningItem({ row }: { row: CodexMessage }) {
-  const running = row.status === 'inProgress';
-  const [open, setOpen] = useState(running);
+function ShellCard({ row }: { row: CodexMessage }) {
+  const { command, output } = commandParts(row);
+  const { copy, copied } = useClipboard();
+  const footer = execFooter(row);
   return (
-    <details className="cx-activity-item cx-reasoning" open={open} onToggle={e => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary className="cx-activity-summary">
-        <Icon name="sparkle" size={14} />
-        <span className={running ? 'cx-shimmer' : undefined}>{running ? '正在思考' : '已思考过程'}</span>
-        <Icon name="chevron" size={13} className="cx-disclosure-chevron" />
-      </summary>
-      <div className="cx-reasoning-body markdown-body" dangerouslySetInnerHTML={{ __html: markdown.render(row.text) }} />
-    </details>
-  );
-}
-
-function CommandItem({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: (path: string, view?: 'file' | 'diff' | 'preview') => void }) {
-  const running = row.status === 'inProgress';
-  const summary = summarizeActions(row.actions, running, row.command);
-  const readablePaths = [...new Set((row.actions || []).filter(a => a.type === 'read' && a.path).map(a => a.path!))];
-  return (
-    <details className="cx-activity-item cx-command">
-      <summary className="cx-activity-summary">
-        <Icon name={row.actions?.some(a => a.type === 'search') ? 'search' : 'command'} size={14} />
-        <span className={running ? 'cx-shimmer' : undefined}>{summary}</span>
-        {typeof row.exitCode === 'number' && row.exitCode !== 0 && <span className="cx-exit-badge">exit {row.exitCode}</span>}
-        <Icon name="chevron" size={13} className="cx-disclosure-chevron" />
-      </summary>
-      <div className="cx-command-body">
-        {readablePaths.length > 0 && onOpenFile && (
-          <div className="cx-file-chips">
-            {readablePaths.map(filePath => (
-              <button key={filePath} type="button" className="cx-file-chip" onClick={() => onOpenFile(filePath, 'file')} title={filePath}>
-                <Icon name="file" size={12} />
-                <span>{basenameOf(filePath)}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        <pre>{row.text}</pre>
+    <div className="cx-exec-card">
+      <div className="cx-exec-head">
+        <span>Shell</span>
+        <button type="button" className="cx-exec-copy" aria-label="复制命令" title="复制命令" onClick={() => void copy(command, '命令已复制')}>
+          <Icon name={copied ? 'check' : 'copy'} size={13} />
+        </button>
       </div>
-    </details>
+      <pre className="cx-exec-body"><span className="cx-exec-prompt">$ {command}</span>{output && `\n${output.replace(/\n$/, '')}`}</pre>
+      {footer && <div className={`cx-exec-foot${footer === '成功' ? '' : ' failed'}`}>{footer}</div>}
+    </div>
   );
 }
 
-function FileChangeCard({
-  change,
-  onOpenFile,
-}: {
-  change: CodexFileChangeSummary;
-  onOpenFile?: (path: string, view?: 'file' | 'diff' | 'preview') => void;
-}) {
+function ExecRow({ row }: { row: CodexMessage }) {
+  const { command } = commandParts(row);
+  const live = running(row);
   return (
-    <details className="cx-diff-card">
-      <summary className="cx-diff-summary">
-        <Icon name="file" size={14} />
-        <span className="cx-diff-path" title={change.path}>{change.path}</span>
-        <span className="cx-diff-stats">
-          <span className="cx-stat-add">+{change.additions}</span>
-          <span className="cx-stat-del">-{change.deletions}</span>
+    <Disclosure
+      className="cx-tool-row"
+      summary={
+        <span className="cx-row-label">
+          <RowIcon name="console" />
+          <span className="cx-row-text">{live ? <><Shimmer>正在运行</Shimmer> {command}</> : <>已运行 {command}</>}</span>
         </span>
-        {onOpenFile && (
-          <button
-            type="button"
-            className="cx-diff-open-btn"
-            onClick={e => {
-              e.preventDefault();
-              e.stopPropagation();
-              onOpenFile(change.path, 'diff');
-            }}
-            title="在代码预览弹窗中查看完整 Diff"
-          >
-            预览
-          </button>
-        )}
-        <Icon name="chevron" size={13} className="cx-disclosure-chevron" />
-      </summary>
-      {change.diff ? <div className="cx-diff-body">{renderUnifiedDiff(change.diff)}</div> : <p className="cx-diff-empty">无文本差异内容</p>}
-    </details>
+      }
+    >
+      <ShellCard row={row} />
+    </Disclosure>
   );
 }
 
-function FileChangeItem({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: (path: string, view?: 'file' | 'diff' | 'preview') => void }) {
-  if (row.changes?.length) {
-    return (
-      <div className="cx-diff-group">
-        {row.changes.map((change, idx) => (
-          <FileChangeCard key={`${row.id}:${change.path}:${idx}`} change={change} onOpenFile={onOpenFile} />
-        ))}
-      </div>
-    );
-  }
+function ExplorationRow({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: OpenFile }) {
+  const lines = explorationLines(row);
+  const live = running(row);
   return (
-    <details className="cx-activity-item cx-command">
-      <summary className="cx-activity-summary">
-        <Icon name="file" size={14} />
-        <span>已修改文件</span>
-        <Icon name="chevron" size={13} className="cx-disclosure-chevron" />
-      </summary>
-      <pre className="cx-command-body">{row.text}</pre>
-    </details>
-  );
-}
-
-export function CodexMessageRow({
-  row,
-  onOpenFile,
-}: {
-  row: CodexMessage;
-  onOpenFile?: (path: string, view?: 'file' | 'diff' | 'preview') => void;
-}) {
-  const { copy, copied, error } = useClipboard();
-  const kind = row.kind || (row.role === '你' || row.role === 'user' ? 'user' : row.role === '思考' ? 'reasoning' : row.role === '文件修改' ? 'fileChange' : row.role === '命令' || row.role === '终端' ? 'command' : row.role === '计划' ? 'plan' : row.role === '工具' ? 'tool' : row.role === '系统' ? 'compaction' : 'assistant');
-
-  if (kind === 'user') {
-    return (
-      <article className="cx-msg cx-msg-user">
-        <strong className="sr-only">你</strong>
-        <div className="cx-user-bubble">
-          <p>{row.text}</p>
-        </div>
-        <div className="cx-msg-actions">
-          <button type="button" className="icon-button" aria-label="复制消息" title="复制消息" onClick={() => void copy(row.text)}>
-            <Icon name={copied ? 'check' : 'copy'} size={15} />
-          </button>
-          <span role="status">{copied}</span>
-        </div>
-        {error && <p className="cx-error" role="alert">{error}</p>}
-      </article>
-    );
-  }
-
-  if (kind === 'reasoning') return <ReasoningItem row={row} />;
-  if (kind === 'command') return <CommandItem row={row} onOpenFile={onOpenFile} />;
-  if (kind === 'fileChange') return <FileChangeItem row={row} onOpenFile={onOpenFile} />;
-
-  if (kind === 'compaction') {
-    return (
-      <div className="cx-activity-line cx-compaction">
-        <Icon name="compact" size={14} />
-        <span>{row.text || '上下文已自动压缩'}</span>
-      </div>
-    );
-  }
-
-  if (kind === 'imageView') {
-    const filePath = row.filePath || row.text;
-    return (
-      <div className="cx-activity-line">
-        <Icon name="image" size={14} />
-        <span>已查看图像</span>
-        {filePath && onOpenFile ? (
-          <button type="button" className="cx-file-chip" onClick={() => onOpenFile(filePath, 'preview')}>
-            {basenameOf(filePath)}
+    <div className="cx-explore">
+      {lines.map(({ action, icon, text }, index) => {
+        const label = <><RowIcon name={icon} /><span className="cx-row-text">{live && index === lines.length - 1 ? <Shimmer>{text}</Shimmer> : text}</span></>;
+        return action.type === 'read' && action.path && onOpenFile ? (
+          <button key={index} type="button" className="cx-explore-line link" title={action.path} onClick={() => onOpenFile(action.path!, 'file')}>
+            {label}
           </button>
         ) : (
-          <span className="cx-muted">{filePath}</span>
-        )}
-      </div>
-    );
-  }
+          <div key={index} className="cx-explore-line" title={action.path || action.command}>{label}</div>
+        );
+      })}
+    </div>
+  );
+}
 
+function DiffLines({ diff }: { diff: string }) {
+  let left = 0, right = 0;
+  return (
+    <>
+      {diff.split('\n').map((line, index) => {
+        const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+        let cls = 'ctx', l: number | string = '', r: number | string = '';
+        if (hunk) { left = Number(hunk[1]); right = Number(hunk[2]); cls = 'hunk'; }
+        else if (/^(?:diff |index |--- |\+\+\+ |new file|deleted file)/.test(line)) cls = 'meta';
+        else if (line.startsWith('+')) { cls = 'add'; r = right++; }
+        else if (line.startsWith('-')) { cls = 'del'; l = left++; }
+        else if (line.startsWith(' ')) { l = left++; r = right++; }
+        return (
+          <div key={index} className={`cx-diff-line ${cls}`}>
+            <span className="cx-diff-num" aria-hidden="true">{l}</span>
+            <span className="cx-diff-num" aria-hidden="true">{r}</span>
+            <span className="cx-diff-text">{line}</span>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+const MAX_DIFF_PREVIEW = 120_000;
+
+function FileChangeRow({ change, live, onOpenFile }: { change: CodexFileChangeSummary; live: boolean; onOpenFile?: OpenFile }) {
+  const created = change.kind === 'add', deleted = change.kind === 'delete';
+  const verb = live ? (created ? '正在创建' : '正在编辑') : created ? '已创建' : deleted ? '文件已删除' : '已编辑的文件';
+  return (
+    <Disclosure
+      className="cx-tool-row cx-file-row"
+      summary={
+        <span className="cx-row-label">
+          <RowIcon name="pencil" />
+          {live ? <Shimmer>{verb}</Shimmer> : verb}
+          <span className="cx-file-name" title={change.path}>{created && <span className="cx-new-dot" aria-label="新文件" />}{basename(change.path)}</span>
+          {(change.additions > 0 || change.deletions > 0) && (
+            <span className="cx-diff-stats">
+              <span className="cx-stat-add">+{change.additions}</span>
+              <span className="cx-stat-del">−{change.deletions}</span>
+            </span>
+          )}
+        </span>
+      }
+    >
+      <div className="cx-diff-card">
+        <div className="cx-diff-head">
+          <span className="cx-diff-path" title={change.path}>{change.path}</span>
+          {onOpenFile && <button type="button" className="cx-diff-open-btn" onClick={() => onOpenFile(change.path, 'diff')}>查看完整 Diff</button>}
+        </div>
+        {!change.diff ? <p className="cx-diff-empty">无文本差异内容</p>
+          : change.diff.length > MAX_DIFF_PREVIEW ? <p className="cx-diff-empty">Diff 过大，无法预览</p>
+            : <div className="cx-diff-body"><DiffLines diff={change.diff} /></div>}
+      </div>
+    </Disclosure>
+  );
+}
+
+/** A finished thought: "已思考 5秒", collapsed; expanding shows its summary. */
+function ThoughtRow({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: OpenFile }) {
+  return (
+    <Disclosure className="cx-tool-row cx-thought" summary={<span className="cx-row-label"><span className="cx-row-text">{thoughtLabel(row)}</span></span>}>
+      <Markdown className="cx-thought-body" text={row.text} onOpenFile={onOpenFile} />
+    </Disclosure>
+  );
+}
+
+function ToolRow({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: OpenFile }) {
+  const kind = rowKind(row), live = running(row);
+  if (kind === 'reasoning') return <ThoughtRow row={row} onOpenFile={onOpenFile} />;
+  if (kind === 'command') return isExploration(row.actions) ? <ExplorationRow row={row} onOpenFile={onOpenFile} /> : <ExecRow row={row} />;
+  if (kind === 'fileChange') {
+    if (!row.changes?.length) {
+      return <div className="cx-explore-line"><RowIcon name="pencil" /><span className="cx-row-text">{live ? <Shimmer>正在编辑文件</Shimmer> : '已编辑的文件'}</span></div>;
+    }
+    return <>{row.changes.map((change, index) => <FileChangeRow key={`${change.path}:${index}`} change={change} live={live} onOpenFile={onOpenFile} />)}</>;
+  }
   if (kind === 'webSearch') {
     return (
-      <div className="cx-activity-line">
-        <Icon name="globe" size={14} />
-        <span>已搜索网页：{row.query || row.text}</span>
+      <div className="cx-explore-line">
+        <RowIcon name="search" />
+        <span className="cx-row-text">{live ? <Shimmer>正在搜索网页</Shimmer> : '已搜索网页'} {row.query && <span className="cx-row-faint">{row.query}</span>}</span>
       </div>
     );
   }
-
-  if (kind === 'plan' || kind === 'tool') {
-    const label = kind === 'plan' ? '执行计划' : row.toolName || row.role;
-    return (
-      <details className="cx-activity-item cx-plan">
-        <summary className="cx-activity-summary">
-          <Icon name={kind === 'plan' ? 'diff' : 'command'} size={14} />
-          <span>{label}</span>
-          <Icon name="chevron" size={13} className="cx-disclosure-chevron" />
-        </summary>
-        <div className="cx-reasoning-body markdown-body" dangerouslySetInnerHTML={{ __html: markdown.render(row.text) }} />
-      </details>
-    );
-  }
-
+  const name = row.toolName || row.text || '工具';
   return (
-    <article className="cx-msg cx-msg-assistant">
-      <strong className="sr-only">{row.role}</strong>
-      <div
-        className="cx-markdown markdown-body"
-        onClick={event => {
-          const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-copy-code]');
-          if (!button) return;
-          const code = button.closest('.cx-code-block')?.querySelector('pre code');
-          if (code) {
-            void copy(code.textContent || '', '代码已复制').then(() => {
-              const previous = button.textContent;
-              button.textContent = '已复制';
-              setTimeout(() => {
-                if (button.isConnected) button.textContent = previous;
-              }, 1600);
-            });
-          }
-        }}
-        dangerouslySetInnerHTML={{ __html: markdown.render(row.text) }}
-      />
-      <div className="cx-msg-actions">
-        <button type="button" className="icon-button" aria-label="复制消息" title="复制消息" onClick={() => void copy(row.text)}>
-          <Icon name={copied ? 'check' : 'copy'} size={15} />
-        </button>
-        <span role="status">{copied}</span>
+    <div className="cx-explore-line">
+      <RowIcon name="wrench" />
+      <span className="cx-row-text">{live ? <Shimmer>正在调用</Shimmer> : '已调用'} <span className="cx-row-faint">{name}</span></span>
+    </div>
+  );
+}
+
+/**
+ * The live header holds each label for at least 1s, keeps the last active
+ * label while Codex is between tools, and shows "处理中" only after 1s with
+ * nothing else to show (Codex App agent-activity header).
+ */
+function useSteadyHeader(header: LiveHeader) {
+  const [shown, setShown] = useState<LiveHeader | null>(null);
+  const [late, setLate] = useState(false);
+  const since = useRef(0);
+  useLayoutEffect(() => {
+    if (header.between || shown?.key === header.key) return;
+    const apply = () => {
+      since.current = Date.now();
+      setShown(previous => ({ ...header, icon: header.icon ?? previous?.icon ?? null }));
+    };
+    const wait = shown ? 1000 - (Date.now() - since.current) : 0;
+    if (wait <= 0) { apply(); return; }
+    const timer = setTimeout(apply, wait);
+    return () => clearTimeout(timer);
+  }, [header, shown]);
+  useEffect(() => {
+    if (!header.between || shown) { setLate(false); return; }
+    const timer = setTimeout(() => setLate(true), 1000);
+    return () => clearTimeout(timer);
+  }, [header.between, shown]);
+  if (!header.between) return shown && shown.key !== header.key ? shown : { ...header, icon: header.icon ?? shown?.icon ?? null };
+  return shown ?? (late ? header : null);
+}
+
+function LiveGroupLabel({ header }: { header: LiveHeader }) {
+  const shown = useSteadyHeader(header);
+  if (!shown) return <span className="cx-row-label" aria-hidden="true" />;
+  return (
+    <span className="cx-row-label" role="status">
+      <RowIcon name={shown.icon ?? 'wrench'} />
+      <span className="cx-row-text"><Shimmer>{shown.label}</Shimmer></span>
+    </span>
+  );
+}
+
+function ToolGroup({ rows, live, onOpenFile }: { rows: CodexMessage[]; live?: LiveHeader; onOpenFile?: OpenFile }) {
+  const summary = live ? <LiveGroupLabel header={live} /> : (
+    <span className="cx-row-label">
+      <RowIcon name={groupIcon(rows)} />
+      <span className="cx-row-text">{groupSummary(rows)}</span>
+    </span>
+  );
+  return (
+    <Disclosure className="cx-tool-group" summary={summary}>
+      <div className="cx-tool-group-body">
+        {rows.map(row => <ToolRow key={row.id} row={row} onOpenFile={onOpenFile} />)}
       </div>
-      {error && <p className="cx-error" role="alert">{error}</p>}
+    </Disclosure>
+  );
+}
+
+// ---- Messages ----
+
+function CopyButton({ text, label = '复制消息' }: { text: string; label?: string }) {
+  const { copy, copied, error } = useClipboard();
+  return (
+    <>
+      <button type="button" className="icon-button" aria-label={label} title={error || label} onClick={() => void copy(text)}>
+        <Icon name={copied ? 'check' : 'copy'} size={15} />
+      </button>
+      <span className="sr-only" role="status">{copied}</span>
+    </>
+  );
+}
+
+function UserMessage({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: OpenFile }) {
+  const { files, text } = splitMentionedFiles(row.text);
+  const images = row.images || [];
+  return (
+    <article className="cx-msg cx-msg-user">
+      <strong className="sr-only">你</strong>
+      {(images.length > 0 || files.length > 0) && (
+        <ul className="cx-user-attachments" aria-label="附件">
+          {images.map((image, index) => (
+            <li key={`i${index}`}>
+              {image.path && onOpenFile ? (
+                <button type="button" className="cx-user-att" title={image.path} onClick={() => onOpenFile(image.path!, 'preview')}>
+                  <Icon name="image" size={14} /><span>{basename(image.path)}</span>
+                </button>
+              ) : (
+                <span className="cx-user-att"><Icon name="image" size={14} /><span>图片</span></span>
+              )}
+            </li>
+          ))}
+          {files.map(file => (
+            <li key={file.path}>
+              <button type="button" className="cx-user-att" title={file.path} disabled={!onOpenFile} onClick={() => onOpenFile?.(file.path)}>
+                <Icon name="file" size={14} /><span>{file.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {text && <div className="cx-user-bubble"><p>{text}</p></div>}
+      <div className="cx-msg-actions"><CopyButton text={text} /></div>
     </article>
+  );
+}
+
+function AssistantMessage({ row, final, onOpenFile }: { row: CodexMessage; final: boolean; onOpenFile?: OpenFile }) {
+  const streaming = running(row);
+  const text = useSmoothText(row.text, streaming);
+  return (
+    <article className={`cx-msg cx-msg-assistant${final ? ' final' : ''}${streaming ? ' streaming' : ''}`}>
+      <strong className="sr-only">Codex</strong>
+      <Markdown text={text} onOpenFile={onOpenFile} />
+      {final && !streaming && <div className="cx-msg-actions"><CopyButton text={row.text} /></div>}
+    </article>
+  );
+}
+
+function StandaloneRow({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: OpenFile }) {
+  const kind = rowKind(row);
+  if (kind === 'user') return <UserMessage row={row} onOpenFile={onOpenFile} />;
+  if (kind === 'assistant') return <AssistantMessage row={row} final={false} onOpenFile={onOpenFile} />;
+  if (kind === 'compaction') return <div className="cx-divider"><span>{row.text || '上下文已自动压缩'}</span></div>;
+  if (kind === 'imageView') {
+    const path = row.filePath || row.text;
+    return (
+      <div className="cx-explore-line">
+        <Icon name="image" size={14} className="cx-row-icon" />
+        <span className="cx-row-text">
+          已查看图像{' '}
+          {path && onOpenFile ? <button type="button" className="cx-inline-link" onClick={() => onOpenFile(path, 'preview')}>{basename(path)}</button>
+            : <span className="cx-row-faint">{path}</span>}
+        </span>
+      </div>
+    );
+  }
+  if (kind === 'plan') {
+    return (
+      <Disclosure className="cx-tool-row" summary={<span className="cx-row-label"><span className="cx-row-text">计划</span></span>}>
+        <Markdown className="cx-plan-body" text={row.text} onOpenFile={onOpenFile} />
+      </Disclosure>
+    );
+  }
+  return <ToolRow row={row} onOpenFile={onOpenFile} />;
+}
+
+const entryRows = (entry: Entry) => (entry.type === 'group' ? entry.rows : [entry.row]);
+
+function EntryView({ entry, live, onOpenFile }: { entry: Entry; live?: LiveHeader; onOpenFile?: OpenFile }) {
+  // The latest activity owns the live header, so even a single running row renders as a group.
+  if (entry.type === 'group' || live) return <ToolGroup rows={entryRows(entry)} live={live} onOpenFile={onOpenFile} />;
+  return <StandaloneRow row={entry.row} onOpenFile={onOpenFile} />;
+}
+
+function useNow(enabled: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [enabled]);
+  return now;
+}
+
+function TurnBlock({ turn, now, onOpenFile }: { turn: TurnView; now: number; onOpenFile?: OpenFile }) {
+  const last = turn.work.at(-1);
+  const owner = turn.running && !turn.final && last && (last.type === 'group' || isGroupable(last.row)) ? last : null;
+  const ownerRows = owner ? entryRows(owner) : null;
+  const header = useMemo(() => (ownerRows ? liveHeader(ownerRows, turn.thinking) : undefined), [ownerRows, turn.thinking]);
+  const work = turn.work.map(entry => (
+    <EntryView key={entry.id} entry={entry} live={entry === owner ? header : undefined} onOpenFile={onOpenFile} />
+  ));
+  // Without an activity group to carry it, the live status sits below the work.
+  const status = turn.running && !turn.final && !owner ? turn.thinking || '正在思考' : null;
+  return (
+    <section className="cx-turn" data-running={turn.running || undefined}>
+      {turn.lead.map(row => <UserMessage key={row.id} row={row} onOpenFile={onOpenFile} />)}
+      {turn.folded ? (
+        <Disclosure className="cx-worked" chevron="always" summary={<span className="cx-row-label"><span className="cx-row-text">{workedForLabel(turn, now)}</span></span>}>
+          <div className="cx-worked-body">{work}</div>
+        </Disclosure>
+      ) : (
+        work.length > 0 && <div className="cx-work">{work}</div>
+      )}
+      {status && <div className={`cx-live-status${turn.thinking ? ' now' : ''}`} role="status"><Shimmer>{status}</Shimmer></div>}
+      {turn.final && <AssistantMessage row={turn.final} final onOpenFile={onOpenFile} />}
+    </section>
+  );
+}
+
+/** Codex App transcript: turns, grouped tool activity, folded work and live status. */
+export function CodexTranscript({
+  rows, activeTurnId = null, lastTurn, onOpenFile,
+}: { rows: CodexMessage[]; activeTurnId?: string | null; lastTurn?: CodexTurnInfo | null; onOpenFile?: OpenFile }) {
+  const turns = useMemo(() => buildTurns(rows, activeTurnId, lastTurn), [rows, activeTurnId, lastTurn]);
+  const now = useNow(Boolean(activeTurnId));
+  const waiting = Boolean(activeTurnId) && !turns.some(turn => turn.id === activeTurnId);
+  return (
+    <div className="cx-transcript" aria-live="polite">
+      {turns.map(turn => <TurnBlock key={turn.id} turn={turn} now={now} onOpenFile={onOpenFile} />)}
+      {waiting && <div className="cx-live-status" role="status"><Shimmer>正在思考</Shimmer></div>}
+    </div>
   );
 }

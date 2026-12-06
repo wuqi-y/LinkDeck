@@ -1,4 +1,4 @@
-import type { CodexAccess, CodexEndpointDiscovery } from './codex.ts';
+import type { CodexAccess } from './codex.ts';
 import type { ConnectionState } from '../client/connection.ts';
 export interface ClientConfig extends CodexAccess { serverUrl: string; name: string; tokenConfigured: boolean; projectIds: string[] | null; pluginIds: string[] | null; codexProjectIds: string[] | null }
 export interface ClientState extends ConnectionState { config: ClientConfig; deviceId: string }
@@ -13,9 +13,9 @@ export interface DesktopApi {
   plugins(): Promise<Result<Choice[]>>;
   projects(): Promise<Result<Choice[]>>;
   codexProjects(): Promise<Result<Choice[]>>;
-  codexEndpoint(): Promise<Result<CodexEndpointDiscovery>>;
   codexSharedMode(): Promise<Result<CodexSharedMode>>;
-  setCodexSharedMode(enabled: boolean): Promise<Result<CodexSharedMode>>;
+  connectCodexBackend(): Promise<Result<CodexSharedMode>>;
+  setCodexRemoteEnabled(enabled: boolean): Promise<Result<ClientState>>;
   connect(value: ConnectInput): Promise<Result<ClientState>>;
   disconnect(): Promise<Result<ClientState>>;
   retry(): Promise<Result<ClientState>>;

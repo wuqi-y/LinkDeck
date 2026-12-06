@@ -4,7 +4,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from '
 export function useConversationScroll(content: RefObject<HTMLElement | null>, session: string) {
   const anchor = useRef<{ top: number; height: number } | null>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
-  const scrollElement = useCallback(() => content.current?.closest<HTMLElement>('.conversation-scroll, main'), [content]);
+  const scrollElement = useCallback(() => content.current?.closest<HTMLElement>('.conversation-scroll, .cx-scroll, main'), [content]);
   useLayoutEffect(() => {
     const element = content.current, scroll = scrollElement();
     if (!element || !scroll) return;

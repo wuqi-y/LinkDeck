@@ -1,22 +1,23 @@
 /** Endpoints are local configuration, never supplied by the remote browser. */
 export function localCodexUrl(value: string): string {
+  if (value === 'app://') return value;
   if (value === 'unix://' || /^unix:\/\/\/[^\0\r\n?#]+$/.test(value)) return value;
   const url = new URL(value);
   if (url.protocol !== 'ws:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port
     || url.username || url.password || url.search || url.hash || !['/', '/rpc'].includes(url.pathname)) {
-    throw new Error('仅支持 unix://、unix:///绝对路径，或无凭据、无查询参数的 ws://127.0.0.1:端口[/rpc] / ws://[::1]:端口[/rpc]');
+    throw new Error('仅支持 app://、unix://、unix:///绝对路径，或无凭据、无查询参数的 ws://127.0.0.1:端口[/rpc] / ws://[::1]:端口[/rpc]');
   }
   return url.href;
 }
-export interface CodexAccess { codexWriteEnabled: boolean; codexEndpoint: string }
-export interface CodexEndpointDiscovery { endpoint: string; detail: string }
+export interface CodexAccess { codexRemoteEnabled: boolean; codexWriteEnabled: boolean }
 export function codexAccess(data: Record<string, unknown>): CodexAccess {
+  if (data.codexRemoteEnabled !== undefined && typeof data.codexRemoteEnabled !== 'boolean') throw new Error('Codex 远程访问开关格式无效');
   if (data.codexWriteEnabled !== undefined && typeof data.codexWriteEnabled !== 'boolean') throw new Error('Codex 写入开关格式无效');
-  if (data.codexEndpoint !== undefined && (typeof data.codexEndpoint !== 'string' || data.codexEndpoint.length > 2048)) throw new Error('Codex 地址格式无效');
-  const codexWriteEnabled = data.codexWriteEnabled === true;
-  const endpoint = typeof data.codexEndpoint === 'string' ? data.codexEndpoint.trim() : '';
-  // Empty selects the existing shared daemon, never a new inference process.
-  return { codexWriteEnabled, codexEndpoint: endpoint ? localCodexUrl(endpoint) : '' };
+  // The Client always writes through the App's own connection (app://). A legacy
+  // saved codexEndpoint is ignored and dropped on the next save.
+  // Older configurations already share selected history. Preserve that grant;
+  // an explicit false revokes all Codex access without losing project choices.
+  return { codexRemoteEnabled: data.codexRemoteEnabled !== false, codexWriteEnabled: data.codexWriteEnabled === true };
 }
 export type CodexItemKind = 'user' | 'assistant' | 'reasoning' | 'command' | 'fileChange' | 'plan' | 'webSearch' | 'imageView' | 'tool' | 'compaction';
 export interface CodexCommandAction {
@@ -47,7 +48,17 @@ export interface CodexMessage {
   filePath?: string;
   query?: string;
   toolName?: string;
+  /** User-attached images: local paths are previewable; inline images only counted. */
+  images?: { path?: string }[];
+  /** Turn that produced the row; history rows without one are segmented by user messages. */
+  turnId?: string;
+  /** Assistant message phase as reported by the model; absent means unknown. */
+  phase?: 'commentary' | 'final_answer';
+  /** Item lifecycle, Unix milliseconds. */
+  startedAt?: number;
+  completedAt?: number;
 }
+export interface CodexTurnInfo { id: string; status: string; startedAt?: number; completedAt?: number }
 export interface CodexReasoningEffortOption { reasoningEffort: string; description: string }
 export interface CodexModelInfo {
   id: string;
@@ -71,6 +82,8 @@ export interface CodexRequest {
 export interface CodexActivity {
   messages: CodexMessage[]; cursor: string | null; runStatus: string;
   turnId: string | null; requests: CodexRequest[]; notice: string;
+  /** Latest turn of the thread, for elapsed time and stop state. */
+  lastTurn?: CodexTurnInfo | null;
   model?: string | null;
   reasoningEffort?: string | null;
   gitBranch?: string | null;
@@ -79,3 +92,25 @@ export interface CodexActivity {
   git?: CodexGitSummary | null;
 }
 export interface CodexCreateResult { sessionId: string; sent: boolean; error?: string }
+
+const MENTIONED_FILES = '# Files mentioned by the user:';
+
+/**
+ * The sidebar title the Codex App shows: its own thread name when it has one,
+ * else the first request with the attached-file preamble removed.
+ */
+export function codexThreadTitle(name: unknown, title: unknown, fallback: string) {
+  for (const value of [name, title]) {
+    if (typeof value !== 'string') continue;
+    let text = value;
+    let files: string[] = [];
+    if (text.startsWith(MENTIONED_FILES)) {
+      const parts = text.split(/## My request(?: for Codex)?:/);
+      files = [...parts[0].matchAll(/^## (.+?): /gm)].map(match => match[1]);
+      text = parts.length > 1 ? parts.at(-1)! : '';
+    }
+    text = text.replace(/\s+/g, ' ').trim() || files.join('、');
+    if (text) return text.slice(0, 256);
+  }
+  return fallback;
+}

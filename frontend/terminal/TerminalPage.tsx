@@ -1,17 +1,32 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useStore } from 'zustand';
 import { useNavigate } from 'react-router';
 import { createTerminal, type Terminal, type TerminalDevice } from './store.ts';
 import type { TerminalSession, Scrollback } from '../../shared/terminal.ts';
 import { TerminalView, type TerminalViewBindings } from './TerminalView.tsx';
 import { TerminalDirectory, directoryRows } from './Directory.tsx';
-import { ScreenLines } from './Screen.tsx';
+import { ScreenLines, ScrollbackLines } from './Screen.tsx';
 import { terminalKey, ctrlSequence, QUICK_SEQUENCES } from './keyboard.ts';
 import { useChannel } from '../ui/lifecycle.ts';
 import { readPreference, replayAnimation, useMedia, useTheme, writePreference } from '../ui/preferences.ts';
 import { errorMessage } from '../../shared/errors.ts';
 
 const clamp = (n: number) => Math.min(22, Math.max(8, Math.round(n * 2) / 2));
+/** Older rows load before the reader reaches the very first one. */
+const nearTop = (node: HTMLElement) => node.scrollTop < Math.max(240, node.clientHeight);
+const glyphWidths = new Map<string, number>();
+/** Width of one monospace cell, for turning a pointer position into a terminal column. */
+function cellWidth(element: Element) {
+  const font = getComputedStyle(element).font;
+  if (!font) return 0;
+  if (!glyphWidths.has(font)) {
+    const context = document.createElement('canvas').getContext?.('2d');
+    if (!context) return 0;
+    context.font = font;
+    glyphWidths.set(font, context.measureText('0').width);
+  }
+  return glyphWidths.get(font) || 0;
+}
 export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const [terminal] = useState(() => supplied || createTerminal());
   const state = useStore(terminal.store), connection = useStore(terminal.channel.store);
@@ -32,6 +47,10 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const activeDevice = state.devices.find(d => d.id === state.selected?.deviceId);
   const activeSession = activeDevice?.sessions.find(s => s.id === state.selected?.sessionId);
   const count = state.devices.reduce((sum, d) => sum + d.sessions.length, 0);
+  // A full-screen program keeps its history itself; the wheel scrolls it, as in iTerm2.
+  const fullscreen = Boolean(state.frame?.alternate && state.frame.mouse);
+  const frameSize = useRef({ cols: 0, rows: 0 });
+  useLayoutEffect(() => { frameSize.current = { cols: state.frame?.cols || 0, rows: state.frame?.rows || 0 }; });
   const stopRepeat = () => { clearTimeout(repeat.current.delay); clearInterval(repeat.current.interval); };
   useChannel(terminal.channel);
   useEffect(() => {
@@ -80,24 +99,98 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     const box = composer.current;
     if (box) { box.style.height = 'auto'; const max = Math.max(96, Math.round(window.innerHeight * .22)); box.style.height = `${Math.min(box.scrollHeight, max)}px`; box.style.overflowY = box.scrollHeight > max ? 'auto' : 'hidden'; }
   }, [state.draft, allowed]);
+  const layoutKey = useRef('');
   useLayoutEffect(() => {
     const node = screen.current;
     if (!node) return;
+    const previous = oldHistory.current, history = state.history;
+    oldHistory.current = history;
+    // The content height only moves with the row count or the history range. Most
+    // frames (a spinner, a cursor) change neither, so skip the forced layout.
+    const key = `${state.frame?.rows ?? 0}:${history?.first ?? 0}:${history?.top ?? 0}:${fullscreen}:${following}`;
+    if (key === layoutKey.current) return;
+    layoutKey.current = key;
     if (following) node.scrollTop = node.scrollHeight;
-    else if (oldHistory.current && state.history) node.scrollTop += (oldHistory.current.first - state.history.first) * parseFloat(getComputedStyle(node.querySelector('#grid')!).lineHeight);
-    oldHistory.current = state.history;
-  }, [state.frame, state.history, following]);
+    else if (previous && history && previous.first !== history.first) node.scrollTop += (previous.first - history.first) * parseFloat(getComputedStyle(node.querySelector('#grid')!).lineHeight);
+    // A page that still leaves the reader near the top asks for the next one.
+    if (!following && !state.frame?.alternate && nearTop(node)) terminal.loadOlder();
+  }, [state.frame, state.history, following, fullscreen, terminal]);
+  useEffect(() => {
+    const node = screen.current;
+    if (!node || !fullscreen) return;
+    let pixels = 0, touchY: number | null = null, metrics: { line: number; cell: number } | null = null;
+    // Style reads force layout; measure once per font size instead of on every wheel event.
+    const measure = () => {
+      if (metrics) return metrics;
+      const grid = node.querySelector<HTMLElement>('#grid');
+      metrics = { line: (grid && parseFloat(getComputedStyle(grid).lineHeight)) || 18, cell: grid ? cellWidth(grid.querySelector('#screen') || grid) : 0 };
+      return metrics;
+    };
+    // Native scrolling runs first; only past the edge does the program scroll.
+    const atEdge = (up: boolean) => up ? node.scrollTop <= 0 : node.scrollHeight - node.scrollTop - node.clientHeight <= 1;
+    const cellAt = (clientX: number, clientY: number) => {
+      const grid = node.querySelector<HTMLElement>('#grid'), { cols, rows } = frameSize.current;
+      if (!grid || !cols || !rows) return {};
+      const rect = grid.getBoundingClientRect(), { line, cell } = measure();
+      const y = Math.floor((clientY - rect.top) / line) + 1, x = cell ? Math.floor((clientX - rect.left) / cell) + 1 : 0;
+      return { ...(x >= 1 && x <= cols && { x }), ...(y >= 1 && y <= rows && { y }) };
+    };
+    const forward = (delta: number, clientX: number, clientY: number) => {
+      // Claude Code and most full-screen programs move one row per wheel event, so
+      // one event per row of finger or wheel travel keeps the content under the pointer.
+      const step = measure().line;
+      if (Math.sign(delta) !== Math.sign(pixels)) pixels = 0;
+      pixels += delta;
+      const steps = Math.trunc(pixels / step);
+      if (!steps) return;
+      pixels -= steps * step;
+      terminal.scroll(steps, cellAt(clientX, clientY));
+    };
+    // Passive listeners keep native scrolling on the compositor; at the edge there is
+    // nothing left to scroll natively, and CSS stops the overscroll from chaining.
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || !event.deltaY) return;
+      if (!atEdge(event.deltaY < 0)) { pixels = 0; return; }
+      const scale = event.deltaMode === 1 ? measure().line : event.deltaMode === 2 ? node.clientHeight : 1;
+      forward(event.deltaY * scale, event.clientX, event.clientY);
+    };
+    const touchStart = (event: TouchEvent) => { touchY = event.touches.length === 1 ? event.touches[0].clientY : null; pixels = 0; };
+    const touchMove = (event: TouchEvent) => {
+      if (touchY === null || event.touches.length !== 1) return;
+      const { clientX, clientY } = event.touches[0], delta = touchY - clientY;
+      touchY = clientY;
+      if (delta && atEdge(delta < 0)) forward(delta, clientX, clientY);
+    };
+    const touchEnd = () => { touchY = null; };
+    const options = { passive: true } as const;
+    node.addEventListener('wheel', wheel, options);
+    node.addEventListener('touchstart', touchStart, options);
+    node.addEventListener('touchmove', touchMove, options);
+    node.addEventListener('touchend', touchEnd, options);
+    node.addEventListener('touchcancel', touchEnd, options);
+    return () => {
+      node.removeEventListener('wheel', wheel);
+      node.removeEventListener('touchstart', touchStart);
+      node.removeEventListener('touchmove', touchMove);
+      node.removeEventListener('touchend', touchEnd);
+      node.removeEventListener('touchcancel', touchEnd);
+    };
+  }, [fullscreen, terminal, font]);
   const setError = (error: unknown) => terminal.store.setState({ error: errorMessage(error) });
   const openDrawer = (open: boolean) => {
     if (mobile) setDrawer(open); else { setCollapsed(!open); writePreference('remote-ssh-sidebar-collapsed', open ? '0' : '1'); }
     if (open) requestAnimationFrame(() => search.current?.focus());
   };
+  const selectRef = useRef<(device: TerminalDevice, session: TerminalSession) => void>(() => {});
+  // A stable handler lets the memoized directory skip the re-render of every screen frame.
+  const stableSelect = useCallback((device: TerminalDevice, session: TerminalSession) => selectRef.current(device, session), []);
   const select = (device: TerminalDevice, session: TerminalSession) => {
     const selection = { deviceId: device.id, sessionId: session.id };
     terminal.select(selection); setFollowing(true); setSticky(false); setDrawer(false);
     try { sessionStorage.setItem('remote-selection', JSON.stringify(selection)); } catch (error) { setError(`无法保存会话选择：${errorMessage(error)}`); }
     screen.current?.focus();
   };
+  useLayoutEffect(() => { selectRef.current = select; });
   const sendComposer = (execute: boolean) => { if (terminal.sendComposer(execute)) composer.current?.focus(); };
   const toolbar = (button: HTMLButtonElement) => {
     if (button.disabled) return;
@@ -152,7 +245,13 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     control: { disabled: connection.connection !== 'online' || !state.attached || state.busy, className: `primary${state.owned ? ' owned' : ''}`, onClick: () => terminal.toggleControl() },
     'quick-takeover': { onClick: () => terminal.toggleControl() }, notice: { hidden: !state.error }, 'notice-dismiss': { onClick: () => terminal.store.setState({ error: '' }) },
     'screen-meta': { hidden: !state.frame }, 'copy-screen': { disabled: !state.frame, className: `btn-ghost btn-icon${copied ? ' btn-copied' : ''}`, onClick: async () => { const text = state.frame?.lines.join('\n'); if (!text) return; try { await navigator.clipboard.writeText(text); setCopied(true); setToast('已复制当前终端屏幕内容', 'success'); } catch { setError('浏览器禁止剪贴板写入，请手动选中终端文本复制'); } } },
-    terminal: { ref: screen, className: `terminal${allowed ? ' interactive' : ''}`, onScroll: () => { const node = screen.current!; setFollowing(node.scrollHeight - node.scrollTop - node.clientHeight < 36); },
+    terminal: { ref: screen, className: `terminal${allowed ? ' interactive' : ''}${fullscreen ? ' fullscreen' : ''}`, 'aria-busy': state.loadingOlder,
+      title: fullscreen ? '全屏程序：滚到顶部或底部后继续滚动，会像本机 iTerm2 一样滚动程序自己的记录' : undefined,
+      onScroll: () => {
+        const node = screen.current!, bottom = node.scrollHeight - node.scrollTop - node.clientHeight < 36;
+        setFollowing(bottom);
+        if (!bottom && !state.frame?.alternate && nearTop(node)) terminal.loadOlder();
+      },
       onKeyDown: event => {
         if (!allowed || event.nativeEvent.isComposing || event.keyCode === 229) return;
         const control = sticky && !event.metaKey && !event.altKey ? ctrlSequence(event.key) : null;
@@ -161,7 +260,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
       },
       onPaste: event => { if (!allowed) return; event.preventDefault(); terminal.store.setState({ draft: state.draft + event.clipboardData.getData('text/plain') }); composer.current?.focus(); } },
     grid: { hidden: !state.frame, style: { '--column': state.frame?.cursor.x, '--row': state.frame?.cursor.y } as CSSProperties },
-    scrollback: { hidden: !state.history?.lines.length }, 'empty-screen': { hidden: !!state.frame },
+    scrollback: { hidden: fullscreen || !state.history?.lines.length }, 'empty-screen': { hidden: !!state.frame },
     'scroll-bottom': { hidden: !state.frame || following || !!screen.current && screen.current.scrollHeight - screen.current.clientHeight <= 24, onClick: () => setFollowing(true) },
     'font-dec': { disabled: font <= 8, onClick: () => changeFont(font - .5) }, 'font-inc': { disabled: font >= 22, onClick: () => changeFont(font + .5) },
     'font-fit': { onClick: () => { const node = screen.current!, style = getComputedStyle(node), width = node.querySelector('#screen')!.getBoundingClientRect().width; const available = node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight); const fits = state.frame && width > 0 && available > 0; const size = clamp(fits ? Math.min(20, font * available / width) : mobile ? 11.5 : 13.5); changeFont(size); setToast(`${fits ? '已适配屏宽' : '已重置字号'} (${size}px)`); } },
@@ -190,7 +289,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'shortcuts-modal': { hidden: !shortcuts, onClick: event => { if (event.target === event.currentTarget) setShortcuts(false); } },
   };
   const content: Partial<Record<keyof TerminalViewBindings, ReactNode>> = {
-    'device-list': <TerminalDirectory devices={state.devices} query={query} selected={state.selected} select={select} />,
+    'device-list': <TerminalDirectory devices={state.devices} query={query} selected={state.selected} select={stableSelect} />,
     'device-count': `${state.devices.length} 台 / ${count} 会话`, 'drawer-badge': count,
     'session-title': activeSession?.title || '选择终端', 'mobile-session-label': activeSession?.title || '选择终端', 'session-path': activeSession ? activeSession.cwd || '目录未上报' : '',
     'session-location': activeSession ? `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : 'iTerm2',
@@ -200,7 +299,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'login-error': loginError || connection.error, 'login-button': loggingIn ? '正在验证…' : '登录工作台',
     'notice-text': state.error, control: state.owned ? '释放输入' : state.busy ? '他人控制中' : '接管输入',
     'control-state': !state.attached ? '尚未连接会话' : state.owned ? '键盘已接管' : state.busy ? '只读 · 其他页面正在输入' : '只读模式',
-    screen: <ScreenLines frame={state.frame} />, scrollback: state.history?.lines.length ? state.history.lines.join('\n') + '\n' : '',
+    screen: <ScreenLines frame={state.frame} />, scrollback: fullscreen ? null : <ScrollbackLines history={state.history} />,
     'screen-meta': state.frame ? `${state.frame.cols} × ${state.frame.rows}` : '', 'input-feedback': state.feedback, 'input-status': state.inputStatus,
     'font-fit': font, 'enter-mode-label': enter ? '↵ 直接执行' : 'Ctrl+↵ 执行', 'execute-kbd': enter ? '↵' : 'Ctrl+↵', 'toggle-more-keys': more ? '收起' : '更多',
     'toast-region': toast.message ? <div className={`toast ${toast.tone}${leaving ? ' leaving' : ''}`}>{toast.message}</div> : null,

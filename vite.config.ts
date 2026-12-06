@@ -22,7 +22,13 @@ export default defineConfig(({ mode, command }) => ({
     host: '127.0.0.1',
     fs: { allow: ['frontend', 'shared', 'web', 'client/ui', 'node_modules'].map(directory => resolve(directory)) },
   },
-  optimizeDeps: { entries: [mode === 'desktop' ? 'desktop.html' : 'index.html'] },
+  optimizeDeps: {
+    entries: [mode === 'desktop' ? 'desktop.html' : 'index.html'],
+    // Pre-bundle every browser dependency in the first pass. A dependency found
+    // later is bundled separately with its own copy of React, so a refresh hits
+    // "Invalid hook call" or 504 "Outdated Optimize Dep" until a restart.
+    include: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-router', 'zustand', 'zustand/vanilla', 'markdown-it', 'pdfjs-dist/legacy/build/pdf.mjs'],
+  },
   cacheDir: mode === 'desktop' && command === 'serve' ? '../node_modules/.vite-desktop' : '../node_modules/.vite',
   build: {
     outDir: mode === 'desktop' ? '../dist/desktop' : '../dist/workspace', emptyOutDir: true, manifest: true, assetsInlineLimit: 0,

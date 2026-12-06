@@ -50,6 +50,19 @@ test('providers with the same session ID have separate leases and cannot forge r
   assert.equal(a.socket.last('agent-result').value, 'correct');
 });
 
+test('the AGY page still uses agy-call; a current host answers it as agent-result', t => {
+  const f = fixture(t), a = f.view('agy');
+  f.relay.handleViewer(a.viewer, raw({ type: 'agy-call', deviceId: 'mac', sessionId: 'same-id', requestId: 'history', op: 'history', args: {} }));
+  const forwarded = f.socket.last('agent-call');
+  assert.equal(forwarded.op, 'history');
+  // A result of the wrong kind is ignored rather than resolving the request.
+  f.relay.handleDevice(f.device, raw({ type: 'agy-result', requestId: forwarded.requestId, value: 'legacy' }));
+  assert.equal(a.socket.last('agy-result'), undefined);
+  f.relay.handleDevice(f.device, raw({ type: 'agent-result', provider: 'agy', requestId: forwarded.requestId, value: { messages: [] } }));
+  assert.deepEqual(a.socket.last('agy-result').value, { messages: [] });
+  assert.equal(a.socket.last('agent-result'), undefined);
+});
+
 test('terminal status, screens and errors never detach or leak to an agent', t => {
   const f = fixture(t), a = f.view('example');
   f.relay.handleDevice(f.device, raw({ type: 'status', status: 'error', detail: 'terminal down' }));
@@ -102,7 +115,7 @@ test('manager isolates startup failures and suppresses publications after discon
   ], msg => events.push(msg), (...args) => statuses.push(args));
   await manager.start({});
   assert.ok(events.some(e => e.provider === 'working' && e.items.length === 1));
-  assert.match(statuses.find(s => s[0] === 'broken')[1], /unavailable/);
+  assert.match(statuses.filter(s => s[0] === 'broken').at(-1)[1], /unavailable/);
   manager.close(); const count = events.length;
   publish({ type: 'agent-catalog', items: [item], detail: 'late' });
   assert.equal(events.length, count); assert.equal(closed, 1);
@@ -114,6 +127,58 @@ test('oversized provider catalogs are rejected before they can disconnect unrela
   assert.throws(() => f.catalog('agy', large), /目录超过传输上限/);
   assert.equal(viewer.socket.readyState, 1);
   assert.equal(f.device.agents.get('agy').items[0].id, item.id);
+});
+
+test('revoking one provider removes access immediately and ignores its late events without stopping other providers', async () => {
+  const events = [], closed = [], emitters = [];
+  let finish;
+  const definitions = ['agy', 'codex'].map(id => ({
+    id, name: id, enabled: config => id !== 'codex' || config.enabled,
+    create: (_config, emit) => {
+      emitters.push({ id, emit });
+      return { start() { emit({ type: 'agent-catalog', items: [item], detail: '' }); },
+        handle(call) { emit({ type: 'agent-result', requestId: call.requestId, value: id }); },
+        close() { closed.push(id); if (id === 'codex') return new Promise(resolve => { finish = resolve; }); } };
+    },
+  }));
+  const manager = new AgentManager(definitions, event => events.push(event), () => {});
+  await manager.start({ enabled: true });
+  assert.equal(typeof manager.configure, 'function');
+  const revoke = manager.configure('codex', { enabled: false });
+  await manager.handle('codex', { requestId: 'revoked' });
+  assert.match(events.find(e => e.requestId === 'revoked').error, /停止共享/);
+  assert.deepEqual(events.filter(e => e.provider === 'codex' && e.type === 'agent-catalog').at(-1).items, []);
+  emitters.find(e => e.id === 'codex').emit({ type: 'agent-catalog', items: [item], detail: 'late' });
+  assert.deepEqual(events.filter(e => e.provider === 'codex' && e.type === 'agent-catalog').at(-1).items, []);
+  await manager.handle('agy', { requestId: 'unaffected' });
+  assert.equal(events.find(e => e.requestId === 'unaffected').value, 'agy');
+  assert.deepEqual(closed, ['codex']);
+  finish(); await revoke;
+  await manager.configure('codex', { enabled: true });
+  assert.equal(events.filter(e => e.provider === 'codex' && e.type === 'agent-catalog').at(-1).items.length, 1);
+  manager.close(); finish();
+});
+
+test('obsolete provider failures cannot overwrite a re-enabled provider or publish late request results', async () => {
+  const events = [], statuses = [];
+  let rejectClose, rejectCall;
+  const manager = new AgentManager([{
+    id: 'codex', name: 'Codex', enabled: config => config.enabled,
+    create(_config, emit, status) { return {
+      start() { status('ready'); emit({ type: 'agent-catalog', items: [item], detail: 'ready' }); },
+      handle() { return new Promise((_resolve, reject) => { rejectCall = reject; }); },
+      close() { return new Promise((_resolve, reject) => { rejectClose = reject; }); },
+    }; },
+  }], event => events.push(event), (_id, detail) => statuses.push(detail));
+  await manager.start({ enabled: true });
+  const pending = manager.handle('codex', { requestId: 'obsolete' });
+  const disabling = manager.configure('codex', { enabled: false });
+  await manager.configure('codex', { enabled: true });
+  rejectClose(new Error('old shutdown failed')); await disabling;
+  rejectCall(new Error('old request failed')); await pending;
+  assert.equal(statuses.at(-1), 'ready');
+  assert.equal(events.some(e => e.requestId === 'obsolete'), false);
+  manager.close(); rejectClose(new Error('closed'));
 });
 
 test('takeover and fork require exclusive leases even when the saved thread is read-only', t => {

@@ -1,79 +1,70 @@
-# Codex 桌面会话远程接入（2026-12-04）
+# Codex App 直连（2026-12-04）
 
-## 当前行为
+## 当前方案
 
-目标是让手机/Web 查看并继续本机 Codex App 的原会话。Client 连接**已经运行的共享 app-server**；空地址使用 `unix://`，也接受显式 Unix socket 或数字回环 WebSocket。Client 不再启动独立 CLI。普通连接不会启动或重启桌面/daemon；只有本地 Client 的「ChatGPT 共享模式」开关会显式退出并重开 ChatGPT。
+默认使用 `app://`：Client 通过本机调试连接，在正在运行的 ChatGPT/Codex App 主窗口注入固定消息桥，调用 App 已有的 `electronBridge.sendMessageFromView`。新建、续聊、停止、排队及审批经过 App 自己的后台连接；回复通过 App 事件返回 Client。
 
-桌面与 Client 必须使用同一个 app-server 进程。共用 `CODEX_HOME` 只意味着共享历史，不能共享另一个进程正在运行的会话。连接时读取 `server/diagnostics`，通过本机进程父子关系识别桌面私有 CLI；发现桌面仍使用另一个进程就拒绝开放写入，历史继续可读。没有桌面私有 CLI 并不证明模型回复成功，仍需验证桌面也使用共享服务。
-
-## 本机切换步骤
-
-Client → Agent → 共享 Codex 项目，切换「ChatGPT 共享模式」。**开启和关闭都会重启桌面并中断正在运行的任务，请先等需要保留的任务完成。** 当前开关支持 macOS 的 `/Applications/ChatGPT.app` 或 `~/Applications/ChatGPT.app`。
-
-1. 开启前先检查已有的默认共享服务、socket 权限、Codex Home 和服务 PID。预检失败时不退出 ChatGPT。若没有 daemon，需先通过官方 CLI 配置启动；该开关不新建 daemon。可用以下只读命令检查状态：
-
-   ```sh
-   /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex app-server daemon version
-   ```
-
-2. 发送正常退出请求，确认旧 ChatGPT 主进程及其独立 CLI 都已退出，再重新打开。取消退出、权限拒绝或超时会终止操作，不强制杀进程，也不重复打开 App。ChatGPT 未运行时直接启动。
-3. 通过 macOS LaunchServices 为新进程设置 `CODEX_APP_SERVER_WS_URL=ws+unix://localhost<已校验的真实 socket 路径>:/rpc`、`CODEX_APP_SERVER_FORCE_CLI=0`、空 `CODEX_CLI_PATH` 和 Client 的 `CODEX_HOME`。显式地址在 App 附加 CLI 参数前选中，避免旧 `CODEX_APP_SERVER_USE_LOCAL_DAEMON` 分支因插件参数而失效。`localhost` 保持桌面的本机路由，实际连接仍是 Unix socket，不开放 TCP 端口。这些设置只用于本次启动，不修改登录环境或 App 安装文件；下次从 Dock 普通启动需重新检查共享状态。
-4. 重开后检查新主进程及其 App bundle 内的 Electron helper 与同一 daemon 的实际 Unix socket 连接，连续确认两次，并复核服务身份。当前 App 在 utility helper 中打开连接，只检查主进程会误报失败；同名但不属于该 App 的进程不计入验证。如果仍有桌面独立 CLI、未发现连接或服务变更，显示明确错误，不把启动命令成功当成共享成功。
-5. 开启验证成功才在 Client 草稿中打开「允许远程操作 Codex」、设置 `unix://` 地址。关闭则清空显式共享 URL、设置 `CODEX_APP_SERVER_USE_LOCAL_DAEMON=0` 后重开，并连续两次确认 App 的独立 CLI；无需 daemon 可用，也不停止 daemon。关闭验证成功会取消远程操作草稿，保留项目选择、地址和其他未保存设置。两种切换均需点击「保存并重连」。切换期间禁止重复操作及保存，退出界面后的过期结果不覆盖新草稿。
-6. Web `/agents` 查看原会话。共享服务已加载的会话直接提供输入；尚未加载的历史点击「继续会话」。原会话 ID 不变。运行中可补充任务、停止并响应审批；空闲时「断开网页会话」仅解除本连接订阅，不关闭桌面或 daemon。
-
-**2026-12-04 失败原因与修正：** 用户首次点击后，主进程已获得共享环境变量，但 CLI 仍为独立 stdio。只读核对发现，当前 App 自动加入 `plugins.codex-app-tools@openai-bundled.mcp_servers.codex_app.enabled` 覆盖项，而旧共享分支要求覆盖项为空，因此仅设置旧开关必然无法选中该分支。当前内嵌 CLI 已是 `0.173.0-alpha.4.1`，daemon 为 `0.174.0`。已改用 App 的显式 WebSocket 地址入口，并通过同一 `ws+unix://localhost…:/rpc` 地址完成真实只读握手、Codex Home 和服务 PID 核验。测试覆盖附加参数和 utility helper 归属，尚未代用户再次重启桌面或发送真实模型请求。
-
-开关状态每次从本机进程和共享 socket 读取，不持久化另一个启用标记，也不使用「允许远程操作」配置推断。Client 启动、窗口重新获得焦点和 Codex「刷新」时会重新读取。确认 App 连接默认共享 daemon 才显示「已开启」，确认私有 CLI 才显示「已关闭」，没有主进程显示「App 未运行」。探测异常或缺少正面证据显示「状态未知」并保留原因，不把缺失 socket 当成关闭。切换失败后重新读取实际状态；读取本身不改变项目选择、凭据或远程写权限。
-
-用户后续截图已显示重启验证成功；新状态接口也已只读实测返回 `enabled`。开发验证未执行真实开关切换或发送模型请求。
-
-这是对当前安装版本的兼容适配。App 升级可能改变路由或插件行为；开关仍核验实际连接，不把环境变量或启动命令成功当作共享成功。
-
-## 403 的边界
-
-截图返回 `This account only allows Codex official clients`，是模型服务对客户端的限制。旧实现用 `remote_ssh` 身份启动另一套 app-server，请求被拒绝；把它包装成“检查本机模型配置”不能解决问题。
-
-新的连接仍如实使用 `remote_ssh` 客户端身份。共享 app-server 解决会话与执行进程不一致的问题，**不保证取消模型服务的客户端限制**。已有运行会话、新建、冷恢复的上游行为可能不同，必须分别验证。如果共享模式下仍收到同样的 403，需要模型服务方允许这种接入，或使用其支持的官方远程入口。不会伪造官方身份、修改模型配置或把接受输入当成模型执行成功。
-
-## 数据流与权限
+Client 不向模型服务直接发 HTTP 请求，也不向 App 后台发送 `initialize`，不会设置第二个客户端身份。App 保持自己的私有运行进程。注入只存在于内存，不修改 App 安装包、登录凭据或模型网关配置。
 
 ```text
-Web /agents
-  → 已鉴权 Relay（设备 / Provider / 会话隔离、网页独占写租约）
-  → CodexHost（勾选项目及本机会话成员关系复核）
-  → CodexControl（轮次、公开输出、审批生命周期）
-  → DesktopRpc / AppServerRpc（JSON-RPC 关联、超时、不重放）
-  → 桌面共用的 app-server（Unix socket / 回环 WebSocket）
+Web → 已鉴权 Relay → CodexHost / CodexControl
+    → AppBridgeRpc → 本机 CDP → App 窗口消息桥
+    → App 已初始化的私有后台 → 模型服务
 ```
 
-- 空地址仅连接现有默认 Unix socket。没有可用服务时明确失败，不降级到独立 CLI。
-- Unix socket 可使用 Codex 自己发布的符号链接；连接前核对链接和目标的属主，目标必须是仅当前用户可访问的 socket，两个直接父目录须属于当前用户且不可被其他用户写入。WS 仅允许数字回环地址，无凭据、查询参数和重定向。
-- 初始化核对真实 Codex Home。桌面进程判断只读取 PID、PPID、可执行文件名，不读取进程环境或命令参数里的认证信息。不会借用桌面私有 App Tools 管道。
-- 只读 `state_5.sqlite` 的 `projects` / `project_roots` 提供项目目录。会话必须属于勾选的 App 项目；CLI、其他编辑器、子代理和明确 projectless 排除。
-- Web 不能指定 cwd、endpoint、sandbox 或任意 RPC。已有会话 `thread/resume` 只传 `threadId` 和 `excludeTurns`，沿用本机已有权限和审批设置。新建/分叉仍明确使用 `workspace-write`、`on-request`、`approvalsReviewer: user`。
-- 新建持久记录 App projectId；分叉通过 metadata API 记录同一项目，不手写数据库。分叉仍是独立会话，不代替原会话同步。
-- 网页的写租约不约束桌面客户端；运行时补充与停止须匹配当前轮次。服务器仍负责多连接和文件写入锁的仲裁。
-- 断开网页调用 `thread/unsubscribe`，其他订阅者仍可继续。目录轮询不会再次自动加入用户已经断开的会话。
-- 审批/问题只接受显式、一次性答复，校验会话、轮次、连接和请求生命周期；未知工具/权限请求明确拒绝。公开条目过滤模型推理、系统提示及原始响应。
-- 断线不重放输入。新建成功而首条发送失败保留 ID 与草稿。模型异步失败由 activity.notice 展示。首次历史刷盘竞争只重试读取，最多等待 350ms。
+这次调整针对旧方案中第二个客户端初始化影响共享进程身份的问题。它不能保证模型服务永远不返回 403；若在 App 内手动发送也失败，应保留错误并联系模型服务方。
 
-## 验证记录与未完成项
+## 使用步骤
 
-本轮完成了只读连接实测：默认符号链接 socket 可握手、读取 daemon 版本和 PID、读取 loaded thread 数；桌面进程不一致时 DesktopRpc 明确拒绝写入。未新建服务、未重启桌面、未发送真实模型请求。
+1. 等当前 App 任务结束，在 Client → Agent → 共享 Codex 项目点击 **启用 App 直连**。这会正常退出并重开 ChatGPT，正在进行的任务会中断；取消退出或超时则停止，不强制终止或重复启动。
+2. 确认本机入口已验证。验证通过后标记需要保存并重连，保留项目选择及原写权限。
+3. 勾选需要共享的项目，开启「允许远程访问 Codex」和「允许远程新建、续聊和修改会话」，点击 **保存并重连**。只有消息桥、Codex Home 和 App 后台进程校验通过才开放写入。
+4. 在 Web 继续原会话，或在所选项目中新建。首次验收建议新建纯文本会话，检查回复以及 App 内同步显示；旧失败会话可能保留旧来源信息。
 
-回归覆盖共享入口选择、独立桌面进程识别、无入口时明确失败、已有会话配置保留、RPC 断线/超时、项目范围、审批失效、草稿保留和 403 分类。共享开关另有状态读取、开关切换、模拟退出、旧进程等待、启动参数、重复操作、超时、共享连接不匹配、窗口焦点刷新及失败恢复回归；实际重启不在开发测试中执行。验证使用测试、TypeScript 类型检查、lint 和 diff 检查，不 build 或启动前后端服务。
+Client 固定使用 App 直连（`app://`），不提供连接方式配置。旧配置中保存的 `unix://` / `ws://` 地址在读取时忽略，下次保存时清除。App 直连失败时不会回退到旧共享后台。
 
-**尚未验收**：通过关闭开关实际重开为独立模式、同一原会话的真实续聊/双端同步、模型服务解除 403、跨设备网络。当前源码修改不能等同于以上场景已经成功。
+「允许远程访问 Codex」开关立即作用于已保存项目，无需重启 App。关闭撤销全部 Codex 远程入口和监听，本地已开始的任务继续。项目和写权限的修改仍需保存；草稿不会被开关顺带保存。
 
-早先文档记录的 stdio 新建/发送/接管测试针对已经移除的独立进程实现，不适用于当前共享服务模式。模型/用量、排队、重命名、归档尚未开放到 Web。
+## 本机接入边界
 
-只读诊断命令：
+当前适配 macOS 的 `/Applications/ChatGPT.app` 或 `~/Applications/ChatGPT.app`，以及当前安装版本的私有 App 消息桥。启用按钮仅为本次启动设置：
 
-```sh
-node --import=tsx scripts/probe-codex.ts
-```
+- `CODEX_APP_SERVER_FORCE_CLI=1`、空 `CODEX_APP_SERVER_WS_URL`、`CODEX_APP_SERVER_USE_LOCAL_DAEMON=0`、空 `CODEX_CLI_PATH`、Client 的 `CODEX_HOME`。
+- `--remote-debugging-address=127.0.0.1 --remote-debugging-port=0`：随机选择本机端口。
 
-该脚本只执行 initialize、server/diagnostics、thread/loaded/list；`desktopOwnership: unverified` 和 `writesTested: false` 明确表示它本身没有验证桌面归属或模型执行。诊断不读取聊天正文、不恢复会话、不回复审批。
+控制入口具有 App 调试权限，不能映射到公网或其他机器。发现时核对 `~/Library/Application Support/Codex/DevToolsActivePort` 的属主、文件及目录权限，并通过 lsof / 进程表核对当前用户的 App 进程、唯一监听者和回环地址。App 启动的辅助进程（如 Codex Computer Use）会继承同一个监听 socket，只有内核 socket 相同且进程属于该 App 进程树时才放行，其他监听者一律拒绝。只连接一个 `app://-/` 主窗口，排除浏览器网页和辅助窗口。多个主窗口时明确报错，请关闭多余窗口后重连。
 
-协议参考：官方 `https://developers.openai.com/codex/app-server/` 的 Unix socket transport、initialize、thread/resume、thread/unsubscribe；本机 CLI `app-server --help` / `app-server proxy --help` / `app-server daemon version`。实际兼容性以安装版本和测试结果为准。
+App 完全退出后普通启动可能不带调试参数，需要再次启用。只开启远程授权不会启动 App。状态检查只读文件和进程，不进行模型后台初始化。旧调试端口未监听显示未启用；端口被其他程序占用、非回环监听或权限异常均拒绝连接。
+
+实际连接从 App 返回的 user 配置层核对 Codex Home，并核对后台 PID 确实属于同一 App。配置内容在 App 窗口内过滤，仅传回配置层位置。遇到仍连接外部共享后台的 App 时拒绝写入，防止沿用旧身份。
+
+## 会话、权限与故障处理
+
+- 本机项目选择、会话归属、cwd、归档、projectless、设备/Provider 隔离及网页独占写租约仍由原有 CodexHost / CodexControl 校验。Web 不能指定本机调试端口、注入代码、cwd、sandbox 或任意 RPC。
+- App 桥只接受固定方法列表。输入通过 JSON 序列化传递；不拼接用户脚本、不使用剪贴板或模拟键盘。
+- 事件仅接收 local host 上本连接已加入的会话，过滤原始推理增量。未共享会话的审批和 App 自己的工具调用不会被远程拒绝或接管；远程审批必须匹配实际收到且仍有效的请求。
+- App 直连的「断开网页会话」只撤销桥内订阅，不向 App 的后台连接发送 `thread/unsubscribe`，避免卸载本机正在查看的会话。
+- 新建只读取 `.codex-global-state.json` 当前 App owner 的明确权限选择；缺省交给 App 后台，未知值报错。续聊与分叉保留原权限。
+- 超时、断线、App 重载或后台连接改变均关闭写入并明确显示结果未知，不重放消息。重新连接由用户在 Client 操作。注入脚本有心跳租约，Client 丢失后自动撤除监听。
+- 新建成功、首条消息失败仍返回会话 ID 和错误，保留草稿，避免重试时创建重复会话。
+- 历史范围仍是本机 Codex 用户目录中的已共享 App 项目，不是 ChatGPT 云聊天，也不代表云账户级隔离。
+
+## 验证状态
+
+已按本机安装包确认 App 消息入口、请求/响应结构和事件格式；新增测试执行实际注入脚本及模拟 CDP / App 消息往返，覆盖不初始化第二客户端、超时不重放、监听清理、端口归属、配置过滤、队列与重启流程。另运行类型检查、lint 和相关既有回归。
+
+**尚未完成真实 App 直连发送验收**：当前 App 未开启调试入口，重启会中断正在执行的开发对话。因此没有重启本机 App，没有通过新通道实际发送模型消息，也未验证 403 已消失。App 更新后私有消息协议可能改变，此时应明确报错并调整适配，不自动切回共享 daemon。
+
+旧共享服务诊断脚本 `node --import=tsx scripts/probe-codex.ts` 仍仅用于旧通道；默认只检查 socket/进程，显式 `--rpc` 会初始化该后台，不应针对正在工作的共享 App 后台运行。
+
+## 旧方案的调查记录
+
+### 19:00 后的新建失败复核
+
+用户在真实 App 新建会话后，网关连续返回 `This account only allows Codex official clients`。日志中同一时段、同一模型和网关，已有桌面来源会话请求为 200，而两个新会话为 403；新会话 originator 为先前诊断初始化留下的 `remote_ssh_probe`。该版本源码的进程级 originator 首次设置后不会随客户端断开清空，initialize 还会更新 User-Agent 后缀。关闭远程授权确实持久化为 false，但不会更换 App 后台或清除这些状态。
+
+先前隔离测试会话也使用该 originator 且曾成功，因此这些证据仍不足以确定网关具体拦截条件。原验收结论只证明所测会话的双端同步，不能推广为真实项目中新建请求稳定可用。
+
+已移除自动状态/地址检测的 RPC 初始化副作用，修正了关闭状态和连接状态文案；未重启 App/daemon、未修改网关或模型配置，也未伪造官方身份。当前 403 仍需验证恢复：保持远程关闭，用户完成当前任务后完全退出 App，再通过 Dock 普通启动，确认恢复独立进程后新建一个纯文本会话。已有失败会话可能保留旧来源，不能仅重试它来判断恢复。共享方案在该网关上的长期可用性尚未成立。
+
+协议参考：官方 `https://developers.openai.com/codex/app-server/` 和本机 CLI `app-server --help` / `app-server proxy --help` / `app-server daemon version`。兼容性以安装版本、实际连接和测试结果为准。

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Link, Route, Routes, useLocation } from 'react-router';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
 import { errorMessage } from '../../shared/agents.ts';
@@ -8,6 +8,7 @@ import { Icon } from '../components/Icon.tsx';
 import { Popover } from '../components/Popover.tsx';
 import { CodexSidebar, CodexWelcome } from './CodexSidebar.tsx';
 import { CodexConversation } from './CodexConversation.tsx';
+import { SidebarResizer, readSidebarWidth } from './SidebarResizer.tsx';
 
 export function CodexPage() {
   const workspace = useWorkspace();
@@ -17,6 +18,7 @@ export function CodexPage() {
   const connectionError = useWorkspaceState(s => s.error);
   const mobile = useMedia('(max-width: 760px)');
   const [collapsed, setCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [drawer, setDrawer] = useState(false);
   const [searchRequest, setSearchRequest] = useState(0);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
@@ -50,7 +52,7 @@ export function CodexPage() {
     const previous = document.activeElement as HTMLElement | null;
     (panel?.querySelector<HTMLInputElement>('input') || panel?.querySelector<HTMLElement>('button, a'))?.focus();
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !panel?.querySelector('.popover-panel')) {
+      if (event.key === 'Escape' && !panel?.querySelector('.popover-trigger[aria-expanded=true]')) {
         event.preventDefault();
         setDrawer(false);
       }
@@ -128,7 +130,10 @@ export function CodexPage() {
   );
 
   return (
-    <div className={`cx-shell ${sidebar ? 'sidebar-open' : 'sidebar-collapsed'}`}>
+    <div
+      className={`cx-shell ${sidebar ? 'sidebar-open' : 'sidebar-collapsed'}`}
+      style={!mobile && sidebarWidth !== null ? ({ '--cx-sidebar-w': `${sidebarWidth}px` } as CSSProperties) : undefined}
+    >
       <nav className="cx-rail" aria-label="工作区导航" inert={mobile && drawer}>
         {authenticated && (
           <button
@@ -151,7 +156,7 @@ export function CodexPage() {
           <Icon name="terminal" size={21} />
         </a>
         <a className="cx-rail-link" href="/agy" aria-label="Antigravity" title="Antigravity">
-          <Icon name="orbit" size={21} />
+          <Icon name="antigravity" size={21} />
         </a>
         <div className="cx-rail-bottom">
           <span
@@ -172,6 +177,10 @@ export function CodexPage() {
           onClose={() => setDrawer(false)}
           onNavigate={() => setDrawer(false)}
         />
+      )}
+
+      {authenticated && !mobile && (
+        <SidebarResizer width={sidebarWidth} collapsed={collapsed} onResize={setSidebarWidth} onCollapse={setCollapsed} />
       )}
 
       {mobile && drawer && (

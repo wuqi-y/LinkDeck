@@ -10,8 +10,13 @@ import type {
   CodexRequest, CodexTokenUsage,
 } from '../../shared/codex.ts';
 import { type CodexRpc, type RpcFactory, type RpcId } from './rpc.ts';
-import { DesktopRpc } from './discovery.ts';
+import { AppBridgeRpc } from './app-rpc.ts';
 import type { CodexProject, CodexThread } from './store.ts';
+import { appPermissionOverrides } from './permissions.ts';
+import { codexInput } from './input.ts';
+import type { StoredAttachment } from '../files/upload.ts';
+
+export interface SendOptions { model?: string; effort?: string; attachments?: StoredAttachment[] }
 
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 type Metadata = {
@@ -64,26 +69,42 @@ function commandActions(value: unknown): CodexCommandAction[] | undefined {
 function extractInputText(content: unknown): string {
   if (!Array.isArray(content)) return '';
   const parts: string[] = [];
-  let hasImage = false;
   for (const entry of content) {
     const part = object(entry);
     if (part.type === 'text' && typeof part.text === 'string' && part.text) parts.push(part.text);
-    else if (part.type === 'image' || part.type === 'localImage') hasImage = true;
   }
-  if (!parts.length && hasImage) return '[图像]';
   return parts.join('\n');
+}
+function inputImages(content: unknown): { path?: string }[] {
+  if (!Array.isArray(content)) return [];
+  return content.slice(0, 20).flatMap(entry => {
+    const part = object(entry);
+    if (part.type === 'localImage' && typeof part.path === 'string' && isAbsolute(part.path)) return [{ path: part.path.slice(0, 4096) }];
+    // Inline data URLs stay on the host; the browser only learns that one exists.
+    return part.type === 'image' ? [{}] : [];
+  });
 }
 
 /** Explicit public item allowlist: raw responses, reasoning.content and injected prompts never leave the Client. */
+function millis(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value < 1e12 ? value * 1000 : value) : undefined;
+}
 export function publicItem(value: unknown, turnId: string): CodexMessage | null {
+  const row = publicItemBody(value, turnId);
+  if (!row) return null;
+  const item = object(value), startedAt = millis(item.startedAtMs), completedAt = millis(item.completedAtMs);
+  return { ...row, ...(turnId && { turnId: turnId.slice(0, 200) }), ...(startedAt && { startedAt }), ...(completedAt && { completedAt }) };
+}
+function publicItemBody(value: unknown, turnId: string): CodexMessage | null {
   const item = object(value), key = requireString(item.id, '条目 ID', 200);
   const rowId = `${turnId}:${key}`;
   if (item.type === 'userMessage') {
-    const text = extractInputText(item.content);
-    return { id: rowId, role: '你', kind: 'user', text: bounded(text) };
+    const text = extractInputText(item.content), images = inputImages(item.content);
+    return { id: rowId, role: '你', kind: 'user', text: bounded(text), ...(images.length && { images }) };
   }
   if (item.type === 'agentMessage' && item.phase !== 'analysis') {
-    return { id: rowId, role: 'Codex', kind: 'assistant', text: bounded(display(item.text)) };
+    const phase = item.phase === 'commentary' || item.phase === 'final_answer' ? item.phase : undefined;
+    return { id: rowId, role: 'Codex', kind: 'assistant', text: bounded(display(item.text)), ...(phase && { phase }) };
   }
   if (item.type === 'reasoning') {
     // STRICT PRIVACY: only public summary is exposed; raw reasoning.content must never leave the host.
@@ -164,9 +185,9 @@ export class CodexControl {
   private joining = new Map<string, Promise<void>>();
   detail = 'Codex app-server 正在连接';
 
-  constructor(endpoint: string, private home: string, private ids: string[], private changed: () => void,
-    factory: RpcFactory = (url, events) => new DesktopRpc(url, home, events)) {
-    this.rpc = factory(endpoint, {
+  constructor(private home: string, private ids: string[], private changed: () => void,
+    factory: RpcFactory = events => new AppBridgeRpc(events)) {
+    this.rpc = factory({
       notification: (method, params) => this.notification(method, params),
       request: (wireId, method, params) => { void this.serverRequest(wireId, method, params); },
       disconnected: error => {
@@ -187,10 +208,10 @@ export class CodexControl {
       if (!isAbsolute(serverHome) || await realpath(serverHome) !== await realpath(this.home)) throw new Error('app-server 的 Codex Home 与本机共享历史不一致');
       if (this.closed || this.failed) return;
       this.available = true;
-      this.detail = 'Codex 共享服务已连接 · 支持查看、继续会话、停止与审批';
+      this.detail = 'Codex 本机连接已验证 · 支持查看、继续会话、停止与审批';
     } catch (error) {
       this.rpc.close();
-      this.detail = `Codex 续聊不可用：${errorMessage(error)}；请确认桌面与 Client 连接同一共享服务后保存并重连`;
+      this.detail = `Codex 续聊不可用：${errorMessage(error)}；请在 Client 检查 App 直连状态后保存并重连`;
     }
   }
   private assertReady() { if (!this.ready) throw new Error(this.detail); }
@@ -327,9 +348,13 @@ export class CodexControl {
       messages.splice(0, messages.length, ...merged.values());
     }
     const turnId = turn?.status === 'inProgress' ? requireString(turn.id, '轮次 ID', 200) : null;
+    const lastTurn = turn && typeof turn.id === 'string' && turn.id ? {
+      id: turn.id.slice(0, 200), status: display(turn.status).slice(0, 40),
+      ...(millis(turn.startedAt) && { startedAt: millis(turn.startedAt) }), ...(millis(turn.completedAt) && { completedAt: millis(turn.completedAt) }),
+    } : null;
     const notice = this.notices.get(threadId) || (turn?.error ? display(object(turn.error).message) : '');
     return {
-      messages, cursor: cursor(result.nextCursor), runStatus: thread.status, turnId,
+      messages, cursor: cursor(result.nextCursor), runStatus: thread.status, turnId, lastTurn,
       requests: [...this.requests.values()].filter(r => r.threadId === threadId).map(r => r.view), notice,
       model: thread.model, reasoningEffort: thread.reasoningEffort, gitBranch: thread.gitBranch,
       tokenUsage: this.tokenUsage.get(threadId) ?? null,
@@ -371,13 +396,13 @@ export class CodexControl {
       text: extractInputText(entry.input),
     }));
   }
-  async enqueue(threadId: string, text: string) {
+  async enqueue(threadId: string, text: string, attachments: StoredAttachment[] = []) {
     await this.join(threadId);
     await this.authorize(threadId, true);
     const result = await this.rpc.request('thread/queue/add', {
       threadId,
       clientUserMessageId: randomUUID(),
-      input: [{ type: 'text', text, text_elements: [] }],
+      input: codexInput(text, attachments),
     });
     const queued = result.queuedSubmission && typeof result.queuedSubmission === 'object' ? object(result.queuedSubmission) : null;
     return { queued: true, ...(typeof queued?.id === 'string' && { id: queued.id }) };
@@ -406,14 +431,14 @@ export class CodexControl {
     this.busy.add(threadId);
     try { return await action(); } finally { this.busy.delete(threadId); }
   }
-  async create(projectId: string, text: string, options?: { model?: string; effort?: string }): Promise<CodexCreateResult> {
+  async create(projectId: string, text: string, options?: SendOptions): Promise<CodexCreateResult> {
     this.assertReady();
     const project = this.projects.find(p => p.id === projectId);
     if (!project) throw new Error('共享项目已关闭');
     await this.project(project.root);
     const result = await this.rpc.request('thread/start', {
       cwd: project.root, projectId: project.appProjectId,
-      sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user',
+      ...await appPermissionOverrides(this.home),
       ...(options?.model && { model: options.model }),
     });
     const thread = await this.metadata(result.thread);
@@ -445,8 +470,8 @@ export class CodexControl {
   }
   async fork(saved: Pick<CodexThread, 'id' | 'cwd'>) {
     this.assertReady(); id(saved.id); const project = await this.project(saved.cwd);
-    const result = await this.rpc.request('thread/fork', { threadId: saved.id, excludeTurns: true,
-      sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user', deferGoalContinuation: true });
+    // Forks inherit the source chat, including its permission configuration.
+    const result = await this.rpc.request('thread/fork', { threadId: saved.id, excludeTurns: true, deferGoalContinuation: true });
     const thread = await this.metadata(result.thread);
     if (thread.id === saved.id || thread.cwd !== saved.cwd || !thread.writable) throw new Error('分叉结果不匹配；未发送任何消息，请在本机核对');
     this.created.add(thread.id); this.threads.set(thread.id, thread); this.joined.add(thread.id);
@@ -468,17 +493,17 @@ export class CodexControl {
     for (const [key, request] of this.requests) if (request.threadId === threadId) this.requests.delete(key);
     return { released: true };
   }
-  async message(threadId: string, text: string, expectedTurnId?: string, options?: { model?: string; effort?: string }) {
+  async message(threadId: string, text: string, expectedTurnId?: string, options?: SendOptions) {
     await this.join(threadId);
     const thread = await this.authorize(threadId, true), turn = await this.latestTurn(threadId);
     const active = turn?.status === 'inProgress';
     if (expectedTurnId) {
       if (!active || turn.id !== expectedTurnId) throw new Error('运行轮次已变化，请刷新后再补充');
-      await this.rpc.request('turn/steer', { threadId, expectedTurnId, input: [{ type: 'text', text, text_elements: [] }] });
+      await this.rpc.request('turn/steer', { threadId, expectedTurnId, input: codexInput(text, options?.attachments) });
     } else {
       if (!['idle', 'systemError'].includes(thread.status) || active) throw new Error('会话正在执行，请使用“补充当前任务”或先停止');
       await this.rpc.request('turn/start', {
-        threadId, input: [{ type: 'text', text, text_elements: [] }],
+        threadId, input: codexInput(text, options?.attachments),
         ...(options?.model && { model: options.model }),
         ...(options?.effort && { effort: options.effort }),
       });
@@ -534,13 +559,23 @@ export class CodexControl {
     }
     const rows = this.live.get(threadId) || new Map<string, CodexMessage>();
     if (method === 'item/started' || method === 'item/completed') {
-      const row = publicItem(params.item, display(params.turnId));
+      const turnId = display(params.turnId), raw = object(params.item);
+      let row = publicItem(params.item, turnId);
+      // A reasoning item without a public summary yet still shows that Codex is thinking.
+      if (!row && raw.type === 'reasoning' && method === 'item/started' && typeof raw.id === 'string' && raw.id && raw.id.length <= 200) {
+        row = { id: `${turnId}:${raw.id}`, role: '思考', kind: 'reasoning', text: '', turnId: turnId.slice(0, 200) };
+      }
       if (row) {
+        const previous = rows.get(row.id), now = Date.now();
         if (method === 'item/started' && !row.status) row.status = 'inProgress';
         if (method === 'item/completed' && !row.status) row.status = 'completed';
+        row.startedAt ??= previous?.startedAt ?? (method === 'item/started' ? now : undefined);
+        if (method === 'item/completed') row.completedAt ??= now;
         rows.set(row.id, row);
+      } else if (method === 'item/completed' && typeof raw.id === 'string') {
+        rows.delete(`${turnId}:${raw.id}`);
       }
-      if (method === 'item/completed') this.reasoningParts.delete(`${threadId}:${display(params.turnId)}:${display(object(params.item).id)}`);
+      if (method === 'item/completed') this.reasoningParts.delete(`${threadId}:${turnId}:${display(raw.id)}`);
     } else if (method === 'item/agentMessage/delta') {
       const key = `${display(params.turnId)}:${display(params.itemId)}`, previous = rows.get(key);
       // Deltas alone do not establish a public message phase; wait for item/started.
@@ -557,8 +592,9 @@ export class CodexControl {
       this.reasoningParts.set(partKey, parts);
       const summaryText = parts.filter(part => part.trim().length > 0).join('\n\n');
       if (summaryText) {
-        const key = `${turnId}:${itemId}`;
-        rows.set(key, { id: key, role: '思考', kind: 'reasoning', status: 'inProgress', text: bounded(summaryText) });
+        const key = `${turnId}:${itemId}`, previous = rows.get(key);
+        rows.set(key, { id: key, role: '思考', kind: 'reasoning', status: 'inProgress', text: bounded(summaryText), turnId: turnId.slice(0, 200),
+          startedAt: previous?.startedAt ?? Date.now() });
       }
     } else if (method === 'item/commandExecution/outputDelta') {
       const key = `${display(params.turnId)}:${display(params.itemId)}`, previous = rows.get(key);

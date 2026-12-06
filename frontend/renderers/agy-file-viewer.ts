@@ -1,7 +1,7 @@
 import type { AgentCaller, FileReference, SourceFile, Report } from './types.ts';
 import { errorMessage } from '../../shared/errors.ts';
 import { escapeHtml, highlightCode } from './agy-highlight.ts';
-import { previewFormat } from '../../shared/file-types.ts';
+import { MAX_PREVIEW_BYTES, previewFormat } from '../../shared/file-types.ts';
 import { loadPreview } from './agy-file-transfer.ts';
 import { mountPreview, previewText } from './agy-file-preview.ts';
 
@@ -71,6 +71,7 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     preview.hidden = !format;
     preview.setAttribute('aria-pressed', String(target.view === 'preview'));
     source.hidden = Boolean(format && !format.text);
+    diff.hidden = false;
     if (!dialog.open) dialog.showModal();
     const report = (message: string) => {
       if (request !== sequence) return;
@@ -122,6 +123,48 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     }
   }
 
+  /** A file still in the composer: read in this browser, never sent to the host. */
+  async function openLocal(file: Blob, name: string) {
+    const request = ++sequence;
+    reset();
+    controller = new AbortController();
+    const { signal } = controller;
+    target = null;
+    path.textContent = name;
+    notice.textContent = '正在读取本地附件…';
+    notice.setAttribute('role', 'status');
+    body.setAttribute('aria-busy', 'true');
+    copy.disabled = true;
+    retry.hidden = source.hidden = diff.hidden = preview.hidden = true;
+    if (!dialog.open) dialog.showModal();
+    const report = (message: string) => {
+      if (request !== sequence) return;
+      notice.textContent = message;
+      notice.setAttribute('role', 'alert');
+    };
+    try {
+      if (file.size > MAX_PREVIEW_BYTES) throw new Error('附件超过 20 MiB 预览上限');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      signal.throwIfAborted();
+      const format = previewFormat(name);
+      if (format) {
+        body.classList.add('file-content-preview');
+        notice.textContent = '附件预览（尚未发送）';
+        await mountPreview(body, { path: name, mime: format.mime, size: bytes.length, version: '', bytes }, signal, report);
+        return;
+      }
+      const content = previewText(bytes);
+      result = { path: name, view: 'file', content };
+      notice.textContent = content ? '附件内容（尚未发送）' : '附件为空';
+      body.innerHTML = sourceLines(result);
+      copy.disabled = false;
+    } catch (error) {
+      if (request === sequence && !signal.aborted) report(errorMessage(error));
+    } finally {
+      if (request === sequence) body.setAttribute('aria-busy', 'false');
+    }
+  }
+
   preview.onclick = () => { if (target) void open(target, 'preview'); };
   source.onclick = () => { if (target) void open(target, 'file'); };
   diff.onclick = () => { if (target) void open(target, 'diff'); };
@@ -139,5 +182,5 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
       if (request === sequence) { notice.textContent = '复制失败，请检查浏览器剪贴板权限'; notice.setAttribute('role', 'alert'); }
     }
   };
-  return { open, close, dispose() { close(); dialog.removeEventListener('cancel', cancel); preview.onclick = source.onclick = diff.onclick = retry.onclick = copy.onclick = null; find('file-close').onclick = null; } };
+  return { open, openLocal, close, dispose() { close(); dialog.removeEventListener('cancel', cancel); preview.onclick = source.onclick = diff.onclick = retry.onclick = copy.onclick = null; find('file-close').onclick = null; } };
 }

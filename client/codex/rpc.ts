@@ -16,7 +16,7 @@ export interface CodexRpc {
   reject(id: RpcId, message: string): void;
   close(): void;
 }
-export type RpcFactory = (endpoint: string, events: RpcEvents) => CodexRpc;
+export type RpcFactory = (events: RpcEvents) => CodexRpc;
 
 /** Both transports share correlations and failure handling. Uncertain writes are never replayed. */
 export abstract class JsonRpc implements CodexRpc {
@@ -33,13 +33,17 @@ export abstract class JsonRpc implements CodexRpc {
     this.connected = true;
     try {
       await this.openTransport();
-      const initialized = await this.request('initialize', {
-        clientInfo: { name: 'remote_ssh', title: 'Remote SSH Client', version: '0.1.0' },
-        capabilities: { experimentalApi: true, requestAttestation: false },
-      });
-      await this.send({ method: 'initialized', params: {} });
-      return initialized;
+      if (this.failure) throw this.failure;
+      return await this.initialize();
     } catch (error) { this.fail(error as Error); throw error; }
+  }
+  protected async initialize(): Promise<Record<string, unknown>> {
+    const initialized = await this.request('initialize', {
+      clientInfo: { name: 'remote_ssh', title: 'Remote SSH Client', version: '0.1.0' },
+      capabilities: { experimentalApi: true, requestAttestation: false },
+    });
+    await this.send({ method: 'initialized', params: {} });
+    return initialized;
   }
   protected receive(frame: string) {
     if (this.failure) return;

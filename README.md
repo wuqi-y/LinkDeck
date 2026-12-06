@@ -45,11 +45,13 @@ Client 从插件安装目录的 `mcp_config.json` 连接本地 stdio MCP 服务�
 
 - `/` 终端、`/agy` Antigravity 和 `/agents` 多 Agent 工作台共用 React 路由入口。可按设备、Agent、项目检索会话，Antigravity 条目链接到 `/agy` 的对应入口。
 - Mac Client →「Agent」的「共享 Codex 项目」只展示 Codex App 中添加的项目，**默认全选**。保存并重连后，可以在 `/agents` 查看项目内的 App 会话历史和项目文件、Diff、预览；排除 CLI、其他编辑器、子任务和明确无项目的会话。手动取消并保存后会保留选择。
-- **Codex 默认只读，可在 Client 单独开启远程操作**：桌面 App 和 Client 必须连接同一共享 app-server。高级地址留空连接已有的本机 Unix socket（`unix://`），也支持显式 Unix socket / 数字回环 WebSocket；不会自动启动独立 CLI。当前 App 的切换步骤见 [Codex 接入](docs/codex-integration.md)。
+- **Codex 默认只读，可在 Client 单独开启远程操作**：固定使用 App 直连（`app://`），由本机 App 自己的连接发送消息，Client 不再初始化共享模型后台，也不提供连接方式配置。当前 App 的切换步骤见 [Codex 接入](docs/codex-integration.md)。
 - Web `/agents` 支持查看原会话、新建、继续会话、分叉、补充当前任务、停止、公开输出和审批。加入已有会话保留其本机设置；空闲时「断开网页会话」只解除本连接订阅，桌面订阅保留。
-- Client → Agent → 共享 Codex 项目提供「ChatGPT 共享模式」switch。启动 Client、切回窗口或点击「刷新」会读取 App 的实际进程和 socket 连接，显示已开启、已关闭、App 未运行或状态未知。开启与关闭都会正常重启 ChatGPT 并核验结果；关闭恢复独立运行，不停止共享 daemon。只有切换验证成功才调整远程操作草稿，确认项目后保存并重连。读取状态不会更改授权；切换失败会重新读取实际状态并显示原因。启动配置仅本次有效，运行中的桌面任务会中断。
-- 连接时核对 Codex Home 和桌面进程关系。桌面仍使用独立进程时只保留历史查看并明确提示；不强抢文件锁，普通连接不会重启桌面。已通过真实只读状态接口确认当前 App 的共享连接；开启、关闭和重启失败流程另有模拟测试，关闭后的实际重开及真实续聊仍需验收。模型服务的“仅允许官方客户端”403 需要单独验证，不能保证切换传输即解除限制。
-- 配置与验证边界见 [Codex 接入](docs/codex-integration.md)。`node --import=tsx scripts/probe-codex.ts` 仍用于只读诊断已有 WS/Unix 服务，不启动服务或测试写入。
+- Client 提供「允许远程访问 Codex」switch，显示已保存授权，开关立即生效且无需重启 App。关闭会撤销 Codex 的历史、文件和写入入口，本地任务继续；保留项目、写权限及其他草稿，不影响终端或其他 Agent。项目与写权限变更仍需保存连接配置。
+- 「启用 App 直连」是独立按钮，首次启用会正常重启 App，并开启仅限本机的调试入口；入口已验证时复用。保存并重连后校验消息桥和后台进程。启动参数仅本次有效，App 完全退出后普通重开可能需要再次启用。
+- 新建会话使用 App 当前账户明确选择的权限；选择最高权限时无需审批。已有会话与分叉保留原权限。App 本地用户目录和 App projectId 共同提供会话归属，避免共享 daemon 的 originator 变化导致漏掉会话。
+- 本次 App 直连已补充注入脚本及模拟 CDP/App 消息回归，尚未重启真实 App 或验收模型发送，不能声称 403 已消失。连接核对本机端口属主、Codex Home 和 App 私有后台进程；App 私有消息协议升级可能需要适配。
+- 配置与验证边界见 [Codex 接入](docs/codex-integration.md)。`node --import=tsx scripts/probe-codex.ts` 默认只检查 Unix socket 与进程，不进行 RPC initialize；`--rpc` 会影响共享后台身份，仅用于隔离诊断。
 - Codex 的范围是当前用户 Codex 数据目录中所选工作目录的本地历史；不是 ChatGPT 云端聊天列表，也不代替按账户隔离。`CODEX_HOME` 可指定数据目录，默认 `~/.codex`。不要把不希望公开的目录加入共享。
 - 新增 Agent 只需实现 `AgentHost` 并注册在 `client/agents/registry.ts`；中转按设备、Provider、会话隔离权限、请求和结果。详见 [架构](docs/architecture.md)、[Codex 接入研究与限制](docs/codex-integration.md)。
 

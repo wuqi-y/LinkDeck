@@ -7,6 +7,7 @@ import type { CodexActivity, CodexCreateResult, CodexMessage, CodexRequest } fro
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
 import { Message } from './Message.tsx';
 import { ErrorNotice } from './ErrorNotice.tsx';
+import { LoadOlder } from './LoadOlder.tsx';
 import { sessionPath } from './Directory.tsx';
 import { Icon } from './Icon.tsx';
 import { Popover } from './Popover.tsx';
@@ -80,15 +81,16 @@ export function CodexSession({ item, attached, deviceId, sessionId, preserveScro
   }, [attached, canRead, sessionId, workspace, refresh]);
   const older = async () => {
     const before = snapshot.current.cursor, generation = epoch.current;
-    if (reading || !before) return;
+    if (reading || !before) return true;
     setReading(true);
     try {
       const page = await workspace.call<CodexActivity>('activity', { cursor: before });
-      if (!mounted.current || generation !== epoch.current) return;
+      if (!mounted.current || generation !== epoch.current) return true;
       preserveScroll?.();
       snapshot.current = { ...snapshot.current, messages: mergeRows(snapshot.current.messages, page.messages, true), cursor: page.cursor };
       setActivity(snapshot.current);
-    } catch (error) { if (mounted.current && generation === epoch.current) setReadError(errorMessage(error)); }
+      return true;
+    } catch (error) { if (mounted.current && generation === epoch.current) setReadError(errorMessage(error)); return false; }
     finally { if (mounted.current && generation === epoch.current) setReading(false); }
   };
   const act = async (op: AgentOperation, args: Record<string, unknown>) => {
@@ -151,7 +153,7 @@ export function CodexSession({ item, attached, deviceId, sessionId, preserveScro
     <ErrorNotice message={readError} />
     <ErrorNotice message={activity.notice} />
     {canRead && attached && <>
-      {activity.cursor && <button className="load-older" disabled={reading} onClick={() => void older()}>{reading ? '正在加载…' : '加载较早记录'}</button>}
+      {activity.cursor && <LoadOlder load={older} loading={reading} />}
       <div className="transcript" aria-live="polite">{activity.messages.map(row => <Message key={row.id} role={row.role} text={row.text} />)}</div>
       {activity.requests.map(request => <RequestCard key={request.id} request={request} disabled={Boolean(blocked)} reply={args => act('respond', args)} />)}
     </>}

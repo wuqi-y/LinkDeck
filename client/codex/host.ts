@@ -6,8 +6,9 @@ import { codexAccess, type CodexAccess, type CodexGitSummary } from '../../share
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { CodexControl } from './control.ts';
 import type { RpcFactory } from './rpc.ts';
+import { uploads, type UploadStore } from '../files/upload.ts';
 
-export const CODEX_READ_ONLY = 'Codex 桌面历史 · 仅查看；桌面连接共享服务并在 Client 启用远程操作后可继续会话';
+export const CODEX_READ_ONLY = 'Codex 桌面历史 · 仅查看；启用 App 直连并在 Client 允许远程操作后可继续会话';
 export class CodexHost implements AgentHost {
   private closed = false;
   private timer?: ReturnType<typeof setTimeout>;
@@ -16,9 +17,9 @@ export class CodexHost implements AgentHost {
   private refreshing?: Promise<void>;
   private gitCache = new Map<string, { at: number; value: CodexGitSummary | null }>();
   constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: (detail: string) => void,
-    private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory) {
+    private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
     const config = codexAccess(access);
-    if (config.codexWriteEnabled) this.control = new CodexControl(config.codexEndpoint, home, ids, () => this.disconnected(), factory);
+    if (config.codexWriteEnabled) this.control = new CodexControl(home, ids, () => this.disconnected(), factory);
   }
   async start() { await this.control?.start(); if (!this.closed) await this.poll(); }
   private disconnected() {
@@ -65,12 +66,12 @@ export class CodexHost implements AgentHost {
           const item: AgentItem = { id: thread.id, kind: 'chat', title: thread.title, project: project.name, projectId: project.id,
             writable: thread.writable, runStatus: thread.status,
             ...(updatedAt !== undefined && Number.isSafeInteger(updatedAt) && { updatedAt }),
-            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue'] as const : ['takeover', 'fork'] as const)] };
+            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue', 'upload'] as const : ['takeover', 'fork'] as const)] };
           if (index < 0) items.push(item); else items[index] = item;
         }
       }
       if (this.control) for (const project of projects.filter(p => this.ids.includes(p.id))) items.unshift({ id: project.id, kind: 'project',
-        title: '新建 Codex 会话', project: project.name, projectId: project.id, writable: this.control.ready, operations: this.control.ready ? ['create', 'models'] : [] });
+        title: '新建 Codex 会话', project: project.name, projectId: project.id, writable: this.control.ready, operations: this.control.ready ? ['create', 'models', 'upload'] : [] });
       if (items.length > 512) throw new Error('Codex 共享目录超过 512 项，请减少共享项目');
       if (this.closed) return;
       this.items = new Map(items.map(item => [item.id, item]));
@@ -95,16 +96,19 @@ export class CodexHost implements AgentHost {
       if (!item || this.closed) throw new Error('Codex 共享入口已关闭');
       const write = checkAgentCall(item, call.op, call.args);
       const control = this.control;
-      if (control && ['create', 'message', 'steer', 'stop', 'respond', 'activity', 'takeover', 'fork', 'release', 'models', 'queue', 'dequeue'].includes(call.op)) {
+      if (control && ['create', 'message', 'steer', 'stop', 'respond', 'activity', 'takeover', 'fork', 'release', 'models', 'queue', 'dequeue', 'upload'].includes(call.op)) {
         const action = async () => {
           // The browser cannot supply a cwd, endpoint, sandbox override or arbitrary RPC.
           if (call.op === 'models') return control.models();
+          if (call.op === 'upload') return this.files.chunk(call.args);
+          const attachments = this.files.resolve(call.args.attachments);
           if (call.op === 'queue') return control.queue(item.id);
           if (call.op === 'dequeue') return control.dequeue(item.id, String(call.args.messageId), call.args.action === 'steer' ? 'steer' : 'delete');
           if (call.op === 'create') {
             return control.create(item.id, String(call.args.text), {
               ...(typeof call.args.model === 'string' && { model: call.args.model }),
               ...(typeof call.args.effort === 'string' && { effort: call.args.effort }),
+              attachments,
             });
           }
           if (call.op === 'takeover' || call.op === 'fork') {
@@ -124,10 +128,11 @@ export class CodexHost implements AgentHost {
           }
           if (call.op === 'stop') return control.stop(item.id, String(call.args.expectedTurnId || ''));
           if (call.op === 'respond') return control.respond(item.id, call.args);
-          if (call.op === 'message' && call.args.delivery === 'queue') return control.enqueue(item.id, String(call.args.text));
+          if (call.op === 'message' && call.args.delivery === 'queue') return control.enqueue(item.id, String(call.args.text), attachments);
           return control.message(item.id, String(call.args.text), call.op === 'steer' ? String(call.args.expectedTurnId) : undefined, {
             ...(typeof call.args.model === 'string' && { model: call.args.model }),
             ...(typeof call.args.effort === 'string' && { effort: call.args.effort }),
+            attachments,
           });
         };
         const value = write ? await control.execute(item.id, action) : await action();
@@ -141,12 +146,14 @@ export class CodexHost implements AgentHost {
       }
       const thread = (await codexThreads(this.home, this.ids)).find(t => t.id === call.sessionId);
       if (call.op === 'file' && control?.ready && item.operations.includes('activity')) {
-        this.result(call.requestId, await readLocalFile([await control.fileRoot(item.id)], call.args)); return;
+        // Files this browser attached open alongside project files (no Git diff).
+        const roots = [await control.fileRoot(item.id), ...(call.args.view !== 'diff' ? [this.files.root] : [])];
+        this.result(call.requestId, await readLocalFile(roots, call.args)); return;
       }
       if (!thread || !this.ids.includes(codexProjectId(thread.cwd))) throw new Error('会话已移出共享项目');
       const value = call.op === 'history'
         ? await codexHistory(this.home, thread, call.args)
-        : await readLocalFile([thread.cwd], call.args);
+        : await readLocalFile([thread.cwd, ...(call.args.view !== 'diff' ? [this.files.root] : [])], call.args);
       this.result(call.requestId, value);
     } catch (error) {
       if (!this.closed) this.publish({ type: 'agent-result', requestId: call.requestId, error: errorMessage(error).slice(0, 800) });

@@ -104,16 +104,15 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   const dom = await reactDom(t); let listener, connected;
   const host = { deviceId: 'mac', relay: 'offline', bridge: 'offline', detail: '', agents: {}, sessions: [], pluginReports: [], config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', tokenConfigured: true, projectIds: [], pluginIds: [], codexProjectIds: null } };
   const ok = value => Promise.resolve({ ok: true, value });
-  const client = createDesktop({ getState: () => ok(host), projects: () => ok([{ id: 'p', name: 'Project' }]), plugins: () => ok([]), codexProjects: () => ok([{ id: 'codex-a', name: 'App project', root: '/workspace/app' }, { id: 'codex-b', name: 'Empty project', root: '/workspace/empty' }]), codexSharedMode: () => ok({ status: 'disabled', detail: '正在独立运行' }), codexEndpoint: () => ok({ endpoint: 'ws://127.0.0.1:4999/', detail: '已检测并自动填入本机 app-server 地址' }), sessionsEnabled: () => ok(false), onState: fn => { listener = fn; return () => { listener = null; }; }, connect: value => { connected = value; return ok({ ...host, config: { ...host.config, ...value } }); } });
+  const client = createDesktop({ getState: () => ok(host), projects: () => ok([{ id: 'p', name: 'Project' }]), plugins: () => ok([]), codexProjects: () => ok([{ id: 'codex-a', name: 'App project', root: '/workspace/app' }, { id: 'codex-b', name: 'Empty project', root: '/workspace/empty' }]), codexSharedMode: () => ok({ status: 'disabled', detail: '正在独立运行' }), sessionsEnabled: () => ok(false), onState: fn => { listener = fn; return () => { listener = null; }; }, connect: value => { connected = value; return ok({ ...host, config: { ...host.config, ...value } }); } });
   await dom.render(routed(createElement(DesktopPage, { client })));
   await dom.click('#tab-agent'); assert.equal(dom.document.getElementById('panel-agent').hidden, false); assert.equal(dom.document.getElementById('panel-overview').hidden, true);
   assert.equal(dom.document.querySelector('#codex-count').textContent, '2/2');
   assert.ok([...dom.document.querySelectorAll('#codex-projects input')].every(input => input.checked));
-  assert.equal(dom.document.querySelector('#codex-endpoint').value, 'ws://127.0.0.1:4999/');
-  assert.match(dom.document.querySelector('#codex-endpoint-note').textContent, /自动填入/);
+  assert.equal(dom.document.querySelector('#codex-endpoint'), null);
   assert.equal(dom.document.querySelector('#codex-write').checked, false);
   await dom.click('#toggle-all-projects'); assert.equal(dom.document.getElementById('agent-dirty-bar').hidden, false);
-  await dom.click('#apply-agent-changes'); assert.deepEqual(connected.projectIds, ['p']); assert.deepEqual(connected.codexProjectIds, ['codex-a', 'codex-b']); assert.equal(connected.codexEndpoint, 'ws://127.0.0.1:4999/'); assert.equal(dom.document.getElementById('agent-dirty-bar').hidden, true);
+  await dom.click('#apply-agent-changes'); assert.deepEqual(connected.projectIds, ['p']); assert.deepEqual(connected.codexProjectIds, ['codex-a', 'codex-b']); assert.equal('codexEndpoint' in connected, false); assert.equal(dom.document.getElementById('agent-dirty-bar').hidden, true);
   assert.equal(dom.document.querySelector('.toast').classList.contains('success'), true);
   await dom.click('#theme-toggle'); assert.equal(dom.document.getElementById('theme-toggle').classList.contains('theme-spin'), true);
   assert.equal(dom.document.querySelector('.toast').classList.contains('info'), true);
@@ -125,50 +124,48 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   await dom.act(async () => dom.root.render(null)); assert.equal(listener, null);
 });
 
-test('shared-mode switch reflects actual status, verifies changes and refreshes on window focus', async t => {
+test('remote switch uses saved access while backend status remains independently verified', async t => {
   const dom = await reactDom(t); let finish, reads = 0, status = 'enabled', error = '';
   const changes = [], ok = value => Promise.resolve({ ok: true, value });
-  const host = { deviceId: 'mac', relay: 'offline', bridge: 'offline', agents: {}, sessions: [], pluginReports: [], config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: [] } };
-  const client = createDesktop({ getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]), codexProjects: () => ok([]), codexEndpoint: () => ok({ endpoint: '', detail: '' }), sessionsEnabled: () => ok(false), onState: () => () => {},
+  const host = { deviceId: 'mac', relay: 'online', bridge: 'offline', agents: {}, sessions: [], pluginReports: [], config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: ['p'], codexRemoteEnabled: true, codexWriteEnabled: true } };
+  const client = createDesktop({ getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]), codexProjects: () => ok([{ id: 'p', name: 'Project' }]), sessionsEnabled: () => ok(false), onState: () => () => {},
     codexSharedMode: () => { reads++; return error ? Promise.resolve({ ok: false, error }) : ok({ status, detail: '实际连接状态' }); },
-    setCodexSharedMode: enabled => { changes.push(enabled); return new Promise(resolve => { finish = resolve; }); },
+    connectCodexBackend: () => assert.fail('daily access switch must not restart App'),
+    setCodexRemoteEnabled: enabled => { changes.push(enabled); return new Promise(resolve => { finish = result => { if (result.ok) host.config.codexRemoteEnabled = enabled; resolve(result.ok ? { ok: true, value: host } : result); }; }); },
   });
   await dom.render(routed(createElement(DesktopPage, { client })));
   await dom.click('#tab-agent');
-  const control = dom.document.querySelector('#codex-shared-mode');
-  const label = dom.document.querySelector('#codex-mode-label');
-  const detail = dom.document.querySelector('#codex-mode-status');
+  const control = dom.document.querySelector('#codex-remote-enabled');
+  const label = dom.document.querySelector('#codex-remote-label');
   const toggle = () => dom.act(async () => { control.checked = !control.checked; control.dispatchEvent(new dom.window.Event('click', { bubbles: true })); });
   assert.ok(control); assert.equal(control.getAttribute('role'), 'switch'); assert.equal(control.checked, true);
   assert.equal(label.textContent, '已开启');
-  assert.equal(dom.document.querySelector('#codex-write').checked, false, 'reading mode must not grant remote writes');
-  assert.match(dom.document.querySelector('#codex-mode-note').textContent, /开启或关闭.*重启.*任务会中断/);
+  assert.equal(dom.document.querySelector('#codex-mode-label').textContent, 'App 已接入');
+  assert.equal(dom.document.querySelector('#codex-connect-backend').disabled, true);
+  assert.match(dom.document.querySelector('#codex-remote-note').textContent, /无需重启/);
   await toggle();
   assert.deepEqual(changes, [false]); assert.equal(control.disabled, true);
   assert.equal(dom.document.querySelector('#apply-agent-changes').disabled, true);
-  assert.equal(dom.document.querySelector('#codex-endpoint').disabled, true);
-  assert.equal(dom.document.querySelector('#codex-write').disabled, true);
-  assert.equal(label.textContent, '正在关闭…');
-  await dom.act(async () => finish({ ok: false, error: '共享模式关闭未验证：用户取消退出' }));
-  assert.equal(control.disabled, false); assert.equal(control.checked, true);
-  assert.equal(label.textContent, '已开启'); assert.match(detail.textContent, /用户取消退出/);
-  assert.equal(detail.getAttribute('role'), 'alert');
-  await toggle(); status = 'disabled';
-  await dom.act(async () => finish({ ok: true, value: { status, detail: '已关闭，请保存并重连。' } }));
+  assert.equal(label.textContent, '保存中…');
+  await dom.act(async () => finish({ ok: false, error: '保存失败' }));
+  assert.equal(control.checked, true); assert.equal(control.disabled, false);
+  assert.match(dom.document.querySelector('#codex-remote-status').textContent, /保存失败/);
+  await toggle(); await dom.act(async () => finish({ ok: true }));
   assert.equal(control.checked, false); assert.equal(label.textContent, '已关闭');
-  await toggle(); status = 'enabled';
-  await dom.act(async () => finish({ ok: true, value: { status, detail: 'ChatGPT 已重启，并已验证连接本机共享服务。请保存并重连。' } }));
-  assert.equal(control.checked, true); assert.equal(label.textContent, '已开启');
-  assert.equal(dom.document.querySelector('#codex-write').checked, true); assert.match(detail.textContent, /保存并重连/);
+  assert.match(dom.document.querySelector('#codex-remote-status').textContent, /后台连接保持不变/);
+  assert.doesNotMatch(dom.document.querySelector('#codex-remote-status').textContent, /App 可继续使用/);
+  assert.equal(dom.document.querySelector('#codex-mode-label').textContent, 'App 已接入');
   status = 'stopped';
   await dom.act(async () => dom.window.dispatchEvent(new dom.window.Event('focus')));
-  assert.equal(label.textContent, 'App 未运行'); assert.equal(control.checked, false);
+  assert.equal(dom.document.querySelector('#codex-mode-label').textContent, 'App 未运行');
+  assert.equal(control.checked, false);
   error = '无法读取连接'; await dom.click('#refresh-codex');
-  assert.equal(label.textContent, '状态未知'); assert.equal(control.disabled, true); assert.match(detail.textContent, /无法读取连接/);
+  assert.equal(dom.document.querySelector('#codex-mode-label').textContent, '状态未知');
+  assert.equal(control.disabled, false, 'backend failure must not prevent remote access revocation');
   const previousReads = reads;
   await dom.act(async () => dom.root.render(null));
   dom.window.dispatchEvent(new dom.window.Event('focus'));
-  assert.equal(reads, previousReads, 'unmount removes the focus listener');
+  assert.equal(reads, previousReads);
 });
 
 test('React Router switches all Web surfaces and releases inactive connections and styles', async t => {
@@ -184,7 +181,24 @@ test('React Router switches all Web surfaces and releases inactive connections a
   await dom.render(routed(createElement(App)));
   assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/style.css"]'));
   await dom.act(async () => go('/agy')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/agy.css"]')); assert.equal(dom.document.querySelector('link[href="/style.css"]'), null);
+  // The page stays hidden until every stylesheet of the new route has loaded.
+  assert.equal(dom.document.documentElement.dataset.styling, 'pending');
+  dom.document.querySelector('link[href="/agy.css"]').dispatchEvent(new Event('load'));
+  assert.equal(dom.document.documentElement.dataset.styling, 'pending');
+  dom.document.querySelector('link[href="/file-viewer.css"]').dispatchEvent(new Event('error'));
+  assert.equal(dom.document.documentElement.dataset.styling, undefined);
   await dom.act(async () => go('/codex')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('[aria-label="工作区导航"]')); assert.ok(dom.document.querySelector('link[href="/codex.css"]')); assert.equal(dom.document.querySelector('link[href="/agy.css"]'), null);
   await dom.act(async () => go('/agents')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/codex.css"]'));
+  // The workspace switcher links change routes in place; the relay connection is reused.
+  await dom.act(async () => go('/'));
+  await dom.click('.mode-switcher a[href="/agy"]'); assert.ok(dom.document.querySelector('link[href="/agy.css"]')); assert.equal(opened - closed, 1);
+  await dom.click('.mode-switcher a[href="/codex"]'); assert.ok(dom.document.querySelector('link[href="/codex.css"]')); assert.equal(opened - closed, 1);
+  await dom.click('a.cx-rail-link[href="/"]'); assert.ok(dom.document.querySelector('link[href="/style.css"]'));
+  // A link that opens elsewhere keeps the browser's default.
+  const external = dom.document.createElement('a'); external.setAttribute('href', '/agy'); external.setAttribute('target', '_blank'); dom.document.body.append(external);
+  let prevented = false; dom.document.addEventListener('click', event => { prevented = event.defaultPrevented; });
+  await dom.act(async () => external.click()); assert.equal(prevented, false); assert.ok(dom.document.querySelector('link[href="/style.css"]'));
+  external.remove();
   await dom.act(async () => dom.root.render(null)); assert.equal(opened, closed); assert.equal(dom.document.querySelector('link[rel="stylesheet"]'), null);
+  assert.equal(dom.document.documentElement.dataset.styling, undefined);
 });

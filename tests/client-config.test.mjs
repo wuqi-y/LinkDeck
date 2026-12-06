@@ -1,16 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { savedConfig, connectInput, trustedPage, desktopDevelopmentUrl } from '../client/config.ts';
-test('Codex writes default off and use the shared daemon when the endpoint is empty', () => {
+import { agentDefinitions } from '../client/agents/registry.ts';
+import { Connection } from '../client/connection.ts';
+test('Codex remote access revokes reads and writes while preserving saved project choices', async () => {
+  const config = savedConfig({ codexRemoteEnabled: false, codexWriteEnabled: true, codexProjectIds: ['chosen'] });
+  assert.equal(config.codexRemoteEnabled, false);
+  assert.deepEqual(config.codexProjectIds, ['chosen']);
+  const codex = agentDefinitions.find(def => def.id === 'codex');
+  assert.equal(codex.enabled(config), false);
+  assert.equal(codex.enabled({ ...config, codexRemoteEnabled: true }), true);
+  assert.equal(savedConfig({ codexProjectIds: ['chosen'] }).codexRemoteEnabled, true, 'preserve previously authorized history sharing');
+  assert.throws(() => savedConfig({ codexRemoteEnabled: 'true' }), /开关/);
+  const connection = new Connection({ root: '/unused', deviceId: 'test' });
+  const changes = [];
+  connection.config = { ...config, token: 'private' };
+  connection.agents = { configure: async (...args) => changes.push(args) };
+  connection.start = connection.stop = () => assert.fail('access changes must not restart other connections');
+  assert.equal(typeof connection.configureCodex, 'function');
+  await connection.configureCodex(false);
+  assert.equal(changes[0][0], 'codex'); assert.equal(changes[0][1].codexRemoteEnabled, false);
+  assert.deepEqual(changes[0][1].codexProjectIds, ['chosen']);
+  await connection.configureCodex(true);
+  assert.equal(connection.config.codexRemoteEnabled, true);
+});
+test('Codex writes default off and always use the App connection, ignoring legacy endpoints', () => {
   assert.equal(savedConfig({ codexProjectIds: ['project'] }).codexWriteEnabled, false);
-  const base = { serverUrl: 'http://127.0.0.1:8787', name: 'Mac', token: 't'.repeat(43) };
-  for (const codexEndpoint of ['ws://example.com:4999', 'wss://127.0.0.1:4999', 'ws://localhost:4999', 'ws://127.0.0.1:4999/?token=secret']) {
-    assert.throws(() => connectInput({ ...base, codexWriteEnabled: true, codexEndpoint }, ''));
-  }
-  assert.equal(connectInput({ ...base, codexWriteEnabled: true, codexEndpoint: '' }, '').codexEndpoint, '');
   assert.throws(() => savedConfig({ codexWriteEnabled: 'true' }), /开关/);
+  // A legacy saved endpoint (e.g. unix:// from the old shared-daemon flow) is dropped, not honoured.
+  for (const codexEndpoint of ['unix://', 'ws://127.0.0.1:4999', 'ws://example.com:4999', 42]) {
+    assert.equal('codexEndpoint' in savedConfig({ codexWriteEnabled: true, codexEndpoint }), false);
+  }
+  const base = { serverUrl: 'http://127.0.0.1:8787', name: 'Mac', token: 't'.repeat(43) };
   const enabled = connectInput({ ...base, codexWriteEnabled: true, codexEndpoint: 'ws://127.0.0.1:4999' }, '');
-  assert.equal(enabled.codexEndpoint, 'ws://127.0.0.1:4999/'); assert.equal(enabled.codexWriteEnabled, true);
+  assert.equal('codexEndpoint' in enabled, false); assert.equal(enabled.codexWriteEnabled, true);
 });
 test('client config preserves null defaults and empty authorization lists without exposing saved tokens', () => {
   const config = savedConfig({ deviceId: 'mac', serverUrl: 'http://127.0.0.1:8787', name: 'Mac', projectIds: null, pluginIds: [], codexProjectIds: [], encryptedToken: 'cipher' });

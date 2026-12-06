@@ -4,10 +4,20 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { inspectCodexConnection, localCodexUrl, probeCodex } from '../scripts/probe-codex.ts';
 
 const threadId = '12345678-1234-1234-1234-123456789abc';
 const metadata = { userAgent: 'codex/fixture', codexHome: '/fixture/codex', platformFamily: 'unix', platformOs: 'macos' };
+
+test('CLI metadata queries require explicit RPC opt-in because initialize changes daemon identity', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'codex-probe-opt-in-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'regular-file'); await writeFile(file, 'not a socket');
+  await assert.rejects(promisify(execFile)(process.execPath, ['--import=tsx', 'scripts/probe-codex.ts', '--socket', file, '--thread', threadId]),
+    error => /--rpc/.test(error.stderr) && /身份/.test(error.stderr));
+});
 class Socket extends EventEmitter {
   readyState = 0;
   sent = [];

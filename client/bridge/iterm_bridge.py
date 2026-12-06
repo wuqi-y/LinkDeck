@@ -10,8 +10,18 @@ import iterm2
 PROTOCOL_OUT = sys.stdout
 MAX_INPUT_BYTES = 16 * 1024
 MAX_HISTORY_LINES = 1000
+SCROLLBACK_PAGE_LINES = 500
+MAX_SCROLL_STEPS = 10
 MAX_FRAME_BYTES = 1024 * 1024
 FRAME_INTERVAL = 0.1
+# Right after a forwarded wheel event the program redraws; follow it closely.
+SCROLL_FRAME_INTERVAL = 1 / 30
+SCROLL_FAST_SECONDS = 1.0
+# Full-screen and mouse modes change rarely; reading them on every frame doubles its RPCs.
+MODE_REFRESH = 0.5
+# Last activity is reported in coarse steps so busy panes do not resend the catalog
+# every refresh, and equally recent panes keep their relative order in the list.
+ACTIVITY_STEP_MS = 15_000
 
 
 def emit(message):
@@ -104,6 +114,18 @@ def snapshot(session, contents):
     }
 
 
+def variable_flag(value):
+    return str(value).strip().lower() in ("1", "true")
+
+
+def mouse_reporting(value):
+    # iTerm2 reports -1 when the program has not asked for mouse events.
+    try:
+        return int(value) >= 0
+    except (TypeError, ValueError):
+        return False
+
+
 def history_suffix(lines, frame):
     # Keep the newest contiguous rows that fit. Count escaped UTF-8 on the wire,
     # and reserve space for history coordinates and the relay's device ID.
@@ -124,6 +146,9 @@ class Bridge:
         self.app = app
         self.watchers = {}
         self.cache = {}
+        self.modes = {}
+        self.fast_until = {}
+        self.activity = {}
         # iTerm2 transactions are connection-wide, including when several panes are watched.
         self.screen_lock = asyncio.Lock()
 
@@ -132,6 +157,9 @@ class Bridge:
         async with self.screen_lock, iterm2.Transaction(self.connection):
             contents = await session.async_get_screen_contents()
             info = await session.async_get_line_info()
+            # Full-screen programs (Claude Code, vim, less, tmux) draw on the alternate
+            # screen, which has no scrollback; their own history scrolls with the wheel.
+            alternate, mouse = await self.screen_mode(session)
             top = contents.windowed_coord_range.start.y
             first = max(info.overflow, top - MAX_HISTORY_LINES)
             fetch_from = first
@@ -148,12 +176,26 @@ class Bridge:
         if len(added) != top - fetch_from:
             raise ValueError("iTerm2 返回的历史行数与请求范围不符")
         frame = snapshot(session, contents)
+        if alternate:
+            frame["alternate"] = True
+        if mouse:
+            frame["mouse"] = True
         lines = history_suffix(old_lines + [clean_text(line.string) for line in added], frame)
         first = top - len(lines)
         frame["history"] = {"first": first, "top": top, "lines": lines}
         # Keep a complete frame for new viewers. Existing viewers only need the new suffix.
         delta = {**frame, "history": {**frame["history"], "lines": lines[max(0, fetch_from - first):]}}
         return frame, delta
+
+    async def screen_mode(self, session, max_age=MODE_REFRESH):
+        cached = self.modes.get(session.session_id)
+        now = time.monotonic()
+        if cached and now - cached[0] < max_age:
+            return cached[1], cached[2]
+        alternate = variable_flag(await session.async_get_variable("showingAlternateScreen"))
+        mouse = mouse_reporting(await session.async_get_variable("mouseReportingMode"))
+        self.modes[session.session_id] = (now, alternate, mouse)
+        return alternate, mouse
 
     async def session_catalog(self):
         sessions = []
@@ -172,15 +214,42 @@ class Bridge:
                         continue
                     raise
                 for pane, path in zip(panes, paths):
+                    active = self.activity.get(pane.session_id)
                     sessions.append({
                         "id": pane.session_id, "title": (pane.name or "Shell")[:512],
                         "window": str(window_index), "tab": str(tab_index),
                         "tabTitle": (title or "")[:512], "cwd": (path or "")[:4096],
+                        **({"activeAt": int(active * 1000) // ACTIVITY_STEP_MS * ACTIVITY_STEP_MS} if active else {}),
                     })
         return sessions
 
+    def touch(self, session_id):
+        if session_id:
+            self.activity[session_id] = time.time()
+
+    async def track_activity(self):
+        # Output or local focus marks a pane as recently used. A pane that is being
+        # watched gets its own notifications, which touch it in watch_screen.
+        async def output(_connection, message):
+            self.touch(message.session)
+
+        async def focus(_connection, message):
+            if message.HasField("session"):
+                self.touch(message.session)
+
+        notifications = iterm2.notifications
+        tokens = []
+        try:
+            tokens.append(await notifications.async_subscribe_to_screen_update_notification(self.connection, output, None))
+            tokens.append(await notifications.async_subscribe_to_focus_change_notification(self.connection, focus))
+        except Exception as error:
+            # Recency only orders the list; the bridge works without it.
+            print(f"无法订阅会话活动: {error}", file=sys.stderr)
+        return tokens
+
     async def list_sessions(self):
         previous = None
+        await self.track_activity()
         while True:
             await self.app.async_refresh()
             sessions = await self.session_catalog()
@@ -196,6 +265,7 @@ class Bridge:
         dirty.set()
 
         async def changed(_connection, _message):
+            self.touch(session_id)
             dirty.set()
 
         token = None
@@ -207,7 +277,8 @@ class Bridge:
             while True:
                 await dirty.wait()
                 # Coalesce busy terminal notifications; never read inactive screens.
-                await asyncio.sleep(max(0, FRAME_INTERVAL - (time.monotonic() - last_sent)))
+                interval = SCROLL_FRAME_INTERVAL if time.monotonic() < self.fast_until.get(session_id, 0) else FRAME_INTERVAL
+                await asyncio.sleep(max(0, interval - (time.monotonic() - last_sent)))
                 dirty.clear()
                 session = self.app.get_session_by_id(session_id)
                 if session is None:
@@ -235,6 +306,8 @@ class Bridge:
                 except Exception as error:
                     print(f"取消屏幕订阅失败: {error}", file=sys.stderr)
             self.cache.pop(session_id, None)
+            self.modes.pop(session_id, None)
+            self.fast_until.pop(session_id, None)
 
     async def set_watches(self, ids):
         if not isinstance(ids, list) or len(ids) > 32 or any(not isinstance(value, str) for value in ids):
@@ -267,10 +340,74 @@ class Bridge:
                     await self.set_watches(message["sessionIds"])
                 elif message.get("type") == "input":
                     await self.send_input(message)
+                elif message.get("type") == "scrollback":
+                    await self.read_scrollback(message)
+                elif message.get("type") == "scroll":
+                    await self.scroll(message)
                 else:
                     raise ValueError("未知的 client 消息")
         finally:
             transport.close()
+
+    async def read_scrollback(self, message):
+        # Older rows than the live 1000-line window, read when a viewer scrolls to the top.
+        request_id = message["requestId"]
+        try:
+            before = message["before"]
+            if not isinstance(before, int) or isinstance(before, bool) or before < 0:
+                raise ValueError("终端历史位置无效")
+            session = self.app.get_session_by_id(message["sessionId"])
+            if session is None:
+                raise ValueError("此 iTerm2 会话已关闭")
+            async with self.screen_lock, iterm2.Transaction(self.connection):
+                contents = await session.async_get_screen_contents()
+                info = await session.async_get_line_info()
+                end = min(before, contents.windowed_coord_range.start.y)
+                start = min(end, max(info.overflow, end - SCROLLBACK_PAGE_LINES))
+                rows = await session.async_get_contents(start, end - start) if start < end else []
+            if len(rows) != end - start:
+                raise ValueError("iTerm2 返回的历史行数与请求范围不符")
+            size = session.grid_size
+            if size is None:
+                raise ValueError("iTerm2 未提供终端尺寸")
+            envelope = {"type": "scrollback-result", "requestId": request_id, "error": None}
+            lines = history_suffix([clean_text(row.string) for row in rows], envelope)
+            value = {"first": end - len(lines), "top": end, "floor": min(info.overflow, end - len(lines)),
+                     "cols": int(size.width), "lines": lines}
+            emit({**envelope, "value": value})
+        except Exception as exception:
+            emit({"type": "scrollback-result", "requestId": request_id, "error": str(exception)[:1000] or type(exception).__name__})
+
+    async def scroll(self, message):
+        # The wheel in iTerm2 reaches a program that enabled mouse reporting as SGR
+        # wheel events; send the same events at the pointer's cell.
+        request_id = message["requestId"]
+        try:
+            steps = message["lines"]
+            if not isinstance(steps, int) or isinstance(steps, bool) or not 0 < abs(steps) <= MAX_SCROLL_STEPS:
+                raise ValueError("滚动请求无效")
+            session = self.app.get_session_by_id(message["sessionId"])
+            if session is None:
+                raise ValueError("此 iTerm2 会话已关闭")
+            # The watcher refreshes the mode on every frame; a recent value saves a round trip.
+            _alternate, mouse = await self.screen_mode(session, max_age=2.0)
+            if not mouse:
+                raise ValueError("当前程序没有开启鼠标滚动")
+            size = session.grid_size
+            if size is None:
+                raise ValueError("iTerm2 未提供终端尺寸")
+            cols, rows = int(size.width), int(size.height)
+
+            def cell(value, limit):
+                return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= limit else (limit + 1) // 2
+
+            x, y = cell(message.get("x"), cols), cell(message.get("y"), rows)
+            button = 64 if steps < 0 else 65
+            await session.async_send_text(f"\x1b[<{button};{x};{y}M" * abs(steps), suppress_broadcast=True)
+            self.fast_until[session.session_id] = time.monotonic() + SCROLL_FAST_SECONDS
+            emit({"type": "scroll-result", "requestId": request_id, "error": None})
+        except Exception as exception:
+            emit({"type": "scroll-result", "requestId": request_id, "error": str(exception)[:1000] or type(exception).__name__})
 
     async def send_input(self, message):
         error = None

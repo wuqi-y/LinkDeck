@@ -39,6 +39,105 @@ async function fixture(t) {
   return { home, root, other, path, change, id: codexProjectId(root) };
 }
 
+async function appCatalog(f) {
+  await mkdir(join(f.home, 'sqlite'));
+  const file = join(f.home, 'sqlite', 'codex.db'), db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE local_thread_catalog (host_id TEXT, thread_id TEXT, cwd TEXT,
+    source_kind TEXT, thread_source TEXT, project_id TEXT, missing_candidate INTEGER,
+    PRIMARY KEY (host_id, thread_id));`);
+  db.prepare('INSERT INTO local_thread_catalog VALUES (?, ?, ?, ?, ?, ?, ?)').run('local', a, f.root, 'vscode', 'user', null, 0);
+  db.close();
+  return { file, change(sql, ...values) {
+    const db = new DatabaseSync(file);
+    try { db.prepare(sql).run(...values); } finally { db.close(); }
+  } };
+}
+
+test('App catalog preserves visible shared-daemon user chats across adapter reconnects', async t => {
+  const f = await fixture(t), catalog = await appCatalog(f);
+  f.change('UPDATE threads SET originator = ? WHERE id = ?', 'shared-daemon-client', a);
+  const before = await readFile(catalog.file);
+  for (let reconnect = 0; reconnect < 2; reconnect++) {
+    assert.deepEqual((await codexThreads(f.home, [f.id])).map(row => row.id), [a]);
+  }
+  assert.deepEqual(await readFile(catalog.file), before);
+});
+
+test('App catalog membership excludes other hosts, non-user sources and missing entries', async t => {
+  const f = await fixture(t), catalog = await appCatalog(f);
+  f.change('UPDATE threads SET originator = ? WHERE id = ?', 'shared-client', a);
+  for (const [field, values, original] of [
+    ['host_id', ['ssh:other', 'remote-control:other', 'chatgpt'], 'local'],
+    ['source_kind', ['cli', 'exec', 'subAgent'], 'vscode'],
+    ['thread_source', [null, 'automation', 'internal'], 'user'],
+    ['missing_candidate', [1], 0],
+  ]) {
+    for (const value of values) {
+      catalog.change(`UPDATE local_thread_catalog SET ${field} = ?`, value);
+      assert.deepEqual(await codexThreads(f.home, [f.id]), [], `${field}=${value}`);
+    }
+    catalog.change(`UPDATE local_thread_catalog SET ${field} = ?`, original);
+  }
+  for (const source of ['cli', 'exec', '{"subagent":{}}']) {
+    f.change('UPDATE threads SET source = ? WHERE id = ?', source, a);
+    assert.deepEqual(await codexThreads(f.home, [f.id]), [], source);
+  }
+  f.change('UPDATE threads SET source = ? WHERE id = ?', 'vscode', a);
+  catalog.change('UPDATE local_thread_catalog SET thread_source = ?', 'voice_chat');
+  assert.deepEqual((await codexThreads(f.home, [f.id])).map(row => row.id), [a]);
+  catalog.change('DELETE FROM local_thread_catalog');
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
+test('App catalog cannot override project exclusions or a mismatched directory', async t => {
+  const f = await fixture(t), catalog = await appCatalog(f);
+  f.change('UPDATE threads SET originator = ? WHERE id = ?', 'shared-client', a);
+  catalog.change('UPDATE local_thread_catalog SET cwd = ?', f.other);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  catalog.change('UPDATE local_thread_catalog SET cwd = ?, project_id = ?', f.root, 'app-two');
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  f.change('UPDATE threads SET project_id = ? WHERE id = ?', 'app-one', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  catalog.change('UPDATE local_thread_catalog SET project_id = NULL');
+  f.change('UPDATE threads SET project_id = ? WHERE id = ?', 'app-two', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  f.change('UPDATE threads SET project_id = NULL WHERE id = ?', a);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({ 'projectless-thread-ids': [a] }));
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({
+    'thread-project-assignments': { [a]: { projectKind: 'local', projectId: 'app-two' } },
+  }));
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
+test('App catalog supports absent older catalogs but rejects unknown schema and symlinks', async t => {
+  const f = await fixture(t), catalog = await appCatalog(f);
+  catalog.change('DROP TABLE local_thread_catalog');
+  await assert.rejects(codexThreads(f.home, [f.id]), /App 会话目录格式不受支持/);
+  await rm(catalog.file);
+  assert.deepEqual((await codexThreads(f.home, [f.id])).map(row => row.id), [a]);
+  await symlink(join(f.home, 'state_5.sqlite'), catalog.file);
+  await assert.rejects(codexThreads(f.home, [f.id]), /符号链接/);
+  await rm(catalog.file);
+  await rename(join(f.home, 'sqlite'), join(f.home, 'sqlite-moved'));
+  await symlink(join(f.home, 'sqlite-moved'), join(f.home, 'sqlite'));
+  await assert.rejects(codexThreads(f.home, [f.id]), /符号链接/);
+});
+
+test('App catalog reads current WAL changes without writing the database', async t => {
+  const f = await fixture(t), catalog = await appCatalog(f);
+  f.change('UPDATE threads SET originator = ? WHERE id = ?', 'shared-client', a);
+  const db = new DatabaseSync(catalog.file);
+  t.after(() => db.close());
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
+  db.prepare('UPDATE local_thread_catalog SET missing_candidate = 1').run();
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+  db.prepare('UPDATE local_thread_catalog SET missing_candidate = 0').run();
+  const before = await readFile(catalog.file + '-wal');
+  assert.deepEqual((await codexThreads(f.home, [f.id])).map(row => row.id), [a]);
+  assert.deepEqual(await readFile(catalog.file + '-wal'), before);
+});
+
 test('Codex discovers App projects and scopes SQL parameters exactly', async t => {
   const f = await fixture(t), before = await readFile(join(f.home, 'state_5.sqlite'));
   assert.equal((await codexProjects(f.home)).length, 2);
@@ -123,7 +222,7 @@ test('writable host publishes project creation and loaded chats, scopes files, a
   const metadata = new Map([[a, { id: a, cwd: root, name: 'Shared', status: { type: 'idle' }, canAcceptDirectInput: true }]]);
   let callbacks;
   const host = new CodexHost([sharedId], event => events.push(event), () => {}, f.home,
-    { codexWriteEnabled: true, codexEndpoint: 'ws://127.0.0.1:4999' }, (_endpoint, events) => {
+    { codexWriteEnabled: true }, events => {
       callbacks = events;
       return { connect: async () => ({ codexHome: f.home }), close: () => events.disconnected(new Error('closed')), respond() {}, reject() {},
         request: async (method, params) => {
@@ -198,10 +297,18 @@ test('remote-created chats persist only with explicit membership of the same App
   assert.deepEqual(await codexThreads(f.home, [f.id]), []);
 });
 
+test('durable App project membership survives the shared daemon originator changing', async t => {
+  const f = await fixture(t);
+  f.change('UPDATE threads SET originator = ?, project_id = ? WHERE id = ?', 'another-shared-client', 'app-one', a);
+  assert.deepEqual((await codexThreads(f.home, [f.id])).map(row => row.id), [a]);
+  f.change('UPDATE threads SET project_id = NULL WHERE id = ?', a);
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
 test('host advertises takeover without loading history, then transitions to writable and back', async t => {
   const f = await fixture(t), events = [], calls = [], loaded = new Set();
   const thread = { id: a, cwd: f.root, projectId: 'app-one', name: 'Saved', status: { type: 'idle' }, canAcceptDirectInput: true };
-  const host = new CodexHost([f.id], e => events.push(e), () => {}, f.home, { codexWriteEnabled: true, codexEndpoint: '' }, () => ({
+  const host = new CodexHost([f.id], e => events.push(e), () => {}, f.home, { codexWriteEnabled: true }, () => ({
     connect: async () => ({ codexHome: f.home }), close() {}, respond() {}, reject() {},
     request: async (method, params) => {
       calls.push({ method, params });
@@ -293,4 +400,18 @@ test('writable host advertises models/queue operations and transcript exposes pu
   assert.ok(chatItem.operations.includes('dequeue'));
   await host.handle({ requestId: 'm', sessionId: a, op: 'models', args: {} });
   assert.equal(events.find(e => e.requestId === 'm').value.defaultModel, 'gpt-5');
+});
+
+test('thread titles follow the App: its own name first, else the request without the attached-file preamble', async t => {
+  const f = await fixture(t);
+  const title = async () => (await codexThreads(f.home, [f.id]))[0].title;
+  f.change('UPDATE threads SET title = ? WHERE id = ?', '# Files mentioned by the user:\n\n## codex-clipboard-1.png: /tmp/codex-clipboard-1.png\n\n## My request:\n帮我看看\n这个报错', a);
+  // Older indexes have no name column.
+  assert.equal(await title(), '帮我看看 这个报错');
+  f.change('ALTER TABLE threads ADD COLUMN name TEXT');
+  assert.equal(await title(), '帮我看看 这个报错');
+  f.change('UPDATE threads SET name = ? WHERE id = ?', '修复截图里的报错', a);
+  assert.equal(await title(), '修复截图里的报错');
+  f.change('UPDATE threads SET name = ?, title = ? WHERE id = ?', '  ', '# Files mentioned by the user:\n\n## shot.png: /tmp/shot.png\n\n## My request:\n', a);
+  assert.equal(await title(), 'shot.png');
 });

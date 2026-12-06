@@ -7,6 +7,7 @@ import { localCodexUrl } from '../shared/codex.ts';
 export { localCodexUrl } from '../shared/codex.ts';
 import { errorMessage } from '../shared/errors.ts';
 import { openCodexSocket, codexSocketPath } from '../client/codex/socket.ts';
+import { inspectSharedService } from '../client/codex/discovery.ts';
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_PAGES = 100;
@@ -23,7 +24,8 @@ function text(value: unknown): string {
   return value;
 }
 
-/** Metadata only: never resume a thread, read messages, or answer an approval. */
+/** Active RPC diagnostic: no turns are submitted, but initialize can mutate
+ * daemon identity. Use only with explicit opt-in on an isolated backend. */
 export async function inspectCodexConnection(socket: WebSocket, timeoutMs = 5000, referenceThreadId?: string) {
   let sequence = 0;
   let pending: { id: number; resolve(value: RecordValue): void; reject(error: Error): void } | undefined;
@@ -123,20 +125,21 @@ export async function probeCodex(socketPath: string, referenceThreadId?: string)
 
 
 async function main() {
-  const { values } = parseArgs({ options: { socket: { type: 'string' }, url: { type: 'string' }, thread: { type: 'string' }, help: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { socket: { type: 'string' }, url: { type: 'string' }, thread: { type: 'string' }, rpc: { type: 'boolean' }, help: { type: 'boolean' } } });
   if (values.help) {
-    console.log('用法：node --import=tsx scripts/probe-codex.ts [--socket /绝对路径/app-server.sock | --url ws://127.0.0.1:端口] [--thread 会话UUID]\n仅连接已有 app-server，读取版本、进程 ID 和已加载会话数量；不启动服务、不读取聊天正文、不测试写入。');
+    console.log('用法：node --import=tsx scripts/probe-codex.ts [--socket /绝对路径/app-server.sock | --url unix://] [--rpc [--thread 会话UUID]]\n默认仅检查 Unix socket 和进程，不建立 RPC 连接。--rpc 会初始化客户端，可能修改共享后台身份，仅用于隔离测试后台；此模式也支持数字回环 WebSocket。');
     return;
   }
   if (values.socket && values.url) throw new Error('--socket 和 --url 只能指定一个');
+  if (values.thread && !values.rpc) throw new Error('读取会话元数据需要 --rpc；初始化可能修改共享后台身份，请仅在隔离测试后台使用');
   if (values.thread && !UUID.test(values.thread)) throw new Error('参考会话 ID 必须是 UUID');
   const url = values.url ? localCodexUrl(values.url) : undefined;
   const socketPath = values.socket ?? join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'app-server-control', 'app-server-control.sock');
   const endpoint = url ? { url } : { socket: socketPath };
   try {
-    const result = url
-      ? await inspectCodexConnection(await openCodexSocket(url), 5000, values.thread)
-      : await probeCodex(socketPath, values.thread);
+    const result = values.rpc
+      ? url ? await inspectCodexConnection(await openCodexSocket(url), 5000, values.thread) : await probeCodex(socketPath, values.thread)
+      : { status: 'socket-found', ...await inspectSharedService(url || 'unix://' + socketPath), rpcInitialized: false, writesTested: false };
     console.log(JSON.stringify({ ...endpoint, ...result }, null, 2));
   }
   catch (error) {

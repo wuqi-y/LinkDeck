@@ -50,7 +50,6 @@ async function bootstrap() {
   const { configDir, projects } = await import('./agy/store.ts');
   const { sessionsEnabled, setSessionsEnabled } = await import('./agy/sidecar-config.ts');
   const { codexProjects } = await import('./codex/store.ts');
-  const { detectCodexEndpoint } = await import('./codex/discovery.ts');
   const { createSharedModeController } = await import('./codex/restart.ts');
   const { installedPlugins } = await import('./agy/plugins.ts');
   // null means first-run defaults. An explicitly saved empty list shares nothing.
@@ -107,13 +106,24 @@ async function bootstrap() {
     finally { changingSessions = false; }
   });
   handle('client:codex-projects', async () => (await codexProjects()).map(({ id, name, root }) => ({ id, name, root })));
-  handle('client:codex-endpoint', () => detectCodexEndpoint());
   let savingConnection = false;
   const codexSharedMode = createSharedModeController();
   handle('client:codex-shared-mode', () => codexSharedMode.read());
-  handle<unknown>('client:set-codex-shared-mode', async enabled => {
+  handle('client:connect-codex-backend', async () => {
     if (savingConnection) throw new Error('连接配置正在保存，请稍后重启 ChatGPT');
-    return codexSharedMode.set(enabled);
+    return codexSharedMode.connect();
+  });
+  handle<unknown>('client:set-codex-remote-enabled', async enabled => {
+    if (typeof enabled !== 'boolean') throw new Error('Codex 远程访问开关格式无效');
+    if (savingConnection || codexSharedMode.busy) throw new Error('连接设置正在更新，请稍后重试');
+    savingConnection = true;
+    try {
+      const nextCodexControl = { ...codexControl, codexRemoteEnabled: enabled };
+      await persist({ config, token, projectIds, pluginIds, codexProjectIds, codexControl: nextCodexControl });
+      codexControl = nextCodexControl;
+      await connection.configureCodex(enabled);
+      return state();
+    } finally { savingConnection = false; }
   });
   handle('client:projects', async () => (await projects()).map(({ name, id }) => ({ name, id })));
   handle('client:plugins', async () => (await installedPlugins()).map(({ id, name }) => ({ id, name })));
@@ -140,7 +150,7 @@ async function bootstrap() {
         const available = new Set((await codexProjects()).map(p => p.id));
         if (requestedCodex.some(id => !available.has(id))) throw new Error('选中的 Codex 项目已不可用');
       }
-      const nextCodexControl = { codexWriteEnabled: value.codexWriteEnabled, codexEndpoint: value.codexEndpoint };
+      const nextCodexControl = codexAccess({ ...value });
       await persist({ config: next, token: nextToken, projectIds: requested, pluginIds: requestedPlugins, codexProjectIds: requestedCodex, codexControl: nextCodexControl });
       codexControl = nextCodexControl;
       codexProjectIds = requestedCodex; pluginIds = requestedPlugins; projectIds = requested;

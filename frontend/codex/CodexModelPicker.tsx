@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { CodexModelInfo } from '../../shared/codex.ts';
 import { Icon } from '../components/Icon.tsx';
+import { usePresence } from '../ui/presence.ts';
 
 const EFFORT_LABELS: Record<string, string> = {
   minimal: '极低',
@@ -35,6 +36,7 @@ export function CodexModelPicker({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const presence = usePresence(open);
 
   const currentModel = models.find(m => m.model === selectedModel || m.id === selectedModel) || models[0];
   const efforts = currentModel?.supportedReasoningEfforts || [];
@@ -101,8 +103,15 @@ export function CodexModelPicker({
         {currentEffortText && <span className="cx-model-effort">{currentEffortText}</span>}
       </button>
 
-      {open && (
-        <div id={menuId} className={`cx-model-popover ${view === 'effort' ? 'cx-effort-popover' : 'cx-models-popover'}`} role="dialog" aria-label="模型与思考强度">
+      {presence.mounted && (
+        <div
+          id={menuId}
+          className={`cx-model-popover ${view === 'effort' ? 'cx-effort-popover' : 'cx-models-popover'}`}
+          data-state={presence.state}
+          inert={!open}
+          role="dialog"
+          aria-label="模型与思考强度"
+        >
           {view === 'effort' && hasMultipleEfforts ? (
             <div className="cx-effort-panel">
               <div className="cx-effort-badge">

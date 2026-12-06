@@ -15,11 +15,14 @@ import type {
 } from '../../shared/codex.ts';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
 import { ErrorNotice } from '../components/ErrorNotice.tsx';
+import { LoadOlder } from '../components/LoadOlder.tsx';
 import { codexPath } from './CodexSidebar.tsx';
-import { CodexMessageRow } from './CodexTimeline.tsx';
+import { CodexTranscript } from './CodexTimeline.tsx';
 import { CodexQueuePanel } from './CodexQueuePanel.tsx';
 import { CodexComposer } from './CodexComposer.tsx';
 import type { CodexInspectorData } from './CodexInspector.tsx';
+import { useAttachments } from '../ui/attachments.ts';
+import { readModelChoice, validChoice, writeModelChoice, type ModelChoice } from './model-preference.ts';
 
 const statuses: Record<string, string> = {
   idle: '等待输入',
@@ -108,8 +111,10 @@ export function CodexSession({
   deviceId,
   sessionId,
   preserveScroll,
+  onSend,
   composerTarget,
   onOpenFile,
+  onPreviewLocal,
   onInspectorData,
   routePrefix = 'codex',
 }: {
@@ -118,8 +123,12 @@ export function CodexSession({
   deviceId: string;
   sessionId: string;
   preserveScroll?: () => void;
+  /** Sending jumps to the latest message, like the desktop composer. */
+  onSend?: () => void;
   composerTarget?: HTMLElement | null;
   onOpenFile?: (path: string, view?: 'file' | 'diff' | 'preview') => void;
+  /** Preview a file still in the composer, read in this browser. */
+  onPreviewLocal?: (file: File, name: string) => void;
   onInspectorData?: (data: CodexInspectorData) => void;
   routePrefix?: 'codex' | 'agents';
 }) {
@@ -136,12 +145,15 @@ export function CodexSession({
   const [reading, setReading] = useState(false);
   const [activity, setActivity] = useState<CodexActivity>(empty);
   const [models, setModels] = useState<CodexModelInfo[]>([]);
-  const [selectedModel, setSelectedModel] = useState('');
-  const [selectedEffort, setSelectedEffort] = useState('');
+  const [defaultModel, setDefaultModel] = useState('');
+  // An explicit pick in this view. Without one, an existing chat shows its own
+  // settings and a new chat starts from the last pick saved for this device.
+  const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [queueItems, setQueueItems] = useState<CodexQueuedMessage[]>([]);
 
   const input = useRef<HTMLTextAreaElement>(null);
   const restoreFocus = useRef(false);
+  const attachments = useAttachments(workspace.call);
 
   useLayoutEffect(() => {
     const element = input.current;
@@ -193,10 +205,7 @@ export function CodexSession({
         if (!active || !mounted.current) return;
         const list = Array.isArray(result?.models) ? result.models : [];
         setModels(list);
-        setSelectedModel(current => {
-          if (current && list.some(m => m.model === current)) return current;
-          return result?.defaultModel || list.find(m => m.isDefault)?.model || list[0]?.model || '';
-        });
+        setDefaultModel(result?.defaultModel || list.find(m => m.isDefault)?.model || list[0]?.model || '');
       })
       .catch(() => {});
     return () => {
@@ -204,10 +213,22 @@ export function CodexSession({
     };
   }, [attached, canModels, sessionId, workspace]);
 
-  useEffect(() => {
-    if (activity.model && !selectedModel) setSelectedModel(activity.model);
-    if (activity.reasoningEffort && !selectedEffort) setSelectedEffort(activity.reasoningEffort);
-  }, [activity.model, activity.reasoningEffort, selectedModel, selectedEffort]);
+  const creatingChat = item?.kind === 'project';
+  const shown = useMemo<ModelChoice>(() => {
+    const explicit = validChoice(models, choice);
+    if (explicit) return explicit;
+    if (!creatingChat && activity.model) return { model: activity.model, effort: activity.reasoningEffort || '' };
+    const saved = validChoice(models, readModelChoice(deviceId));
+    if (saved) return saved;
+    const fallback = models.find(m => m.model === defaultModel) || models[0];
+    return fallback ? { model: fallback.model, effort: fallback.defaultReasoningEffort } : { model: '', effort: '' };
+  }, [models, choice, creatingChat, activity.model, activity.reasoningEffort, deviceId, defaultModel]);
+  // New chats always state the shown model; existing chats only override on an explicit pick.
+  const sendChoice = creatingChat ? shown : validChoice(models, choice);
+  const pick = (next: ModelChoice) => {
+    setChoice(next);
+    writeModelChoice(deviceId, next);
+  };
 
   useEffect(() => {
     if (!attached || !canRead) return;
@@ -227,7 +248,8 @@ export function CodexSession({
         };
         setActivity(snapshot.current);
         setReadError('');
-        if (value.runStatus === 'active') nextDelay = 650;
+        // Streamed deltas are buffered on the Client; poll briskly while a turn runs.
+        if (value.runStatus === 'active' || value.turnId) nextDelay = 450;
         if (canQueue) {
           void workspace
             .call<CodexQueuedMessage[]>('queue')
@@ -271,11 +293,11 @@ export function CodexSession({
     return {
       git: activity.git,
       gitBranch: activity.gitBranch,
-      model: activity.model || selectedModel || null,
+      model: activity.model || shown.model || null,
       sources,
       turnChanges: [...changeMap.values()],
     };
-  }, [activity.git, activity.gitBranch, activity.model, activity.messages, selectedModel]);
+  }, [activity.git, activity.gitBranch, activity.model, activity.messages, shown.model]);
 
   useEffect(() => {
     onInspectorData?.(inspectorData);
@@ -284,11 +306,11 @@ export function CodexSession({
   const older = async () => {
     const before = snapshot.current.cursor;
     const generation = epoch.current;
-    if (reading || !before) return;
+    if (reading || !before) return true;
     setReading(true);
     try {
       const page = await workspace.call<CodexActivity>('activity', { cursor: before });
-      if (!mounted.current || generation !== epoch.current) return;
+      if (!mounted.current || generation !== epoch.current) return true;
       preserveScroll?.();
       snapshot.current = {
         ...snapshot.current,
@@ -296,8 +318,10 @@ export function CodexSession({
         cursor: page.cursor,
       };
       setActivity(snapshot.current);
+      return true;
     } catch (err) {
       if (mounted.current && generation === epoch.current) setReadError(errorMessage(err));
+      return false;
     } finally {
       if (mounted.current && generation === epoch.current) setReading(false);
     }
@@ -314,9 +338,11 @@ export function CodexSession({
     actionPending.current = true;
     setPending(true);
     setError('');
+    if (op === 'message' || op === 'steer') onSend?.();
     try {
       const value = await workspace.call<CodexCreateResult>(op, args);
       if (!mounted.current || workspace.store.getState().selection !== selection) return false;
+      if (['create', 'message', 'steer'].includes(op)) attachments.clear();
       if (op === 'create') {
         navigate(targetRoute(value.sessionId), {
           state: value.sent ? null : { draft, error: `会话已创建；首条消息未确认：${value.error || '请在本机核对后再发送'}` },
@@ -347,7 +373,11 @@ export function CodexSession({
   const canTakeover = Boolean(item?.operations.includes('takeover'));
   const controlBlocked = !attached || pending || (busy && !owned);
   const canCompose = creating || canTakeover || item?.operations.includes('message') || Boolean(draft);
-  const canSend = !blocked && Boolean(draft.trim()) && (creating || (Boolean(activity.runStatus) && !readError));
+  const canAttach = Boolean(item?.operations.includes('upload'));
+  const ready = attachments.refs;
+  const canSend = !blocked && (Boolean(draft.trim()) || ready.length > 0) && !attachments.uploading && !attachments.failed
+    && (creating || (Boolean(activity.runStatus) && !readError));
+  const withFiles = ready.length ? { attachments: ready } : {};
   const status = attached
     ? creating
       ? writable
@@ -362,23 +392,25 @@ export function CodexSession({
     if (creating) {
       void act('create', {
         text: draft,
-        ...(selectedModel && { model: selectedModel }),
-        ...(selectedEffort && { effort: selectedEffort }),
+        ...withFiles,
+        ...(sendChoice?.model && { model: sendChoice.model }),
+        ...(sendChoice?.effort && { effort: sendChoice.effort }),
       });
       return;
     }
     if (active) {
       if (canQueue) {
-        void act('message', { text: draft, delivery: 'queue' });
+        void act('message', { text: draft, delivery: 'queue', ...withFiles });
       } else {
-        void act('steer', { text: draft, expectedTurnId: activity.turnId });
+        void act('steer', { text: draft, expectedTurnId: activity.turnId, ...withFiles });
       }
       return;
     }
     void act('message', {
       text: draft,
-      ...(selectedModel && { model: selectedModel }),
-      ...(selectedEffort && { effort: selectedEffort }),
+      ...withFiles,
+      ...(sendChoice?.model && { model: sendChoice.model }),
+      ...(sendChoice?.effort && { effort: sendChoice.effort }),
     });
   };
 
@@ -408,14 +440,17 @@ export function CodexSession({
         status={status}
         error={error}
         models={models}
-        selectedModel={selectedModel || activity.model || ''}
-        selectedEffort={selectedEffort || activity.reasoningEffort || ''}
-        onSelectModel={(model, defaultEffort) => {
-          setSelectedModel(model);
-          setSelectedEffort(defaultEffort);
-        }}
-        onSelectEffort={setSelectedEffort}
+        selectedModel={shown.model}
+        selectedEffort={shown.effort}
+        onSelectModel={(model, defaultEffort) => pick(validChoice(models, { model, effort: shown.effort }) || { model, effort: defaultEffort })}
+        onSelectEffort={effort => pick({ model: shown.model, effort })}
         tokenUsage={activity.tokenUsage}
+        attachments={attachments.items}
+        attachmentNotice={attachments.notice || attachments.items.find(a => a.status === 'error')?.error || ''}
+        canAttach={canAttach}
+        onAddFiles={attachments.add}
+        onRemoveAttachment={attachments.remove}
+        onPreviewAttachment={onPreviewLocal && (item => onPreviewLocal(item.file, item.name))}
       />
     </div>
   );
@@ -426,16 +461,8 @@ export function CodexSession({
       <ErrorNotice message={activity.notice} />
       {canRead && attached && (
         <>
-          {activity.cursor && (
-            <button type="button" className="cx-load-older" disabled={reading} onClick={() => void older()}>
-              {reading ? '正在加载…' : '加载较早记录'}
-            </button>
-          )}
-          <div className="cx-transcript" aria-live="polite">
-            {activity.messages.map(row => (
-              <CodexMessageRow key={row.id} row={row} onOpenFile={onOpenFile} />
-            ))}
-          </div>
+          {activity.cursor && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
+          <CodexTranscript rows={activity.messages} activeTurnId={activity.turnId} lastTurn={activity.lastTurn} onOpenFile={onOpenFile} />
           {activity.requests.map(request => (
             <RequestCard key={request.id} request={request} disabled={Boolean(blocked)} reply={args => act('respond', args)} />
           ))}

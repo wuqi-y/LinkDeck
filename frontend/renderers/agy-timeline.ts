@@ -12,18 +12,10 @@ interface Handlers { report: Report; onToast?: Report; onOpenFile?: Options['onO
 const copyTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 import { icon, relativeTime } from './agy-tree.ts';
 import { escapeHtml, highlightCode, normalizeLang } from './agy-highlight.ts';
+import { decodeFileHref, isLocalFile } from './file-links.ts';
 
 const md = new MarkdownIt({ html: false, linkify: true });
 md.disable('image');
-// Local references are handled by the selected host, never by browser navigation.
-function isLocalFile(value: string) {
-  if (/^file:\/\//i.test(value)) return true;
-  value = value.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?::\d+)?(?:-\d+)?)$/, '');
-  if (/^[a-z][a-z\d+.-]*:/i.test(value) || value.startsWith('//') || /[\r\n]/.test(value)) return false;
-  return /^(?:\.{1,2}\/|~\/|\/)/.test(value)
-    || /^[^\s<>]+\/[^\s<>]+$/.test(value)
-    || /^(?:[\w@-][\w .@-]*\.[a-z][\w-]*|\.[\w.-]+|Dockerfile|Makefile|LICENSE)(?:#L?\d+(?:-L?\d+)?|:\d+(?::\d+)?)?$/i.test(value);
-}
 md.validateLink = url => /^https?:\/\//i.test(url) || isLocalFile(url);
 
 function fileLinkOpen(path: string) {
@@ -35,13 +27,9 @@ function fileLinkOpen(path: string) {
 md.renderer.rules.link_open = (tokens, i) => {
   const href = String(tokens[i].attrGet('href') || '');
   if (isLocalFile(href)) {
-    // Markdown encodes spaces in ordinary paths; file URIs retain their encoding
-    // so the host can decode the path without losing the line-number fragment.
-    let path = href;
-    if (!/^file:/i.test(href)) {
-      try { path = decodeURIComponent(href); } catch { /* Host reports malformed paths. */ }
-    }
-    return fileLinkOpen(path);
+    // File URIs retain their encoding so the host can decode the path without
+    // losing the line-number fragment.
+    return fileLinkOpen(decodeFileHref(href));
   }
   return '<a target="_blank" rel="noopener noreferrer" href="' + escapeHtml(href) + '">';
 };

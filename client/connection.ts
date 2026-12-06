@@ -14,7 +14,7 @@ import { errorMessage } from '../shared/errors.ts';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { WebSocket } from 'ws';
-import { MAX_FRAME_BYTES, parseMessage, relayUrl, requireId, requireString, validateInput } from '../shared/protocol.ts';
+import { MAX_FRAME_BYTES, parseMessage, relayUrl, requireId, requireString, validateInput, validateScroll, validateScrollbackRequest } from '../shared/protocol.ts';
 import path from 'node:path';
 import { AgentManager } from './agents/manager.ts';
 import { agentDefinitions } from './agents/registry.ts';
@@ -45,6 +45,15 @@ export class Connection extends EventEmitter {
   update(patch: Partial<ConnectionState>) {
     this.state = { ...this.state, ...patch };
     this.emit('state', this.state);
+  }
+
+  async configureCodex(enabled: boolean) {
+    if (typeof enabled !== 'boolean') throw new Error('Codex 远程访问开关格式无效');
+    // Keep relay, terminals and other providers alive. The daemon and its
+    // running turns belong to the App, not to this remote subscription.
+    if (!this.config) return;
+    this.config = { ...this.config, codexRemoteEnabled: enabled };
+    await this.agents?.configure('codex', this.config);
   }
 
   start(config: ConnectionConfig) {
@@ -115,6 +124,24 @@ export class Connection extends EventEmitter {
           validateInput(message.text);
           if (!this.bridgeReady) this.send({ type: 'input-result', requestId: message.requestId, error: 'iTerm2 尚未就绪，输入未发送' });
           else this.writeBridge(message);
+        } else if (message.type === 'scrollback') {
+          requireId(message.requestId);
+          requireId(message.sessionId);
+          const before = validateScrollbackRequest(message.before);
+          if (!this.bridgeReady) this.send({ type: 'scrollback-result', requestId: message.requestId, error: 'iTerm2 尚未就绪' });
+          else {
+            try { this.writeBridge({ type: 'scrollback', requestId: message.requestId, sessionId: message.sessionId, before }); }
+            catch (error) { this.send({ type: 'scrollback-result', requestId: message.requestId, error: errorMessage(error) }); }
+          }
+        } else if (message.type === 'scroll') {
+          requireId(message.requestId);
+          requireId(message.sessionId);
+          const scroll = validateScroll(message);
+          if (!this.bridgeReady) this.send({ type: 'scroll-result', requestId: message.requestId, error: 'iTerm2 尚未就绪' });
+          else {
+            try { this.writeBridge({ type: 'scroll', requestId: message.requestId, sessionId: message.sessionId, ...scroll }); }
+            catch (error) { this.send({ type: 'scroll-result', requestId: message.requestId, error: errorMessage(error) }); }
+          }
         } else throw new Error('Server 返回未知消息');
       } catch (error) {
         this.update({ detail: errorMessage(error) });

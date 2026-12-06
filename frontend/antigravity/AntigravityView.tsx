@@ -75,6 +75,8 @@ export interface AntigravityViewBindings {
 "queue-count"?: ComponentProps<'span'>;
 "queue-list"?: ComponentProps<'ul'>;
 "compose"?: ComponentProps<'form'>;
+"attachments"?: ComponentProps<'div'>;
+"attach"?: ComponentProps<'span'>;
 "prompt"?: ComponentProps<'textarea'>;
 "destination"?: ComponentProps<'div'>;
 "target"?: ComponentProps<'button'>;
@@ -273,8 +275,10 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 </>}</button>
 <ul id={"queue-list"} {...bindings["queue-list"]}>{content["queue-list"] ?? <></>}</ul>
 </>}</section>
-<form id={"compose"} {...bindings["compose"]}>{content["compose"] ?? <><textarea id={"prompt"} aria-label={"消息"} rows={1} maxLength={16384} placeholder={"输入消息…"} disabled {...bindings["prompt"]}></textarea>
-<div className={"compose-tools"}><div id={"destination"} className={"destination"} {...bindings["destination"]}>{content["destination"] ?? <><button id={"target"} type={"button"} aria-label={"新会话所属项目"} aria-controls={"target-menu"} {...bindings["target"]}>{content["target"] ?? <><svg className={"icon"}><use href={"#i-folder"}></use>
+<form id={"compose"} {...bindings["compose"]}>{content["compose"] ?? <><div id={"attachments"} className={"compose-attachments"} {...bindings["attachments"]}>{content["attachments"] ?? <></>}</div>
+<textarea id={"prompt"} aria-label={"消息"} rows={1} maxLength={16384} placeholder={"输入消息…"} disabled {...bindings["prompt"]}></textarea>
+<div className={"compose-tools"}><span id={"attach"} className={"compose-attach"} {...bindings["attach"]}>{content["attach"] ?? <></>}</span>
+<div id={"destination"} className={"destination"} {...bindings["destination"]}>{content["destination"] ?? <><button id={"target"} type={"button"} aria-label={"新会话所属项目"} aria-controls={"target-menu"} {...bindings["target"]}>{content["target"] ?? <><svg className={"icon"}><use href={"#i-folder"}></use>
 </svg>
 <span id={"target-label"} {...bindings["target-label"]}>{content["target-label"] ?? <></>}</span>
 <svg className={"icon"}><use href={"#i-down"}></use>

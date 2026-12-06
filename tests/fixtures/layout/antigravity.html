@@ -137,8 +137,10 @@
           <ul id="queue-list"></ul>
         </section>
         <form id="compose">
+          <div id="attachments" class="compose-attachments"></div>
           <textarea id="prompt" aria-label="消息" rows="1" maxlength="16384" placeholder="输入消息…" disabled></textarea>
           <div class="compose-tools">
+            <span id="attach" class="compose-attach"></span>
             <div id="destination" class="destination">
               <button id="target" type="button" aria-label="新会话所属项目" aria-controls="target-menu"><svg class="icon"><use href="#i-folder"/></svg><span id="target-label"></span><svg class="icon"><use href="#i-down"/></svg></button>
               <div id="target-menu" class="select-menu" aria-label="项目" hidden></div>

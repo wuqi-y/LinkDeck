@@ -3,43 +3,30 @@ import type { Choice, ClientState, CodexSharedMode, DesktopApi, Result } from '.
 import { errorMessage } from '../../shared/errors.ts';
 export type ChoiceKind = 'project' | 'plugin' | 'codex';
 export interface DesktopState {
-  codexWriteEnabled: boolean; codexEndpoint: string; codexEndpointDetecting: boolean; codexEndpointDetail: string;
+  codexWriteEnabled: boolean;
   codexSharedMode: CodexSharedMode | null; codexModeReading: boolean; codexModeTarget: boolean | null; codexModeError: string; codexReconnectRequired: boolean;
+  codexRemoteSaving: boolean; codexRemoteError: string;
   host: ClientState | null; serverUrl: string; name: string; token: string; ready: boolean; connecting: boolean;
   choices: Record<ChoiceKind, Choice[]>; selected: Record<ChoiceKind, string[]>; saved: Record<ChoiceKind, string[]>;
   codexReady: boolean; codexError: string; error: string; toast: string; toastTone: 'info' | 'success'; toastRevision: number;
   sessions: boolean; sessionReady: boolean; sessionSaving: boolean; sessionError: string;
 }
 export function sameSelection(a: string[], b: string[]) { return a.length === b.length && b.every(id => a.includes(id)); }
-export function isDirty(state: DesktopState) { return state.codexReconnectRequired || state.codexWriteEnabled !== (state.host?.config.codexWriteEnabled ?? false) || state.codexEndpoint !== (state.host?.config.codexEndpoint ?? '') || (['project', 'plugin', 'codex'] as const).some(key => !sameSelection(state.selected[key], state.saved[key])); }
+export function isDirty(state: DesktopState) { return state.codexReconnectRequired || state.codexWriteEnabled !== (state.host?.config.codexWriteEnabled ?? false) || (['project', 'plugin', 'codex'] as const).some(key => !sameSelection(state.selected[key], state.saved[key])); }
 function unwrap<T>(result: Result<T>) { if (!result.ok) throw new Error(result.error); return result.value; }
 export function createDesktop(api: DesktopApi) {
   const empty = () => ({ project: [], plugin: [], codex: [] });
-  const store = createStore<DesktopState>(() => ({ codexWriteEnabled: false, codexEndpoint: '', codexEndpointDetecting: false, codexEndpointDetail: '', host: null, serverUrl: '', name: '', token: '', ready: false, connecting: false,
+  const store = createStore<DesktopState>(() => ({ codexWriteEnabled: false, host: null, serverUrl: '', name: '', token: '', ready: false, connecting: false,
     codexSharedMode: null, codexModeReading: false, codexModeTarget: null, codexModeError: '', codexReconnectRequired: false,
+    codexRemoteSaving: false, codexRemoteError: '',
     choices: empty(), selected: empty(), saved: empty(), codexReady: false, codexError: '', error: '', toast: '', toastTone: 'info', toastRevision: 0,
     sessions: false, sessionReady: false, sessionSaving: false, sessionError: '' }));
-  let generation = 0, sessionRead = 0, endpointRead = 0, modeRead = 0, unsubscribe: (() => void) | undefined;
+  let generation = 0, sessionRead = 0, modeRead = 0, unsubscribe: (() => void) | undefined;
   let codexDefaultsPending = false;
   const choiceRevision = { project: 0, plugin: 0, codex: 0 };
   const report = (error: unknown) => store.setState({ error: errorMessage(error) });
   const toast = (message: string, tone: DesktopState['toastTone'] = 'info') => store.setState(s => ({ toast: message, toastTone: tone, toastRevision: s.toastRevision + 1 }));
-  const applyHost = (host: ClientState, initialize = false) => store.setState({ host, ...(initialize ? { serverUrl: host.config.serverUrl, name: host.config.name, codexWriteEnabled: host.config.codexWriteEnabled ?? false, codexEndpoint: host.config.codexEndpoint ?? '' } : {}) });
-  const readCodexEndpoint = async () => {
-    if (store.getState().codexModeTarget !== null || store.getState().codexEndpoint.trim()) return;
-    const gen = generation, revision = ++endpointRead;
-    store.setState({ codexEndpointDetecting: true, codexEndpointDetail: '' });
-    try {
-      const result = unwrap(await api.codexEndpoint());
-      // A late discovery must not replace an address the user has edited.
-      if (gen !== generation || revision !== endpointRead || store.getState().codexEndpoint.trim()) return;
-      store.setState({ codexEndpoint: result.endpoint, codexEndpointDetail: result.detail });
-    } catch (error) {
-      if (gen === generation && revision === endpointRead) store.setState({ codexEndpointDetail: '自动检测 Codex 地址失败：' + errorMessage(error) });
-    } finally {
-      if (gen === generation && revision === endpointRead) store.setState({ codexEndpointDetecting: false });
-    }
-  };
+  const applyHost = (host: ClientState, initialize = false) => store.setState({ host, ...(initialize ? { serverUrl: host.config.serverUrl, name: host.config.name, codexWriteEnabled: host.config.codexWriteEnabled ?? false } : {}) });
   const refreshChoices = async (kind: ChoiceKind, selection = store.getState().selected[kind], firstRun = kind === 'codex' && codexDefaultsPending) => {
     const gen = generation, revision = ++choiceRevision[kind];
     try {
@@ -69,7 +56,7 @@ export function createDesktop(api: DesktopApi) {
       const state = unwrap(await api.codexSharedMode());
       if (gen === generation && revision === modeRead) store.setState({ codexSharedMode: state });
     } catch (error) {
-      if (gen === generation && revision === modeRead) store.setState({ codexSharedMode: { status: 'unknown', detail: '读取共享模式失败：' + errorMessage(error) } });
+      if (gen === generation && revision === modeRead) store.setState({ codexSharedMode: { status: 'unknown', detail: '读取 App 直连状态失败：' + errorMessage(error) } });
     } finally {
       if (gen === generation && revision === modeRead) store.setState({ codexModeReading: false });
     }
@@ -80,12 +67,11 @@ export function createDesktop(api: DesktopApi) {
       const gen = ++generation;
       unsubscribe?.(); unsubscribe = api.onState(host => { if (gen === generation) applyHost(host); });
       void readSessions();
-      store.setState({ ready: false, codexModeTarget: null, codexSharedMode: null });
+      store.setState({ ready: false, codexModeTarget: null, codexSharedMode: null, codexRemoteSaving: false, codexRemoteError: '' });
       void readCodexSharedMode();
       try {
         const host = unwrap(await api.getState()); if (gen !== generation) return;
         applyHost(host, true);
-        void readCodexEndpoint();
         codexDefaultsPending = host.config.codexProjectIds == null;
         const selected = { project: host.config.projectIds || [], plugin: host.config.pluginIds || [], codex: host.config.codexProjectIds || [] };
         store.setState({ selected, saved: selected });
@@ -96,18 +82,18 @@ export function createDesktop(api: DesktopApi) {
       } catch (error) { if (gen === generation) report('读取 Agent 共享选项失败：' + errorMessage(error)); }
     },
     stop() { generation++; sessionRead++; unsubscribe?.(); unsubscribe = undefined; },
-    async setCodexSharedMode(enabled: boolean) {
+    async connectCodexBackend() {
       const s = store.getState();
-      if (!s.ready || s.connecting || s.codexModeTarget !== null || !s.codexSharedMode || s.codexSharedMode.status === 'unknown') return;
-      const gen = generation, revision = ++endpointRead;
+      if (!s.ready || s.connecting || s.codexRemoteSaving || s.codexModeTarget !== null || !s.codexSharedMode || s.codexSharedMode.status === 'unknown') return;
+      const gen = generation;
       modeRead++;
-      store.setState({ codexModeTarget: enabled, codexModeReading: false, codexModeError: '', codexEndpointDetecting: false, codexEndpointDetail: '' });
+      store.setState({ codexModeTarget: true, codexModeReading: false, codexModeError: '' });
       try {
-        const result = unwrap(await api.setCodexSharedMode(enabled));
-        if (result.status !== (enabled ? 'enabled' : 'disabled')) throw new Error('共享模式切换后的状态未确认，请刷新后重试');
-        if (gen !== generation || revision !== endpointRead) return;
-        // Only verified success changes the draft. Saving project access remains explicit.
-        store.setState({ codexWriteEnabled: enabled, ...(enabled ? { codexEndpoint: 'unix://' } : {}), codexSharedMode: result, codexReconnectRequired: true });
+        const result = unwrap(await api.connectCodexBackend());
+        if (result.status !== 'enabled') throw new Error('App 直连入口未确认，请刷新后重试');
+        if (gen !== generation) return;
+        // Verified success only marks a reconnect as needed. Saving project access remains explicit.
+        store.setState({ codexSharedMode: result, codexReconnectRequired: true });
       } catch (error) {
         if (gen !== generation) return;
         // Restart can succeed even if its verification times out. Re-read the
@@ -119,23 +105,37 @@ export function createDesktop(api: DesktopApi) {
         if (gen === generation) store.setState({ codexModeTarget: null });
       }
     },
-    setCodexEndpoint(value: string) { endpointRead++; store.setState({ codexEndpoint: value, codexEndpointDetecting: false, codexEndpointDetail: '' }); },
+    async setCodexRemoteEnabled(enabled: boolean) {
+      const s = store.getState();
+      if (!s.ready || s.connecting || s.codexRemoteSaving || s.codexModeTarget !== null) return;
+      const gen = generation;
+      store.setState({ codexRemoteSaving: true, codexRemoteError: '' });
+      try {
+        const host = unwrap(await api.setCodexRemoteEnabled(enabled));
+        if (gen === generation) applyHost(host);
+      } catch (error) {
+        if (gen !== generation) return;
+        store.setState({ codexRemoteError: errorMessage(error) });
+        try { const host = unwrap(await api.getState()); if (gen === generation) applyHost(host); }
+        catch (readError) { if (gen === generation) store.setState({ codexRemoteError: `${errorMessage(error)}；读取状态失败：${errorMessage(readError)}` }); }
+      } finally { if (gen === generation) store.setState({ codexRemoteSaving: false }); }
+    },
     select(kind: ChoiceKind, id: string, checked: boolean) { store.setState(s => ({ selected: { ...s.selected, [kind]: checked ? [...new Set([...s.selected[kind], id])] : s.selected[kind].filter(value => value !== id) } })); },
     toggleProjects() { const s = store.getState(); store.setState({ selected: { ...s.selected, project: s.choices.project.every(p => s.selected.project.includes(p.id)) ? [] : s.choices.project.map(p => p.id) } }); },
     async refresh(kind: ChoiceKind) {
       const gen = generation;
       try {
-        await Promise.all([refreshChoices(kind), ...(kind === 'codex' ? [readCodexEndpoint(), readCodexSharedMode()] : [])]);
+        await Promise.all([refreshChoices(kind), ...(kind === 'codex' ? [readCodexSharedMode()] : [])]);
         if (gen !== generation || (kind === 'codex' && !store.getState().codexReady)) return;
         toast(kind === 'plugin' ? '已刷新本地插件列表' : '已刷新 Codex 项目列表');
       } catch (error) { if (gen === generation) report(error); }
     },
     async connect() {
-      const s = store.getState(); if (!s.ready || s.connecting || s.codexModeTarget !== null) return;
+      const s = store.getState(); if (!s.ready || s.connecting || s.codexRemoteSaving || s.codexModeTarget !== null) return;
       const gen = generation;
       store.setState({ connecting: true, error: '' });
       try {
-        const host = unwrap(await api.connect({ serverUrl: s.serverUrl.trim(), name: s.name.trim(), token: s.token.trim(), projectIds: s.selected.project, pluginIds: s.selected.plugin, codexProjectIds: s.selected.codex, codexWriteEnabled: s.codexWriteEnabled, codexEndpoint: s.codexEndpoint }));
+        const host = unwrap(await api.connect({ serverUrl: s.serverUrl.trim(), name: s.name.trim(), token: s.token.trim(), projectIds: s.selected.project, pluginIds: s.selected.plugin, codexProjectIds: s.selected.codex, codexRemoteEnabled: s.host?.config.codexRemoteEnabled !== false, codexWriteEnabled: s.codexWriteEnabled }));
         if (gen !== generation) return;
         applyHost(host, true); store.setState({ saved: s.selected, token: '', codexReconnectRequired: false }); toast('已发起连接请求', 'success');
       } catch (error) { if (gen === generation) report(error); }

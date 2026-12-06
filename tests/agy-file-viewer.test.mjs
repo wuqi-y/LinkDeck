@@ -134,3 +134,25 @@ test('text artifacts can switch from preview to complete escaped source', async 
   assert.equal(dialog.querySelector('.file-copy').disabled, false);
   viewer.close();
 });
+
+test('a composer attachment previews from this browser without any host request', async t => {
+  const dialog = setup(t);
+  const { fileViewer } = await import('../frontend/renderers/agy-file-viewer.ts');
+  const requests = [];
+  const viewer = fileViewer(dialog, async (op, args) => { requests.push({ op, args }); return null; });
+  await viewer.openLocal(new Blob(['<b>x</b>\nsecond']), 'notes.txt');
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector('.file-path').textContent, 'notes.txt');
+  assert.match(dialog.querySelector('.file-notice').textContent, /尚未发送/);
+  assert.match(dialog.querySelector('.file-content').innerHTML, /data-line="2"/);
+  assert.doesNotMatch(dialog.querySelector('.file-content').innerHTML, /<b>/);
+  assert.equal(dialog.querySelector('.file-view-diff').hidden, true);
+  assert.equal(dialog.querySelector('.file-copy').disabled, false);
+  await viewer.openLocal(new Blob([new Uint8Array([0, 1, 2])]), 'blob.bin');
+  assert.match(dialog.querySelector('.file-notice').textContent, /不是 UTF-8 文本/);
+  assert.deepEqual(requests, []);
+  // A later host file shows the Diff tab again.
+  await viewer.open({ path: 'app.ts', view: 'file' });
+  assert.equal(dialog.querySelector('.file-view-diff').hidden, false);
+  viewer.close();
+});

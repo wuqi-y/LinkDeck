@@ -1,10 +1,12 @@
 import type { ComponentProps, ReactNode } from 'react';
 export interface DesktopViewBindings {
 "codex-write"?: ComponentProps<'input'>;
-"codex-shared-mode"?: ComponentProps<'input'>;
+"codex-remote-enabled"?: ComponentProps<'input'>;
+"codex-remote-label"?: ComponentProps<'span'>;
+"codex-remote-status"?: ComponentProps<'p'>;
+"codex-connect-backend"?: ComponentProps<'button'>;
 "codex-mode-label"?: ComponentProps<'span'>;
 "codex-mode-status"?: ComponentProps<'p'>;
-"codex-endpoint"?: ComponentProps<'input'>;
 "overall-pill"?: ComponentProps<'span'>;
 "theme-toggle"?: ComponentProps<'button'>;
 "bridge-status"?: ComponentProps<'span'>;
@@ -57,7 +59,6 @@ export interface DesktopViewBindings {
 "codex-count"?: ComponentProps<'span'>;
 "refresh-codex"?: ComponentProps<'button'>;
 "codex-detail"?: ComponentProps<'p'>;
-"codex-endpoint-note"?: ComponentProps<'p'>;
 "codex-projects"?: ComponentProps<'div'>;
 "plugins-count"?: ComponentProps<'span'>;
 "refresh-plugins"?: ComponentProps<'button'>;
@@ -255,16 +256,19 @@ return <><header className={"appbar"}><div className={"appbar-left"}><h1 classNa
 </div>
 <button type={"button"} id={"refresh-codex"} className={"btn-ghost mini-btn"} {...bindings["refresh-codex"]}>{content["refresh-codex"] ?? <>{"刷新"}</>}</button>
 </div>
-<p className={"panel-card-note"}>{"仅展示 Codex App 中已添加的项目，默认全选。启用远程操作后连接本机共享服务，可查看并继续原会话；桌面 App 也须使用该共享服务。"}</p>
-<div className={"session-permission codex-mode-control"}><label htmlFor={"codex-shared-mode"}>{"ChatGPT 共享模式"}</label>
+<p className={"panel-card-note"}>{"仅展示 Codex App 中已添加的项目，默认全选。启用 App 直连后，远程 Web 可查看并继续同一会话。"}</p>
+<div className={"session-permission codex-mode-control"}><label htmlFor={"codex-remote-enabled"}>{"允许远程访问 Codex"}</label>
+<span id={"codex-remote-label"} className={"status-pill"} role={"status"} {...bindings["codex-remote-label"]}>{content["codex-remote-label"] ?? "读取中…"}</span>
+<input id={"codex-remote-enabled"} type={"checkbox"} role={"switch"} aria-describedby={"codex-remote-note codex-remote-label codex-remote-status"} disabled {...bindings["codex-remote-enabled"]} /></div>
+<p id={"codex-remote-note"} className={"panel-card-note"}>{"开关立即作用于已保存的项目，无需重启 App。关闭后停止远程访问，本地任务继续运行；项目和写入设置保留。"}</p>
+<p id={"codex-remote-status"} className={"panel-card-note"} role={"status"} {...bindings["codex-remote-status"]}>{content["codex-remote-status"] ?? <></>}</p>
+<div className={"session-permission codex-mode-control"}><span>{"App 直连入口"}</span>
 <span id={"codex-mode-label"} className={"status-pill"} role={"status"} {...bindings["codex-mode-label"]}>{content["codex-mode-label"] ?? "检测中…"}</span>
-<input id={"codex-shared-mode"} type={"checkbox"} role={"switch"} aria-describedby={"codex-mode-note codex-mode-label codex-mode-status"} disabled {...bindings["codex-shared-mode"]} /></div>
-<p id={"codex-mode-note"} className={"panel-card-note"}>{"开启或关闭都会重启本地 ChatGPT，运行中的任务会中断。仅对本次启动生效；切换成功后请保存并重连。"}</p>
+<button id={"codex-connect-backend"} type={"button"} className={"btn-ghost mini-btn"} aria-describedby={"codex-mode-note codex-mode-status"} disabled {...bindings["codex-connect-backend"]}>{content["codex-connect-backend"] ?? "启用 App 直连"}</button></div>
+<p id={"codex-mode-note"} className={"panel-card-note"}>{"首次启用会重启 App，中断运行中的任务，并打开仅限本机的控制入口。App 普通启动后可能需要再次启用；启用后请保存连接配置。"}</p>
 <p id={"codex-mode-status"} className={"panel-card-note"} role={"status"} {...bindings["codex-mode-status"]}>{content["codex-mode-status"] ?? <></>}</p>
-<label className={"switch-row"}><input id={"codex-write"} type={"checkbox"} {...bindings["codex-write"]} />{"允许远程操作 Codex（所选项目）"}</label>
-<label htmlFor={"codex-endpoint"}>{"高级：本机共享服务地址（选填）"}</label>
-<input id={"codex-endpoint"} type={"text"} placeholder={"留空连接本机共享服务 · unix://"} spellCheck={false} aria-describedby={"codex-endpoint-note"} {...bindings["codex-endpoint"]} />
-<p id={"codex-endpoint-note"} className={"panel-card-note"} role={"status"} {...bindings["codex-endpoint-note"]}>{content["codex-endpoint-note"] ?? <></>}</p>
+<label className={"switch-row"}><input id={"codex-write"} type={"checkbox"} {...bindings["codex-write"]} />{"允许远程新建、续聊和修改会话（保存后生效）"}</label>
+<p className={"panel-card-note"}>{"新建会话使用 App 当前选择的权限；已有会话保留原权限。"}</p>
 <p id={"codex-detail"} className={"agy-status-line"} role={"status"} {...bindings["codex-detail"]}>{content["codex-detail"] ?? <></>}</p>
 <div id={"codex-projects"} className={"choice-grid"} {...bindings["codex-projects"]}>{content["codex-projects"] ?? <></>}</div>
 </div>

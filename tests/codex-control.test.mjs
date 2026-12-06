@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, realpath, rm, rename, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodexControl, publicItem } from '../client/codex/control.ts';
@@ -39,7 +39,7 @@ async function fixture(t) {
     respond: (id, result) => responses.push({ id, result }), reject: (id, message) => rejected.push({ id, message }),
     close: () => events.disconnected(new Error('closed')),
   };
-  const control = new CodexControl('ws://127.0.0.1:4999', home, [project.id], () => {}, (_url, callbacks) => { events = callbacks; return rpc; });
+  const control = new CodexControl(home, [project.id], () => {}, callbacks => { events = callbacks; return rpc; });
   t.after(() => control.close());
   await control.start(); await control.refresh([project], [{ id: a }]); calls.length = 0;
   return { control, calls, responses, rejected, threads, loaded, turns, items, events, project, thread, root, other, home,
@@ -61,8 +61,24 @@ test('creates in the authorized root, retains partial creation and never restore
   const catalog = await f.control.refresh([f.project], [{ id: a }]);
   assert.equal(catalog.has(b), true);
   const start = f.calls.find(c => c.method === 'thread/start').params;
-  assert.deepEqual(start, { cwd: f.root, projectId: 'app-one', sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+  assert.deepEqual(start, { cwd: f.root, projectId: 'app-one' });
   await assert.rejects(f.control.create('private', 'no'), /共享项目/);
+});
+
+test('new remote chats use the current App owner permission selection and reject unknown modes', async t => {
+  const f = await fixture(t);
+  const state = { 'electron-renderer-content-owner': 'current',
+    'electron-owner-atoms:current': { 'permission-selection-by-host-id:local': { kind: 'agent-mode', agentMode: 'full-access' } },
+    'electron-owner-atoms:other': { 'permission-selection-by-host-id:local': { kind: 'agent-mode', agentMode: 'read-only' } } };
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify(state));
+  await f.control.create(f.project.id, 'hello');
+  assert.deepEqual(f.calls.find(c => c.method === 'thread/start').params,
+    { cwd: f.root, projectId: 'app-one', permissions: ':danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user' });
+  state['electron-owner-atoms:current']['permission-selection-by-host-id:local'].agentMode = 'future-mode';
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify(state));
+  const before = f.calls.filter(c => c.method === 'thread/start').length;
+  await assert.rejects(f.control.create(f.project.id, 'no'), /权限.*不受支持/);
+  assert.equal(f.calls.filter(c => c.method === 'thread/start').length, before);
 });
 
 test('existing threads rejoin the same server; steering and stopping require the current turn', async t => {
@@ -79,6 +95,34 @@ test('existing threads rejoin the same server; steering and stopping require the
   assert.equal(f.calls.filter(c => c.method === 'thread/resume').length, 1);
   assert.equal(f.calls.find(c => c.method === 'turn/steer').params.expectedTurnId, 'turn-one');
   assert.equal(f.calls.find(c => c.method === 'turn/interrupt').params.turnId, 'turn-one');
+});
+
+test('missing current-owner choices never borrow another account or legacy full-access settings', async t => {
+  const f = await fixture(t);
+  const state = { 'electron-owner-atoms:other': { 'permission-selection-by-host-id:local': { kind: 'agent-mode', agentMode: 'full-access' } },
+    'agent-mode': 'full-access' };
+  for (const owner of [undefined, 'current']) {
+    await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({ ...state, 'electron-renderer-content-owner': owner }));
+    await f.control.create(f.project.id, 'hello');
+    assert.deepEqual(f.calls.filter(c => c.method === 'thread/start').at(-1).params, { cwd: f.root, projectId: 'app-one' });
+  }
+});
+
+test('current App permission profiles and defaults remain explicit; corrupt settings fail before creating a chat', async t => {
+  const f = await fixture(t), file = join(f.home, '.codex-global-state.json');
+  for (const [selection, overrides] of [
+    [{ kind: 'profile', profileId: 'my-profile' }, { permissions: 'my-profile' }],
+    [{ kind: 'server-default' }, {}],
+    [{ kind: 'agent-mode', agentMode: 'read-only' }, { permissions: ':read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' }],
+  ]) {
+    await writeFile(file, JSON.stringify({ 'electron-renderer-content-owner': 'current', 'electron-owner-atoms:current': { 'permission-selection-by-host-id:local': selection } }));
+    await f.control.create(f.project.id, 'hello');
+    assert.deepEqual(f.calls.filter(c => c.method === 'thread/start').at(-1).params, { cwd: f.root, projectId: 'app-one', ...overrides });
+  }
+  const before = f.calls.filter(c => c.method === 'thread/start').length;
+  await writeFile(file, '{broken');
+  await assert.rejects(f.control.create(f.project.id, 'no'), SyntaxError);
+  assert.equal(f.calls.filter(c => c.method === 'thread/start').length, before);
 });
 
 test('project changes, unsupported direct input and symlink replacement prevent writes', async t => {
@@ -231,6 +275,8 @@ test('forks are assigned to the authorized App project and a partial assignment 
     if (method === 'thread/metadata/update') { assert.equal(params.projectId, f.project.appProjectId); throw new Error('assignment unavailable'); }
   });
   const result = await f.control.fork({ id: a, cwd: f.root });
+  assert.deepEqual(f.calls.find(c => c.method === 'thread/fork').params,
+    { threadId: a, excludeTurns: true, deferGoalContinuation: true }, 'forks retain the original permissions');
   assert.equal(result.sessionId, b); assert.match(result.error, /分叉已创建.*assignment unavailable/);
   assert.equal((await f.control.refresh([f.project], [{ id: a }])).has(b), true);
   assert.equal(f.calls.filter(c => c.method === 'thread/fork').length, 1);

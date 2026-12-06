@@ -1,42 +1,121 @@
-import { Fragment } from 'react';
+import { memo, useRef, useState } from 'react';
 import type { TerminalDevice, TerminalSelection } from './store.ts';
 import type { TerminalSession } from '../../shared/terminal.ts';
-export function directoryRows(devices: TerminalDevice[], query: string) {
+import { relativeTime } from '../renderers/agy-tree.ts';
+
+/** A pane counts as live while it produced output or had focus in the last half minute. */
+const LIVE_MS = 30_000;
+
+export interface DirectoryPane { session: TerminalSession; pane: number }
+export interface DirectoryGroup { key: string; window: string; tab: string; title: string; panes: DirectoryPane[]; activeAt: number }
+
+/**
+ * iTerm2 tabs with their split panes, most recently active tab first. Panes
+ * keep their on-screen order and numbering inside a tab, even when filtered.
+ */
+export function directoryGroups(device: TerminalDevice, query: string): DirectoryGroup[] {
   const filter = query.trim().toLowerCase();
-  return devices.flatMap(device => device.sessions.filter(session => !filter || [device.name, session.tabTitle, session.title, session.cwd].some(v => v?.toLowerCase().includes(filter))).map(session => ({ device, session })));
+  const groups = new Map<string, DirectoryGroup & { order: number }>();
+  for (const session of device.sessions) {
+    const key = `${session.window}/${session.tab}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, window: session.window, tab: session.tab, title: session.tabTitle || `标签 ${session.tab}`, panes: [], activeAt: 0, order: groups.size };
+      groups.set(key, group);
+    }
+    const pane = group.panes.length + 1;
+    group.panes.push({ session, pane });
+    group.activeAt = Math.max(group.activeAt, session.activeAt || 0);
+  }
+  const matches = (session: TerminalSession) => !filter
+    || [device.name, session.tabTitle, session.title, session.cwd].some(value => value?.toLowerCase().includes(filter));
+  return [...groups.values()]
+    .map(group => ({ ...group, panes: group.panes.filter(({ session }) => matches(session)) }))
+    .filter(group => group.panes.length)
+    .sort((a, b) => b.activeAt - a.activeAt || a.order - b.order)
+    .map(({ order: _order, ...group }) => group);
 }
-export function TerminalDirectory({ devices, query, selected, select }: { devices: TerminalDevice[]; query: string; selected: TerminalSelection | null; select(device: TerminalDevice, session: TerminalSession): void }) {
-  const rows = directoryRows(devices, query);
-  const available = rows.filter(row => row.device.status === 'ready');
+
+/** Panes in display order; ⌥1–9 follow this order. */
+export function directoryRows(devices: TerminalDevice[], query: string) {
+  return devices.flatMap(device => directoryGroups(device, query).flatMap(group => group.panes.map(({ session }) => ({ device, session }))));
+}
+
+function shortPath(cwd?: string) {
+  return cwd ? cwd.replace(/^\/Users\/[^/]+(?=\/|$)/, '~') : '目录未上报';
+}
+
+function Activity({ at, now }: { at?: number; now: number }) {
+  if (!at) return null;
+  const live = now - at < LIVE_MS;
+  return (
+    <time className={`session-time${live ? ' live' : ''}`} dateTime={new Date(at).toISOString()} title={live ? '最近有输出或操作' : new Date(at).toLocaleString()}>
+      {live ? '活跃' : relativeTime(at)}
+    </time>
+  );
+}
+
+export const TerminalDirectory = memo(function TerminalDirectory({ devices, query, selected, select }: { devices: TerminalDevice[]; query: string; selected: TerminalSelection | null; select(device: TerminalDevice, session: TerminalSession): void }) {
+  // Keep rows still while the pointer is over the list so a click never lands on a row that just moved.
+  const [holding, setHolding] = useState(false);
+  const order = useRef(new Map<string, string[]>());
   if (!devices.length) return <p className="device-note">暂无在线设备。请在 Mac 上打开 LinkDeck 客户端并连接到当前服务。</p>;
+  const rows = directoryRows(devices, query);
   if (query && !rows.length) return <p className="device-note">没有匹配的终端会话，请换个关键词试试。</p>;
-  return devices.map(device => {
-    const matches = rows.filter(row => row.device === device);
-    if (query && !matches.length) return null;
-    let previousWindow = '', previousTab = '', pane = 0, shownWindow = '', shownTab = '';
-    return <section className="device" key={device.id}>
-      <div className={`device-heading ${device.status !== 'ready' ? 'unavailable' : ''}`}>{device.name}<span className="device-session-total">{device.sessions.length}</span></div>
-      {(!device.sessions.length || device.status !== 'ready') && <p className="device-note">{device.status === 'ready' ? '暂无会话，请在 iTerm2 中打开终端。' : device.detail || '正在连接 iTerm2…'}</p>}
-      {device.sessions.map(session => {
-        const newWindow = previousWindow !== session.window, newTab = newWindow || previousTab !== session.tab;
-        if (newTab) pane = 0;
-        pane++;
-        previousWindow = session.window; previousTab = session.tab;
-        const match = matches.find(row => row.session === session);
-        if (!match) return null;
-        const showWindow = shownWindow !== session.window, showTab = showWindow || shownTab !== session.tab;
-        shownWindow = session.window; shownTab = session.tab;
-        const active = selected?.deviceId === device.id && selected.sessionId === session.id;
-        const hotkey = available.findIndex(row => row.session === session && row.device === device) + 1;
-        const path = session.cwd || '目录未上报';
-        return <Fragment key={session.id}>
-          {showWindow && <h3 className="window-heading">窗口 {session.window}</h3>}
-          {showTab && <h4 className="tab-heading"><span className="tab-index">{session.tab.padStart(2, '0')}</span>{session.tabTitle || `标签 ${session.tab}`}</h4>}
-          <button type="button" className={`session-item${active ? ' selected' : ''}`} aria-pressed={active} disabled={device.status !== 'ready'} title={`${session.title}\n${path}`} onClick={() => select(device, session)}>
-            <span className="pane-index">{pane}</span><strong>{session.title}</strong><small className="path">{path}</small>{hotkey > 0 && hotkey <= 9 && <kbd className="kbd session-hotkey">⌥{hotkey}</kbd>}
-          </button>
-        </Fragment>;
+  const available = rows.filter(row => row.device.status === 'ready');
+  const now = Date.now();
+  return (
+    <div className="session-directory" onPointerEnter={() => setHolding(true)} onPointerLeave={() => setHolding(false)}>
+      {devices.map(device => {
+        let groups = directoryGroups(device, query);
+        const previous = order.current.get(device.id);
+        if (holding && previous) {
+          const rank = (key: string) => { const index = previous.indexOf(key); return index < 0 ? previous.length : index; };
+          groups = [...groups].sort((a, b) => rank(a.key) - rank(b.key));
+        }
+        order.current.set(device.id, groups.map(group => group.key));
+        if (query && !groups.length) return null;
+        const windows = new Set(device.sessions.map(session => session.window)).size;
+        const ready = device.status === 'ready';
+        const item = ({ session, pane }: DirectoryPane, group: DirectoryGroup, single: boolean) => {
+          const active = selected?.deviceId === device.id && selected.sessionId === session.id;
+          const hotkey = available.findIndex(row => row.session === session && row.device === device) + 1;
+          const path = shortPath(session.cwd);
+          // A lone pane is the tab: lead with the tab's name and keep the shell title as detail.
+          const name = single ? group.title : session.title;
+          // Skip the shell title when the tab name already contains it (iTerm2 often derives one from the other).
+          const detail = single && !group.title.includes(session.title) ? `${session.title} · ${path}` : path;
+          return (
+            <button key={session.id} type="button" className={`session-item${single ? ' single' : ''}${active ? ' selected' : ''}`} aria-pressed={active} disabled={!ready}
+              title={`${group.title}\n${session.title}\n${session.cwd || path}`} onClick={() => select(device, session)}>
+              {!single && <span className="pane-index" aria-label={`分屏 ${pane}`}>{pane}</span>}
+              <strong>{name}</strong>
+              <span className="session-meta">
+                <Activity at={session.activeAt} now={now} />
+                {hotkey > 0 && hotkey <= 9 && <kbd className="kbd session-hotkey">⌥{hotkey}</kbd>}
+              </span>
+              <small className="path"><bdi>{detail}</bdi></small>
+            </button>
+          );
+        };
+        return (
+          <section className="device" key={device.id}>
+            <div className={`device-heading ${ready ? '' : 'unavailable'}`}>{device.name}<span className="device-session-total">{device.sessions.length}</span></div>
+            {(!device.sessions.length || !ready) && <p className="device-note">{ready ? '暂无会话，请在 iTerm2 中打开终端。' : device.detail || '正在连接 iTerm2…'}</p>}
+            {groups.map(group => group.panes.length === 1 && device.sessions.filter(s => s.window === group.window && s.tab === group.tab).length === 1
+              ? <div className="tab-group single" key={group.key}>{item(group.panes[0], group, true)}</div>
+              : (
+                <div className="tab-group" key={group.key}>
+                  <h4 className="tab-heading" title={group.title}>
+                    <span className="tab-title">{group.title}</span>
+                    <span className="tab-meta">{windows > 1 ? `窗口 ${group.window} · ` : ''}{device.sessions.filter(s => s.window === group.window && s.tab === group.tab).length} 个分屏</span>
+                  </h4>
+                  <div className="tab-panes">{group.panes.map(pane => item(pane, group, false))}</div>
+                </div>
+              ))}
+          </section>
+        );
       })}
-    </section>;
-  });
-}
+    </div>
+  );
+});

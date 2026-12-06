@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer as createHttpServer, IncomingMessage, ServerResponse } from 'node:http';
 import { Duplex } from 'node:stream';
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { createServer, isFileServingAllowed } from 'vite';
 import { createWebDevelopment } from '../scripts/dev-web.ts';
@@ -11,7 +12,10 @@ import { createHandler } from '../server/http.ts';
 
 // Exercise the real HTML/TSX transform pipeline without opening a port or
 // generating release bundles. Background dependency scans are unnecessary here.
+// Keep Vite's dependency cache out of node_modules/.vite: a running dev server
+// reads it, and rewriting it there breaks that server's pages with 504s.
 const offlineOptions = {
+  cacheDir: join(tmpdir(), 'remote-ssh-vite-test'),
   server: { watch: null, preTransformRequests: false },
   optimizeDeps: { noDiscovery: true, exclude: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'] },
 };

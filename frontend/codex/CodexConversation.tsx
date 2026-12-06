@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
 import { emptyHistory, mergeHistory } from '../state/history.ts';
 import { errorMessage } from '../../shared/agents.ts';
 import { fileViewer } from '../renderers/agy-file-viewer.ts';
 import { ErrorNotice } from '../components/ErrorNotice.tsx';
+import { LoadOlder } from '../components/LoadOlder.tsx';
 import { useConversationScroll } from '../ui/conversation-scroll.ts';
 import { useMedia } from '../ui/preferences.ts';
 import { useClipboard } from '../ui/clipboard.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Popover } from '../components/Popover.tsx';
 import { codexPath } from './CodexSidebar.tsx';
-import { CodexMessageRow } from './CodexTimeline.tsx';
+import { CodexTranscript } from './CodexTimeline.tsx';
+import type { CodexMessage } from '../../shared/codex.ts';
 import { CodexSession } from './CodexSession.tsx';
 import { CodexInspector, type CodexInspectorData } from './CodexInspector.tsx';
 
 interface Viewer {
   open(reference: { path: string; view?: string }, view?: string): Promise<void>;
+  openLocal(file: Blob, name: string): Promise<void>;
   dispose(): void;
 }
 
@@ -53,11 +56,15 @@ export function CodexConversation() {
     setFileError('');
     void viewerRef.current?.open({ path, ...(view && { view }) }, view);
   }, []);
+  const previewLocal = useCallback((file: File, name: string) => {
+    setFileError('');
+    void viewerRef.current?.openLocal(file, name);
+  }, []);
 
   useEffect(() => {
     if (!inspectorOpen) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.popover-panel, dialog[open]')) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.popover-trigger[aria-expanded=true], dialog[open]')) {
         setInspectorOpen(false);
         inspectorBtn.current?.focus();
       }
@@ -79,6 +86,10 @@ export function CodexConversation() {
   const [history, setHistory] = useState(emptyHistory);
   const snapshot = useRef(emptyHistory);
   const { messages, before } = history;
+  const historyRows = useMemo<CodexMessage[]>(
+    () => messages.map(row => ({ id: String(row.offset), role: row.role, text: row.text, ...(typeof row.at === 'number' && Number.isFinite(row.at) && { completedAt: row.at }) })),
+    [messages],
+  );
   const requestRevision = useRef(0);
 
   const updateHistory = (value: unknown, older = false) => {
@@ -128,18 +139,20 @@ export function CodexConversation() {
   }, [workspace, attached, deviceId, sessionId, item?.operations.includes('history')]);
 
   const older = async () => {
-    if (reading || before === null) return;
+    if (reading || before === null) return true;
     const selection = workspace.store.getState().selection;
     setReading(true);
     try {
       const revision = ++requestRevision.current;
       const page = await workspace.call('history', { before });
-      if (revision !== requestRevision.current) return;
-      if (workspace.store.getState().selection !== selection) return;
+      if (revision !== requestRevision.current) return true;
+      if (workspace.store.getState().selection !== selection) return true;
       preserveScroll();
       updateHistory(page, true);
+      return true;
     } catch (err) {
       if (workspace.store.getState().selection === selection) setError(errorMessage(err));
+      return false;
     } finally {
       setReading(false);
     }
@@ -225,24 +238,12 @@ export function CodexConversation() {
             <div ref={content} className="cx-content">
               {!item && <p className="cx-empty">会话尚未共享或设备已离线。可以返回目录选择其他会话。</p>}
               {item && !item.writable && !item.operations.includes('takeover') && item.kind !== 'project' && (
-                <p className="cx-capability-banner">已保存的会话记录（只读）· 在 Client 开启「ChatGPT 共享模式」与「允许远程操作」后可继续对话。</p>
+                <p className="cx-capability-banner">已保存的会话记录（只读）· 在 Client 开启「ChatGPT App 直连」与「允许远程操作」后可继续对话。</p>
               )}
               <ErrorNotice message={error} />
-              {attached && before !== null && (
-                <button type="button" className="cx-load-older" onClick={() => void older()} disabled={reading}>
-                  {reading ? '正在加载…' : '加载较早记录'}
-                </button>
-              )}
+              {attached && before !== null && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
               {attached && item?.operations.includes('history') && (
-                <div className="cx-transcript" aria-live="polite">
-                  {messages.map(row => (
-                    <CodexMessageRow
-                      key={row.offset}
-                      row={{ id: String(row.offset), role: row.role, text: row.text }}
-                      onOpenFile={openFile}
-                    />
-                  ))}
-                </div>
+                <CodexTranscript rows={historyRows} onOpenFile={openFile} />
               )}
               {attached && item?.operations.includes('history') && !messages.length && !error && (
                 <p className="cx-empty">此会话暂无可展示的记录。</p>
@@ -262,8 +263,10 @@ export function CodexConversation() {
                   deviceId={deviceId}
                   sessionId={sessionId}
                   preserveScroll={preserveScroll}
+                  onSend={scrollToBottom}
                   composerTarget={composerTarget}
                   onOpenFile={openFile}
+                  onPreviewLocal={previewLocal}
                   onInspectorData={setInspectorData}
                 />
               )}

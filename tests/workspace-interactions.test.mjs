@@ -20,6 +20,7 @@ async function fixture(t, { width = 1280, path = '/agents' } = {}) {
   if (path !== '/agents') await dom.act(async () => socket.receive({ type: 'attached', ...workspace.store.getState().selection }));
   return { dom, socket, workspace };
 }
+const livePanel = dom => dom.document.querySelector('.popover-panel:not([inert])');
 async function key(dom, target, fields) {
   await dom.act(async () => { const event = new dom.window.Event('keydown', { bubbles: true, cancelable: true }); Object.assign(event, fields); target.dispatchEvent(event); });
 }
@@ -63,7 +64,7 @@ test('mobile navigation isolates the drawer and restores focus on dismissal', as
   await dom.click('.directory-footer [aria-label="工作台设置"]');
   assert.match(dom.document.querySelector('.directory-footer').textContent, /退出登录/);
   await key(dom, dom.document, { key: 'Escape' });
-  assert.equal(dom.document.querySelector('.popover-panel'), null);
+  assert.equal(livePanel(dom), null);
   assert.equal(dom.document.querySelector('.directory').hidden, false);
 });
 
@@ -91,11 +92,15 @@ test('popover dismisses outside and Escape returns focus to its trigger', async 
   await dom.click('[aria-label="工作台设置"]');
   assert.ok(dom.document.querySelector('.popover-panel'));
   await key(dom, dom.document, { key: 'Escape' });
+  // The closing panel turns inert at once and unmounts after its exit transition.
+  assert.equal(livePanel(dom), null);
+  assert.equal(dom.document.querySelector('.popover-panel').dataset.state, 'closed');
+  await dom.act(() => new Promise(resolve => setTimeout(resolve, 200)));
   assert.equal(dom.document.querySelector('.popover-panel'), null);
   assert.equal(dom.document.activeElement.getAttribute('aria-label'), '工作台设置');
   await dom.click('[aria-label="工作台设置"]');
   await dom.act(async () => dom.document.querySelector('main').dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true })));
-  assert.equal(dom.document.querySelector('.popover-panel'), null);
+  assert.equal(livePanel(dom), null);
 });
 
 test('message and fenced-code copy preserve source text and surface clipboard failures', async t => {

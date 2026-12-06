@@ -1,9 +1,9 @@
 import { createStore } from 'zustand/vanilla';
 import { createChannel, RequestTimeoutError, type ChannelEnvironment } from '../state/channel.ts';
-import type { Scrollback, TerminalSession, TerminalScreen } from '../../shared/terminal.ts';
-import { validateInput, validateScreen, validateSessions, requireId, requireString } from '../../shared/protocol.ts';
+import type { Scrollback, ScrollbackPage, TerminalSession, TerminalScreen } from '../../shared/terminal.ts';
+import { MAX_SCROLL_STEPS, validateInput, validateScreen, validateScrollbackPage, validateSessions, requireId, requireString } from '../../shared/protocol.ts';
 import { errorMessage } from '../../shared/errors.ts';
-import { mergeHistory } from './scrollback.ts';
+import { MAX_RETAINED_LINES, mergeHistory, prependHistory } from './scrollback.ts';
 import { normalizeInput } from './keyboard.ts';
 
 export interface TerminalDevice { id: string; name: string; status: string; detail: string; sessions: TerminalSession[] }
@@ -12,12 +12,21 @@ export interface TerminalState {
   devices: TerminalDevice[]; selected: TerminalSelection | null; attached: boolean; owned: boolean; busy: boolean;
   frame: (TerminalScreen & { deviceId: string }) | null; history: Scrollback | null; error: string; feedback: string; inputStatus: string;
   draft: string; commands: string[]; historyIndex: number; draftBeforeHistory: string;
+  /** An older scrollback page is on its way. */
+  loadingOlder: boolean;
+  /** The oldest row iTerm2 still keeps, once a page has reported it. */
+  historyFloor: number | null;
 }
+const SCROLL_IN_FLIGHT = 3;
 export function createTerminal(env?: ChannelEnvironment) {
   const channel = createChannel(env);
   const store = createStore<TerminalState>(() => ({ devices: [], selected: null, attached: false, owned: false, busy: false,
-    frame: null, history: null, error: '', feedback: '', inputStatus: '', draft: '', commands: [], historyIndex: -1, draftBeforeHistory: '' }));
-  let attaching = false, generation = 0, inputCount = 0;
+    frame: null, history: null, error: '', feedback: '', inputStatus: '', draft: '', commands: [], historyIndex: -1, draftBeforeHistory: '',
+    loadingOlder: false, historyFloor: null }));
+  let attaching = false, generation = 0, inputCount = 0, olderRetryAt = 0;
+  // Wheel steps for a full-screen program. A few requests may be in flight so the
+  // program keeps moving during a gesture; the rest coalesce until one returns.
+  let scrollSteps = 0, scrolling = 0, scrollCell: { x?: number; y?: number } = {};
   let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   const feedback = (message: string, autoClear = false) => {
     clearTimeout(feedbackTimer);
@@ -25,8 +34,8 @@ export function createTerminal(env?: ChannelEnvironment) {
     if (message && autoClear) feedbackTimer = setTimeout(() => store.setState({ feedback: '' }), 2400);
   };
   const reset = () => {
-    attaching = false; generation++; inputCount = 0; clearTimeout(feedbackTimer);
-    store.setState({ attached: false, owned: false, busy: false, feedback: '', inputStatus: '' });
+    attaching = false; generation++; inputCount = 0; scrollSteps = 0; scrolling = 0; clearTimeout(feedbackTimer);
+    store.setState({ attached: false, owned: false, busy: false, feedback: '', inputStatus: '', loadingOlder: false });
   };
   const attach = () => {
     const { selected, attached, devices } = store.getState();
@@ -56,11 +65,14 @@ export function createTerminal(env?: ChannelEnvironment) {
       case 'control': if (attached && matches) store.setState({ owned: message.owned === true, busy: message.busy === true }); break;
       case 'screen': if (attached && matches) {
         const frame = { ...validateScreen(message), deviceId: String(message.deviceId) };
-        store.setState({ frame, history: mergeHistory(store.getState().history, frame.history) });
+        const previous = store.getState();
+        // A new width rewraps every row, so loaded pages and the known floor no longer line up.
+        const sameWidth = previous.frame?.cols === frame.cols;
+        store.setState({ frame, history: mergeHistory(previous.history, frame.history, sameWidth), ...(!sameWidth && { historyFloor: null }) });
       } break;
       case 'detached': reset(); store.setState({ error: `${message.reason}。屏幕内容可能已过期。` }); break;
       case 'error': attaching = false; store.setState({ error: String(message.error) }); break;
-      case 'input-result': break;
+      case 'input-result': case 'scrollback-result': case 'scroll-result': break;
       default: throw new Error('未知的 Server 消息');
     }
   });
@@ -89,14 +101,67 @@ export function createTerminal(env?: ChannelEnvironment) {
       return true;
     } catch (error) { store.setState({ error: errorMessage(error) }); return false; }
   };
+  /** Fetches the rows just above the retained history; the page reports where iTerm2's buffer ends. */
+  const loadOlder = () => {
+    const { attached, history, frame, loadingOlder, historyFloor } = store.getState();
+    if (!attached || !history || !frame || loadingOlder || Date.now() < olderRetryAt) return false;
+    if ((historyFloor !== null && history.first <= historyFloor) || history.first <= 0 || history.lines.length >= MAX_RETAINED_LINES) return false;
+    const current = generation, cols = frame.cols;
+    let pending: Promise<unknown>;
+    try { pending = channel.call('scrollback', { before: history.first }, 'scrollback-result', 12000, 32); }
+    catch { olderRetryAt = Date.now() + 3000; return false; }
+    store.setState({ loadingOlder: true });
+    void pending.then(value => {
+      if (generation !== current) return;
+      const page: ScrollbackPage = validateScrollbackPage(value);
+      const state = store.getState();
+      const next = state.history && state.frame?.cols === cols && page.cols === cols ? prependHistory(state.history, page) : null;
+      store.setState({ loadingOlder: false, ...(next && { history: next, historyFloor: page.floor }) });
+    }).catch(error => {
+      if (generation !== current) return;
+      olderRetryAt = Date.now() + 3000;
+      store.setState({ loadingOlder: false, error: `读取更早的终端记录失败：${errorMessage(error)}` });
+    });
+    return true;
+  };
+  const flushScroll = () => {
+    if (scrolling >= SCROLL_IN_FLIGHT || !scrollSteps) return;
+    if (!store.getState().attached) { scrollSteps = 0; return; }
+    const lines = Math.max(-MAX_SCROLL_STEPS, Math.min(MAX_SCROLL_STEPS, scrollSteps));
+    scrollSteps -= lines;
+    const current = generation;
+    let pending: Promise<unknown>;
+    try { pending = channel.call('scroll', { lines, ...scrollCell }, 'scroll-result', 8000, 32); }
+    catch (error) { scrollSteps = 0; store.setState({ error: `滚动失败：${errorMessage(error)}` }); return; }
+    scrolling++;
+    void pending.then(() => {
+      if (generation !== current) return;
+      scrolling--; flushScroll();
+    }, error => {
+      if (generation !== current) return;
+      scrolling--; scrollSteps = 0;
+      store.setState({ error: `滚动全屏程序失败：${errorMessage(error)}` });
+    });
+  };
+  /** Forwards wheel steps (negative is up) to a full-screen program, as the wheel does in iTerm2. */
+  const scroll = (lines: number, cell: { x?: number; y?: number } = {}) => {
+    const { attached, frame } = store.getState();
+    if (!attached || !frame?.mouse || !Number.isInteger(lines) || !lines) return false;
+    // Reversing direction drops steps still queued the other way.
+    if (Math.sign(lines) !== Math.sign(scrollSteps)) scrollSteps = 0;
+    scrollSteps = Math.max(-50, Math.min(50, scrollSteps + lines));
+    scrollCell = cell;
+    flushScroll();
+    return true;
+  };
   return {
-    store, channel, input, feedback,
+    store, channel, input, feedback, loadOlder, scroll,
     select(selected: TerminalSelection | null) {
       const previous = store.getState().selected;
       if (previous?.deviceId === selected?.deviceId && previous?.sessionId === selected?.sessionId && store.getState().attached) return;
       channel.failPending('已切换会话，执行结果未知；请查看原会话');
       if (channel.store.getState().connection === 'online') channel.send({ type: 'detach' });
-      reset(); store.setState({ selected, frame: null, history: null, draft: '', error: '', feedback: '' }); attach();
+      reset(); store.setState({ selected, frame: null, history: null, historyFloor: null, draft: '', error: '', feedback: '' }); attach();
     },
     toggleControl() {
       const { attached, owned, busy } = store.getState();

@@ -1,5 +1,5 @@
 import type { SidecarCall } from '../types.ts';
-export interface Endpoint { path: string; userTurns: boolean }
+export interface Endpoint { path: string; userTurns: boolean; media?: boolean }
 import { errorCode } from '../../../shared/errors.ts';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,9 +24,9 @@ export async function endpoint(dataDir: string): Promise<Endpoint | null> {
     try {
       const st = await lstat(path);
       if (!st.isSocket() || st.uid !== process.getuid!()) continue;
-      const capabilities = await exchange<{ dataDir?: string; userTurns?: boolean }>(path, { ping: true }, 2500);
+      const capabilities = await exchange<{ dataDir?: string; userTurns?: boolean; media?: boolean }>(path, { ping: true }, 2500);
       if (capabilities?.dataDir && resolve(capabilities.dataDir) !== resolve(dataDir)) continue;
-      if (capabilities?.userTurns) return { path, userTurns: true };
+      if (capabilities?.userTurns) return { path, userTurns: true, media: capabilities.media === true };
       legacy = { path, userTurns: false };
     } catch (error) {
       if (!['ENOENT', 'ECONNREFUSED', 'ECONNRESET'].includes(errorCode(error) || '')) failure = error;

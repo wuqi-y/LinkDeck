@@ -1,6 +1,9 @@
-import type { TerminalScreen, TerminalSession } from './terminal.ts';
+import type { ScrollbackPage, TerminalScreen, TerminalSession } from './terminal.ts';
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const MAX_HISTORY_LINES = 1000;
+export const SCROLLBACK_PAGE_LINES = 500;
+/** Wheel events forwarded to a full-screen program per request. */
+export const MAX_SCROLL_STEPS = 10;
 export const MAX_INPUT_BYTES = 16 * 1024;
 export const MAX_SESSIONS = 512;
 const encoder = new TextEncoder();
@@ -36,6 +39,11 @@ export function validateInput(input: unknown) {
   return text;
 }
 
+function activeTime(value: unknown) {
+  if (!Number.isSafeInteger(value) || Number(value) < 0) throw new Error('会话活动时间无效');
+  return value as number;
+}
+
 export function validateSessions(sessions: unknown): TerminalSession[] {
   if (!Array.isArray(sessions) || sessions.length > MAX_SESSIONS) throw new Error('会话列表无效');
   const ids = new Set();
@@ -50,6 +58,7 @@ export function validateSessions(sessions: unknown): TerminalSession[] {
       tab: requireString(session.tab, '标签页', 160),
       ...(session.tabTitle !== undefined && { tabTitle: requireString(session.tabTitle, '标签名称', 1024, 0) }),
       ...(session.cwd !== undefined && { cwd: requireString(session.cwd, '工作目录', 8192, 0) }),
+      ...(session.activeAt !== undefined && { activeAt: activeTime(session.activeAt) }),
     };
   });
 }
@@ -83,6 +92,8 @@ export function validateScreen(message: Record<string, unknown>): TerminalScreen
       lastEnd = end;
     }
   }
+  const { alternate, mouse } = message;
+  if ((alternate !== undefined && typeof alternate !== 'boolean') || (mouse !== undefined && typeof mouse !== 'boolean')) throw new Error('终端屏幕模式无效');
   const history = message.history as TerminalScreen['history'];
   if (history !== undefined) {
     if (!history || !Number.isSafeInteger(history.first) || !Number.isSafeInteger(history.top) ||
@@ -93,7 +104,35 @@ export function validateScreen(message: Record<string, unknown>): TerminalScreen
     }
   }
   return { type: 'screen', sessionId, cols, rows, lines, cursor, ...(styles && { styles: styles as NonNullable<TerminalScreen['styles']> }),
-    ...(history && { history: { first: history.first, top: history.top, lines: history.lines } }) };
+    ...(history && { history: { first: history.first, top: history.top, lines: history.lines } }),
+    ...(alternate && { alternate: true }), ...(mouse && { mouse: true }) };
+}
+
+/** Older iTerm2 rows fetched on demand: `lines` are the rows [first, top) at width `cols`; `floor` is the oldest row iTerm2 still keeps. */
+export function validateScrollbackPage(value: unknown): ScrollbackPage {
+  const page = value as ScrollbackPage | null;
+  if (!page || typeof page !== 'object' || ![page.first, page.top, page.floor].every(Number.isSafeInteger) ||
+      page.floor < 0 || page.first < page.floor || page.top < page.first || page.top - page.first > SCROLLBACK_PAGE_LINES ||
+      !Number.isInteger(page.cols) || page.cols < 1 || page.cols > 2000 ||
+      !Array.isArray(page.lines) || page.lines.length !== page.top - page.first ||
+      page.lines.some(line => typeof line !== 'string' || line.length > 16000 || /[\r\n]/.test(line))) {
+    throw new Error('终端历史分页格式无效');
+  }
+  return { first: page.first, top: page.top, floor: page.floor, cols: page.cols, lines: page.lines };
+}
+
+export function validateScrollbackRequest(before: unknown) {
+  if (!Number.isSafeInteger(before) || Number(before) < 0) throw new Error('终端历史位置无效');
+  return before as number;
+}
+
+/** Wheel steps for a full-screen program (negative scrolls up), at an optional 1-based cell. */
+export function validateScroll(message: { lines?: unknown; x?: unknown; y?: unknown }) {
+  const { lines, x, y } = message;
+  if (!Number.isInteger(lines) || lines === 0 || Math.abs(Number(lines)) > MAX_SCROLL_STEPS) throw new Error('滚动请求无效');
+  const cell = (value: unknown, max: number) => value === undefined || (Number.isInteger(value) && Number(value) >= 1 && Number(value) <= max);
+  if (!cell(x, 2000) || !cell(y, 1000)) throw new Error('滚动位置无效');
+  return { lines: lines as number, ...(x !== undefined && { x: x as number }), ...(y !== undefined && { y: y as number }) };
 }
 
 export function relayUrl(value: unknown) {

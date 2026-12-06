@@ -1,5 +1,5 @@
 import { object } from '../../shared/agents.ts';
-export interface Message { offset: number; role: string; text: string }
+export interface Message { offset: number; role: string; text: string; at?: number }
 export interface History { messages: Message[]; before: number | null; end: number; version: string }
 export const emptyHistory: History = { messages: [], before: null, end: 0, version: '' };
 function replaced(previous: string, next: string) {

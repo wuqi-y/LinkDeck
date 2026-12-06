@@ -67,9 +67,10 @@ server.on('upgrade', (request, socket, head) => {
           let requestId = null, responseType = 'input-result';
           try {
             const message = parseMessage(raw.toString());
-            if (['input', 'agy-call', 'agent-call'].includes(message.type)) {
+            const responses: Record<string, string> = { input: 'input-result', scrollback: 'scrollback-result', scroll: 'scroll-result', 'agy-call': 'agy-result', 'agent-call': 'agent-result' };
+            if (Object.hasOwn(responses, message.type)) {
               requestId = requireId(message.requestId);
-              if (message.type !== 'input') responseType = message.type === 'agy-call' ? 'agy-result' : 'agent-result';
+              responseType = responses[message.type];
             }
           } catch { /* A malformed envelope cannot safely correlate an input response. */ }
           relay.send(ws, requestId ? { type: responseType, requestId, error: errorMessage(error) } : { type: 'error', error: errorMessage(error) });
