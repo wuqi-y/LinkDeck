@@ -5,10 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
-import { Auth } from '../server/auth.ts';
 import { createHandler, loadAssets } from '../server/http.ts';
 
-const webToken = 'w'.repeat(43);
 async function request(handler, url, { method = 'GET', body, origin = 'https://terminal.example', cookie } = {}) {
   const req = Readable.from(body ? [Buffer.from(body)] : []);
   Object.assign(req, { url, method, headers: { origin, host: 'localhost', 'content-type': 'application/json', cookie }, socket: { remoteAddress: '127.0.0.1' } });
@@ -17,30 +15,14 @@ async function request(handler, url, { method = 'GET', body, origin = 'https://t
   return response;
 }
 
-test('HTTP login uses secure HttpOnly cookies and invalidates active sockets on logout', async () => {
-  const auth = new Auth({ clientToken: 'c'.repeat(43), webToken });
-  const viewers = new Set();
-  const handler = createHandler({ auth, relay: { viewers }, files: new Map(), publicOrigin: 'https://terminal.example' });
-  const login = await request(handler, '/api/login', { method: 'POST', body: JSON.stringify({ token: webToken }) });
-  assert.equal(login.status, 200);
-  assert.match(login.headers['Content-Security-Policy'], /connect-src 'self' wss:\/\/terminal.example/);
-  const cookie = login.headers['Set-Cookie'];
-  for (const flag of ['HttpOnly', 'SameSite=Strict', 'Secure']) assert.ok(cookie.includes(flag));
-  assert.ok(!login.body.includes(webToken));
-  const session = await request(handler, '/api/session', { cookie });
-  assert.equal(JSON.parse(session.body).authenticated, true);
-  let closed = false;
-  viewers.add({ authId: auth.read(cookie), socket: { close() { closed = true; } } });
-  await request(handler, '/api/logout', { method: 'POST', cookie });
-  assert.equal(closed, true);
-  assert.equal(auth.read(cookie), null);
-});
-
-test('cross-origin login, malformed JSON and oversized requests fail explicitly', async () => {
-  const handler = createHandler({ auth: new Auth({ clientToken: 'c'.repeat(43), webToken }), relay: { viewers: new Set() }, files: new Map(), publicOrigin: 'https://terminal.example' });
-  assert.equal((await request(handler, '/api/login', { method: 'POST', origin: 'https://evil.example', body: '{}' })).status, 403);
-  assert.equal((await request(handler, '/api/login', { method: 'POST', body: '{bad}' })).status, 400);
-  assert.equal((await request(handler, '/api/login', { method: 'POST', body: 'x'.repeat(5000) })).status, 400);
+test('the cookie login API is gone; Web access is proved per device over the socket', async () => {
+  const handler = createHandler({ files: new Map(), publicOrigin: 'https://terminal.example' });
+  for (const [url, method] of [['/api/login', 'POST'], ['/api/logout', 'POST'], ['/api/session', 'GET']]) {
+    const response = await request(handler, url, { method, body: '{}' });
+    assert.equal(response.status, 404, url);
+    assert.equal(response.headers['Set-Cookie'], undefined);
+  }
+  assert.match((await request(handler, '/missing')).headers['Content-Security-Policy'], /connect-src 'self' wss:\/\/terminal.example/);
 });
 
 async function builtFixture(t) {
@@ -52,8 +34,8 @@ async function builtFixture(t) {
 
 test('only enumerated assets resolve and arbitrary host files are inaccessible', async t => {
   const files = await loadAssets(await builtFixture(t));
-  const handler = createHandler({ auth: new Auth({ clientToken: 'c'.repeat(43), webToken }), relay: { viewers: new Set() }, files });
-  for (const url of ['/', '/agy', '/codex', '/agents', '/agy.css', '/style.css', '/console.css', '/workspace.css', '/codex.css', '/file-viewer.css']) {
+  const handler = createHandler({ files });
+  for (const url of ['/', '/terminal', '/agy', '/codex', '/agents', '/agy.css', '/style.css', '/console.css', '/workspace.css', '/codex.css', '/file-viewer.css']) {
     const response = await request(handler, url);
     assert.equal(response.status, 200);
     assert.ok(response.body.length > 100);

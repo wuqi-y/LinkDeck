@@ -2,8 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { IpcRendererEvent } from 'electron';
 import type { ClientState, DesktopApi } from '../shared/desktop.ts';
 
-// Expose only the client actions; renderer code never receives Node or the saved token.
+// Expose only the client actions; renderer code never receives Node or the saved
+// Client token. The device password is returned only when the page asks to show or copy it.
 const api: DesktopApi = {
+  platform: process.platform,
   getState: () => ipcRenderer.invoke('client:state'),
   sessionsEnabled: () => ipcRenderer.invoke('client:sessions-enabled'),
   setSessionsEnabled: enabled => ipcRenderer.invoke('client:set-sessions-enabled', enabled),
@@ -16,6 +18,12 @@ const api: DesktopApi = {
   connect: config => ipcRenderer.invoke('client:connect', config),
   disconnect: () => ipcRenderer.invoke('client:disconnect'),
   retry: () => ipcRenderer.invoke('client:retry'),
+  deviceCredentials: () => ipcRenderer.invoke('client:device-credentials'),
+  setDevicePassword: password => ipcRenderer.invoke('client:set-device-password', password),
+  regenerateDeviceId: () => ipcRenderer.invoke('client:regenerate-device-id'),
+  kickWeb: (browserId, minutes) => ipcRenderer.invoke('client:kick-web', { browserId, minutes }),
+  blockWeb: (browserId, matchFingerprint) => ipcRenderer.invoke('client:block-web', { browserId, matchFingerprint }),
+  unblockWeb: entryId => ipcRenderer.invoke('client:unblock-web', entryId),
   onState: callback => {
     const listener = (_event: IpcRendererEvent, state: ClientState) => callback(state);
     ipcRenderer.on('client:state', listener);

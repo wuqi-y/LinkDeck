@@ -4,6 +4,11 @@ import { MAX_FRAME_BYTES, parseMessage, requireId, requireString, validateInput,
 import { agentCatalog, checkAgentCall, providerId } from '../shared/agents.ts';
 import type { AgentCatalog } from '../shared/agents.ts';
 import { legacyCapabilities } from '../shared/legacy-agy.ts';
+import { MAX_AUTH_DEVICES, validateVerifier, type DeviceAuthStatus, type Verifier } from '../shared/device-auth.ts';
+import { verifyPassword } from '../shared/device-crypto.ts';
+import { AttemptGuard } from './auth.ts';
+import { DeviceConflictError, type DeviceRegistry } from './registry.ts';
+import { validateBlockRules, validateBrowser, validateBrowserId, type BrowserIdentity, type RemoteWeb } from '../shared/web-access.ts';
 
 interface Socket {
   readyState: number;
@@ -16,9 +21,32 @@ interface Device {
   sessions: ReturnType<typeof validateSessions>;
   agents: Map<string, AgentCatalog>;
   legacyAgy?: boolean;
+  /** Salted digest of the device password, published by the Client itself. */
+  verifier: Verifier;
+  /** Browsers the owner blocked, with Server-clock expiry (null: until unblocked). */
+  blocks: { browserId: string; fingerprint: string | null; until: number | null }[];
+  /** Last list of remote Web pages sent to the device, to skip unchanged reports. */
+  reported: string;
 }
 interface Viewer {
-  socket: Socket; authId: string; deviceId: string | null; sessionId: string | null; provider: string | null;
+  socket: Socket; ip: string; deviceId: string | null; sessionId: string | null; provider: string | null;
+  /** Passwords this page submitted, kept only for the socket's lifetime so an offline device can be verified when it returns. */
+  credentials: Map<string, { password: string; proven: boolean }>;
+  /** Devices whose password this page proved; the catalog and every attach are limited to them. */
+  authorized: Set<string>;
+  /** Messages after an `auth` wait for it, so an attach sent right behind it sees the result. */
+  authenticating: Promise<void> | null;
+  /** Who the page says it is; shown to device owners and matched against their block lists. */
+  browser: BrowserIdentity | null;
+  /** The device list only checks passwords: it gets no catalog and is not shown to owners as a remote session. */
+  probe: boolean;
+  since: number;
+}
+interface RelayOptions {
+  /** Device ID ownership. Without it (unit tests) IDs are not bound to a secret. */
+  registry?: DeviceRegistry | null;
+  guard?: AttemptGuard;
+  verify?: (password: string, verifier: Verifier) => Promise<boolean>;
 }
 interface Pending {
   viewer: Viewer; device: Device; requestId: string; sessionId: string;
@@ -28,12 +56,20 @@ interface Pending {
   deviceResponse: string;
 }
 
-// Nothing is persisted here: reconnect supplies fresh state, never pending writes.
+// Only device ID ownership is persisted (by the registry): reconnect supplies
+// fresh state, never pending writes.
 export class Relay {
   devices = new Map<string, Device>();
   viewers = new Set<Viewer>();
   owners = new Map<string, Viewer>();
   pending = new Map<string, Pending>();
+  readonly registry: DeviceRegistry | null;
+  readonly guard: AttemptGuard;
+  private verify: (password: string, verifier: Verifier) => Promise<boolean>;
+
+  constructor({ registry = null, guard = new AttemptGuard(), verify = verifyPassword }: RelayOptions = {}) {
+    this.registry = registry; this.guard = guard; this.verify = verify;
+  }
 
   send(socket: Socket, message: unknown): boolean {
     if (socket.readyState !== 1) return false;
@@ -46,8 +82,9 @@ export class Relay {
     return true;
   }
 
-  catalog() {
-    return { type: 'catalog', devices: [...this.devices.values()].map(({ id, name, status, detail, sessions, agents }) => {
+  /** Every device; only for size checks. Viewers receive catalogFor(). */
+  catalog(filter: (device: Device) => boolean = () => true) {
+    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, sessions, agents }) => {
       const agy = agents.get('agy');
       return { id, name, status, detail, sessions, agents: [...agents.values()],
         // Compatibility projection for existing /agy pages; not a second store.
@@ -55,25 +92,160 @@ export class Relay {
     }) };
   }
 
-  broadcastCatalog() {
-    const catalog = this.catalog();
-    for (const viewer of this.viewers) this.send(viewer.socket, catalog);
+  catalogFor(viewer: Viewer) { return this.catalog(device => viewer.authorized.has(device.id)); }
+  sendCatalog(viewer: Viewer) { if (this.viewers.has(viewer)) this.send(viewer.socket, this.catalogFor(viewer)); }
+
+  /** With a device ID, only pages that may see that device are told about its change. */
+  broadcastCatalog(deviceId?: string) {
+    for (const viewer of this.viewers) if (!deviceId || viewer.authorized.has(deviceId)) this.send(viewer.socket, this.catalogFor(viewer));
   }
 
-  addDevice(socket: Socket, hello: { deviceId: unknown; name: unknown }): Device {
+  /** The owner's block that applies to this page, if any. */
+  blockFor(device: Device, viewer: Viewer) {
+    const browser = viewer.browser, now = Date.now();
+    if (!browser) return undefined;
+    return device.blocks.find(block => (block.until === null || block.until > now)
+      && (block.browserId === browser.id || (block.fingerprint !== null && block.fingerprint === browser.fingerprint)));
+  }
+
+  /** Ends a page's access to a device on the owner's request; the password must be proved again afterwards. */
+  eject(viewer: Viewer, device: Device, status: 'kicked' | 'blocked', until: number | null = null) {
+    const visible = viewer.authorized.has(device.id);
+    viewer.credentials.delete(device.id);
+    const reason = status === 'kicked' ? '设备所有者已断开此浏览器的连接，可重新进入'
+      : until === null ? '设备所有者已禁止此浏览器访问该设备'
+      : `设备所有者已断开此浏览器的连接，约 ${Math.max(1, Math.ceil((until - Date.now()) / 60_000))} 分钟后可重新连接`;
+    this.revoke(viewer, device.id, reason);
+    this.authResult(viewer, device.id, status, reason);
+    if (visible) this.sendCatalog(viewer);
+  }
+
+  /** Browsers currently using the device, grouped so several tabs of one browser are one entry. */
+  remoteWebs(device: Device): RemoteWeb[] {
+    const webs = new Map<string, RemoteWeb>();
+    for (const viewer of this.viewers) {
+      if (viewer.probe || !viewer.browser || !viewer.authorized.has(device.id)) continue;
+      const { id, fingerprint, info } = viewer.browser;
+      const web = webs.get(id) ?? { browserId: id, fingerprint, info, ip: viewer.ip, connections: 0, since: viewer.since, sessions: [] };
+      web.connections++;
+      if (viewer.since < web.since) web.since = viewer.since;
+      if (viewer.deviceId === device.id && viewer.provider && viewer.sessionId && !web.sessions.some(s => s.provider === viewer.provider && s.sessionId === viewer.sessionId)) {
+        const terminal = viewer.provider === 'terminal' ? device.sessions.find(s => s.id === viewer.sessionId) : undefined;
+        const item = terminal ? undefined : device.agents.get(viewer.provider)?.items.find(s => s.id === viewer.sessionId);
+        web.sessions.push({ provider: viewer.provider, sessionId: viewer.sessionId, title: String(terminal?.tabTitle || terminal?.title || item?.title || viewer.sessionId).slice(0, 200) });
+      }
+      webs.set(id, web);
+    }
+    return [...webs.values()].sort((a, b) => a.since - b.since);
+  }
+
+  /** Tells the device owner which browsers are using the device; sent only when the list changed. */
+  reportWebs(deviceId: string) {
+    const device = this.devices.get(deviceId);
+    if (!device) return;
+    const webs = this.remoteWebs(device), body = JSON.stringify(webs);
+    if (body === device.reported) return;
+    device.reported = body;
+    this.send(device.socket, { type: 'webs', webs });
+  }
+
+  authResult(viewer: Viewer, deviceId: string, status: DeviceAuthStatus, reason?: string) {
+    const device = status === 'ok' ? this.devices.get(deviceId) : undefined;
+    this.send(viewer.socket, { type: 'auth-result', deviceId, status, ...(device && { name: device.name }), ...(reason && { reason }) });
+  }
+
+  addDevice(socket: Socket, hello: { deviceId: unknown; name: unknown; secret?: unknown; verifier?: unknown; blocklist?: unknown }): Device {
     const id = requireId(hello.deviceId, '设备 ID');
     const name = requireString(hello.name, '设备名', 120);
+    const verifier = validateVerifier(hello.verifier);
+    // Part of hello, so a blocked browser is refused from the first check after the device returns.
+    const blocks = this.blocks(hello.blocklist ?? []);
+    if (this.registry && !this.registry.claim(id, hello.secret)) throw new DeviceConflictError();
     const previous = this.devices.get(id);
     if (previous) {
       this.removeDevice(previous);
       previous.socket.close(4000, '设备已从新的连接重新接入');
     }
-    if (this.devices.size >= 16) throw new Error('设备数已达上限');
-    const device: Device = { id, name, socket, status: 'connecting', detail: '', sessions: [], agents: new Map() };
+    if (this.devices.size >= 64) throw new Error('设备数已达上限');
+    const device: Device = { id, name, socket, status: 'connecting', detail: '', sessions: [], agents: new Map(), verifier, blocks, reported: '[]' };
     this.devices.set(id, device);
     this.send(socket, { type: 'registered' });
-    this.broadcastCatalog();
+    // Pages that were waiting for this device prove their passwords again.
+    this.recheck(id);
     return device;
+  }
+
+  /** Re-verifies every page holding a password for the device; each page gets its own catalog afterwards. */
+  blocks(input: unknown): Device['blocks'] {
+    const now = Date.now();
+    return validateBlockRules(input).map(({ browserId, fingerprint, expiresIn }) => ({ browserId, fingerprint, until: expiresIn === null ? null : now + expiresIn }));
+  }
+
+  recheck(deviceId: string) {
+    for (const viewer of this.viewers) if (viewer.credentials.has(deviceId)) {
+      void this.check(viewer, deviceId).then(() => this.sendCatalog(viewer), () => {});
+    }
+  }
+
+  async check(viewer: Viewer, deviceId: string) {
+    const credential = viewer.credentials.get(deviceId);
+    if (!credential) return;
+    if (this.guard.blocked(viewer.ip, deviceId)) {
+      viewer.credentials.delete(deviceId);
+      this.authResult(viewer, deviceId, 'locked', '密码错误次数过多，请 10 分钟后重试');
+      return;
+    }
+    const device = this.devices.get(deviceId);
+    if (!device) { this.authResult(viewer, deviceId, 'offline'); return; }
+    // The owner's block wins over a right password and is not counted as a guess.
+    const block = this.blockFor(device, viewer);
+    if (block) { this.eject(viewer, device, 'blocked', block.until); return; }
+    const verifier = device.verifier;
+    // A failing check counts as a wrong password; it never grants access.
+    const ok = await this.verify(credential.password, verifier).catch(() => false);
+    // Drop a result that no longer describes the current page, password or device.
+    if (!this.viewers.has(viewer) || viewer.credentials.get(deviceId) !== credential || this.devices.get(deviceId) !== device || device.verifier !== verifier) return;
+    if (ok) {
+      credential.proven = true;
+      if (!viewer.probe) viewer.authorized.add(deviceId);
+      this.authResult(viewer, deviceId, 'ok');
+      this.reportWebs(deviceId);
+      return;
+    }
+    viewer.credentials.delete(deviceId);
+    // A password that was right until the owner changed it is not a guess.
+    if (!credential.proven) this.guard.fail(viewer.ip, deviceId);
+    this.revoke(viewer, deviceId, '设备密码不正确');
+    this.authResult(viewer, deviceId, 'denied', '设备密码不正确');
+  }
+
+  /** Replaces the page's whole credential set; devices left out lose access at once. */
+  async authenticate(viewer: Viewer, input: unknown, browser: unknown, probe = false) {
+    if (!Array.isArray(input) || input.length > MAX_AUTH_DEVICES) throw new Error(`一次最多验证 ${MAX_AUTH_DEVICES} 台设备`);
+    // Required, so leaving it out is no way around an owner's block.
+    const identity = validateBrowser(browser);
+    const credentials: Viewer['credentials'] = new Map();
+    for (const entry of input) {
+      const value = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+      const id = requireId(value.deviceId, '设备 ID'), password = requireString(value.password, '设备密码', 128);
+      credentials.set(id, { password, proven: viewer.credentials.get(id)?.password === password && viewer.credentials.get(id)!.proven });
+    }
+    if (credentials.size && !this.guard.request(viewer.ip, credentials.size)) throw new Error('验证请求过多，请稍后重试');
+    viewer.credentials = credentials;
+    const changed = viewer.browser?.id !== identity.id || viewer.probe !== probe;
+    viewer.browser = identity; viewer.probe = probe;
+    for (const id of [...viewer.authorized]) if (!credentials.has(id) || probe) this.revoke(viewer, id, '已从此页面移除该设备');
+    if (changed) for (const id of credentials.keys()) this.reportWebs(id);
+    await Promise.all([...credentials.keys()].map(id => this.check(viewer, id)));
+    this.sendCatalog(viewer);
+  }
+
+  /** Removes one device from a page: its session, pending requests and catalog entry. */
+  revoke(viewer: Viewer, deviceId: string, reason: string) {
+    viewer.authorized.delete(deviceId);
+    for (const [id, request] of this.pending) if (request.viewer === viewer && request.device.id === deviceId) this.finish(id, `${reason}，执行结果未知；请查看原会话`);
+    if (viewer.deviceId === deviceId) this.detach(viewer, reason);
+    this.reportWebs(deviceId);
   }
 
   removeDevice(device: Device) {
@@ -81,20 +253,27 @@ export class Relay {
     this.devices.delete(device.id);
     for (const viewer of this.viewers) if (viewer.deviceId === device.id) this.detach(viewer, '宿主已离线，等待重新连接');
     for (const [id, request] of this.pending) if (request.device === device) this.finish(id, '宿主断开，输入结果未知；请查看原会话后再决定是否重试');
-    this.broadcastCatalog();
+    for (const viewer of this.viewers) {
+      const visible = viewer.authorized.delete(device.id);
+      // The password stays with the page so the device is verified again when it reconnects.
+      if (viewer.credentials.has(device.id)) this.authResult(viewer, device.id, 'offline');
+      if (visible) this.sendCatalog(viewer);
+    }
   }
 
-  addViewer(socket: Socket, authId: string): Viewer {
+  /** A page starts with no device access; it sends `auth` with the IDs and passwords it holds. */
+  addViewer(socket: Socket, ip = 'unknown'): Viewer {
     if (this.viewers.size >= 32) throw new Error('Web 连接数已达上限');
-    const viewer: Viewer = { socket, authId, deviceId: null, sessionId: null, provider: null };
+    const viewer: Viewer = { socket, ip, deviceId: null, sessionId: null, provider: null, credentials: new Map(), authorized: new Set(), authenticating: null, browser: null, probe: false, since: Date.now() };
     this.viewers.add(viewer);
-    this.send(socket, this.catalog());
+    this.send(socket, this.catalogFor(viewer));
     return viewer;
   }
 
   removeViewer(viewer: Viewer) {
     this.detach(viewer);
     this.viewers.delete(viewer);
+    for (const id of viewer.authorized) this.reportWebs(id);
     for (const [id, request] of this.pending) if (request.viewer === viewer) {
       clearTimeout(request.timer);
       this.pending.delete(id);
@@ -128,15 +307,23 @@ export class Relay {
     }
     viewer.deviceId = viewer.sessionId = viewer.provider = null;
     this.broadcastControl(key);
-    if (deviceId) this.syncWatches(deviceId);
+    if (deviceId) { this.syncWatches(deviceId); this.reportWebs(deviceId); }
     if (reason) this.send(viewer.socket, { type: 'detached', reason });
   }
 
-  handleViewer(viewer: Viewer, raw: string) {
+  handleViewer(viewer: Viewer, raw: string): void | Promise<void> {
     const message = parseMessage(raw);
-    if (message.type === 'list') { this.send(viewer.socket, this.catalog()); return; }
+    if (message.type === 'auth') {
+      const run: Promise<void> = this.authenticate(viewer, message.devices, message.browser, message.probe === true).finally(() => { if (viewer.authenticating === run) viewer.authenticating = null; });
+      viewer.authenticating = run;
+      return run;
+    }
+    // Queued behind a pending password check; handlers run in arrival order.
+    if (viewer.authenticating) return viewer.authenticating.catch(() => {}).then(() => this.handleViewer(viewer, raw));
+    if (message.type === 'list') { this.send(viewer.socket, this.catalogFor(viewer)); return; }
     if (message.type === 'attach') {
-      const device = this.devices.get(requireId(message.deviceId, '设备 ID'));
+      const requested = requireId(message.deviceId, '设备 ID');
+      const device = viewer.authorized.has(requested) ? this.devices.get(requested) : undefined;
       const sessionId = requireId(message.sessionId, '会话 ID');
       const provider = message.provider == null || message.provider === 'terminal' ? 'terminal' : providerId(message.provider);
       const available = provider === 'terminal'
@@ -148,10 +335,11 @@ export class Relay {
       this.send(viewer.socket, { type: 'attached', deviceId: device.id, provider, sessionId });
       this.broadcastControl(this.key(viewer));
       this.syncWatches(device.id);
+      this.reportWebs(device.id);
       return;
     }
     if (message.type === 'detach') { this.detach(viewer); return; }
-    const device = this.devices.get(viewer.deviceId!);
+    const device = viewer.deviceId && viewer.authorized.has(viewer.deviceId) ? this.devices.get(viewer.deviceId) : undefined;
     const provider = viewer.provider;
     const agent = provider !== 'terminal';
     if (!device || !provider || (!agent && device.status !== 'ready') || !viewer.sessionId) throw new Error('请先连接一个可用会话');
@@ -217,7 +405,26 @@ export class Relay {
   handleDevice(device: Device, raw: string) {
     if (this.devices.get(device.id) !== device) throw new Error('设备连接已过期');
     const message = parseMessage(raw);
-    if (message.type === 'agent-catalog' || message.type === 'agy-catalog') {
+    if (message.type === 'verifier') {
+      // The password changed on the device: every page must prove the new one.
+      device.verifier = validateVerifier(message);
+      for (const viewer of this.viewers) if (viewer.authorized.has(device.id)) {
+        this.revoke(viewer, device.id, '设备密码已更改，请重新验证');
+        this.sendCatalog(viewer);
+      }
+      this.recheck(device.id);
+    } else if (message.type === 'blocklist') {
+      device.blocks = this.blocks(message.entries);
+      for (const viewer of this.viewers) {
+        if (!viewer.credentials.has(device.id) && !viewer.authorized.has(device.id)) continue;
+        const block = this.blockFor(device, viewer);
+        if (block) this.eject(viewer, device, 'blocked', block.until);
+      }
+    } else if (message.type === 'kick') {
+      // Every open page of that browser; probing device lists are left alone.
+      const browserId = validateBrowserId(message.browserId);
+      for (const viewer of this.viewers) if (!viewer.probe && viewer.browser?.id === browserId && (viewer.authorized.has(device.id) || viewer.credentials.has(device.id))) this.eject(viewer, device, 'kicked');
+    } else if (message.type === 'agent-catalog' || message.type === 'agy-catalog') {
       const legacy = message.type === 'agy-catalog';
       const provider = legacy ? 'agy' : providerId(message.provider);
       if (!device.agents.has(provider) && device.agents.size >= 8) throw new Error('Agent 数已达上限');
@@ -235,11 +442,11 @@ export class Relay {
       }
       if (provider === 'agy') device.legacyAgy = legacy;
       for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === provider && !items.some(s => s.id === viewer.sessionId)) this.detach(viewer, '共享入口已关闭');
-      this.broadcastCatalog();
+      this.broadcastCatalog(device.id);
     } else if (message.type === 'sessions') {
       device.sessions = validateSessions(message.sessions);
       for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && !device.sessions.some(s => s.id === viewer.sessionId)) this.detach(viewer, '此 iTerm2 会话已关闭');
-      this.broadcastCatalog();
+      this.broadcastCatalog(device.id);
     } else if (message.type === 'status') {
       if (!['connecting', 'ready', 'error'].includes(message.status)) throw new Error('宿主状态无效');
       device.status = message.status;
@@ -248,7 +455,7 @@ export class Relay {
         device.sessions = [];
         for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal') this.detach(viewer, device.detail || 'iTerm2 尚未就绪');
       }
-      this.broadcastCatalog();
+      this.broadcastCatalog(device.id);
     } else if (message.type === 'screen') {
       const screen = validateScreen(message);
       for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && viewer.sessionId === screen.sessionId) this.send(viewer.socket, { ...screen, deviceId: device.id });
@@ -267,7 +474,7 @@ export class Relay {
       const error = requireString(message.error, '会话错误', 1000);
       for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && viewer.sessionId === sessionId) this.detach(viewer, error);
       device.sessions = device.sessions.filter(session => session.id !== sessionId);
-      this.broadcastCatalog();
+      this.broadcastCatalog(device.id);
     } else throw new Error('未知的宿主消息');
   }
 

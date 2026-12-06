@@ -29,7 +29,7 @@ test('local capability changes are published even when the web panel catalog is 
 });
 
 test('disconnect clears previously discovered capabilities', () => {
-  const connection = new Connection({ root: '.', deviceId: 'test' });
+  const connection = new Connection({ root: '.', identity: () => ({ deviceId: '123456789', secret: 's'.repeat(43), verifier: { salt: 'A'.repeat(22), hash: 'A'.repeat(43) } }) });
   connection.update({ pluginReports: [{ id: 'app', status: 'ready', panelCount: 1 }] });
   connection.stopAgents();
   assert.deepEqual(connection.state.pluginReports, []);

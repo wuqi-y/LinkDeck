@@ -24,9 +24,11 @@ test('React directory renders provider routes, keeps Antigravity deep links and 
   assert.match(html, /&lt;script&gt;attack/);
   assert.doesNotMatch(html, /<script>attack/);
 });
-test('unauthenticated React workspaces render the login form without private catalogs', () => {
+test('workspaces without a proven device point to the device list and show no private catalogs', () => {
   const html = render(false);
-  assert.match(html, /type="password"/);
+  assert.match(html, /请先选择客户端/);
+  assert.match(html, /href="\/"/);
+  assert.doesNotMatch(html, /type="password"/);
   assert.doesNotMatch(html, /attack|href="\/agents\/mac/);
 });
 test('Codex routes show read-only history without a send or approval action', () => {

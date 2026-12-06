@@ -46,7 +46,7 @@
   <div class="shell" data-view="browse" data-sidebar="open">
     <header class="topbar">
       <div class="topbar-left">
-        <a class="brand tool" href="/" title="返回 LinkDeck 终端工作台" aria-label="返回 LinkDeck 终端工作台">
+        <a class="brand tool" href="/" title="返回 LinkDeck 设备列表" aria-label="返回 LinkDeck 设备列表">
           <svg viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="spectrum" x2=".75" y2="1"><stop stop-color="#f2c948"/><stop offset=".34" stop-color="#fb716e"/><stop offset=".6" stop-color="#6796ee"/><stop offset="1" stop-color="#48b6ed"/></linearGradient></defs><path fill="url(#spectrum)" d="M2 24c5-6 7-19 11-20 6-2 6 8 9 14 1 3 3 5 4 6-4 0-7-4-10-9-2-3-4-2-6 1-3 5-5 8-8 8z"/></svg>
         </a>
         <button class="tool" id="sidebar-toggle" type="button" aria-label="切换侧边栏" title="切换侧边栏 (⌘\)" aria-expanded="true"><svg class="icon"><use href="#i-sidebar"/></svg></button>
@@ -59,10 +59,11 @@
         <div class="heading"><small id="project"></small><span class="crumb-sep" aria-hidden="true">/</span><h1 id="title">新建会话</h1></div>
         <div class="topbar-actions">
           <nav class="mode-switcher" aria-label="切换工作区">
-            <a href="/" class="mode-tab">终端</a>
+            <a href="/terminal" class="mode-tab">终端</a>
             <span class="mode-tab active" aria-current="page">Antigravity</span>
             <a href="/codex" class="mode-tab">Codex</a>
           </nav>
+          <div id="device-switcher" class="device-switcher-slot"></div>
           <button id="control" type="button" class="text-action" hidden></button>
           <button class="tool" id="refresh" type="button" aria-label="刷新目录" title="刷新"><svg class="icon"><use href="#i-refresh"/></svg></button>
           <button id="progress-toggle" type="button" class="tool" aria-label="会话概览" title="会话概览" aria-expanded="false"><svg class="icon"><use href="#i-overview"/></svg></button>
@@ -91,7 +92,7 @@
           <svg class="icon"><use href="#i-down"/></svg>
         </div>
         <button class="tool" id="theme-toggle" type="button" aria-label="切换明暗主题" title="切换明暗主题"><svg class="icon"><use id="theme-icon" href="#i-sun"/></svg></button>
-        <a class="tool terminal-link" href="/" title="切换到终端工作台" aria-label="切换到终端工作台"><svg class="icon"><use href="#i-terminal"/></svg></a>
+        <a class="tool terminal-link" href="/terminal" title="切换到终端工作台" aria-label="切换到终端工作台"><svg class="icon"><use href="#i-terminal"/></svg></a>
       </div>
     </aside>
 

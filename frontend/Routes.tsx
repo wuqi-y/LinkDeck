@@ -6,6 +6,8 @@ import { CodexPage } from './codex/CodexPage.tsx';
 import { WorkspaceContext } from './state/context.tsx';
 import { createWorkspace } from './state/workspace.ts';
 import { browserEnvironment } from './state/channel.ts';
+import { HomePage } from './devices/HomePage.tsx';
+import { RequireDevice } from './devices/access.tsx';
 
 function AgentsLegacyRedirect() {
   const { deviceId, provider, sessionId } = useParams();
@@ -18,9 +20,9 @@ function AgentsLegacyRedirect() {
   return <Navigate to="/codex" replace />;
 }
 
-/** Workspace pages served by this router; other paths (API, files, plugin frames) still load normally. */
+/** Pages served by this router; other paths (API, files, plugin frames) still load normally. */
 export function isWorkspacePath(path: string) {
-  return path === '/' || path === '/agy' || /^\/(codex|agents)(\/|$)/.test(path);
+  return path === '/' || path === '/terminal' || path === '/agy' || /^\/(codex|agents)(\/|$)/.test(path);
 }
 
 /**
@@ -72,13 +74,17 @@ export function WorkspaceRoutes() {
     });
     // A stylesheet that never reports back must not leave the page blank.
     const fallback = setTimeout(reveal, 3000);
-    document.title = path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : 'LinkDeck · 远程终端';
+    document.title = path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
     return () => { active = false; clearTimeout(fallback); delete root.dataset.styling; links.forEach(link => link.remove()); };
   }, [isCodex ? 'codex' : path]);
-  return <Routes><Route path="/" element={<TerminalPage />} /><Route path="/agy" element={<AntigravityPage />} />
-    <Route path="/codex/*" element={<WorkspaceContext.Provider value={workspace}><CodexPage /></WorkspaceContext.Provider>} />
+  // `/` lists the saved devices. The workspaces show the one picked there and
+  // send a fresh page load back to the list.
+  return <Routes><Route path="/" element={<HomePage />} />
+    <Route path="/terminal" element={<RequireDevice><TerminalPage /></RequireDevice>} />
+    <Route path="/agy" element={<RequireDevice><AntigravityPage /></RequireDevice>} />
+    <Route path="/codex/*" element={<RequireDevice><WorkspaceContext.Provider value={workspace}><CodexPage /></WorkspaceContext.Provider></RequireDevice>} />
     <Route path="/agents" element={<Navigate to="/codex" replace />} />
     <Route path="/agents/:deviceId/:provider/:sessionId" element={<AgentsLegacyRedirect />} />
     <Route path="/agents/*" element={<Navigate to="/codex" replace />} />
-    <Route path="*" element={<p>页面不存在。<a href="/">返回终端</a></p>} /></Routes>;
+    <Route path="*" element={<p>页面不存在。<a href="/">返回设备列表</a></p>} /></Routes>;
 }

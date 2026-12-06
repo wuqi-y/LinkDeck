@@ -11,4 +11,6 @@ export class Socket {
   receive(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
   close() { this.readyState = 3; }
 }
-export function environment(socket = new Socket()) { return { socket: () => socket, request: async () => ({ ok: true, json: async () => ({ authenticated: true }) }) }; }
+/** A page that already holds the password of one device; the channel proves it on open. */
+export const credential = { deviceId: 'mac', password: 'correct-horse-battery' };
+export function environment(socket = new Socket(), credentials = [credential]) { return { socket: () => socket, credentials: () => credentials }; }

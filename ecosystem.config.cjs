@@ -13,7 +13,7 @@ module.exports = {
       env: { NODE_ENV: 'production' },
 
       // Cluster mode enables zero-downtime `pm2 reload`, while keeping instances at 1
-      // because device sockets, Web logins, and input locks live in process memory.
+      // because device sockets, Web device authorizations, and input locks live in process memory.
       // Do not scale instances above 1 without moving that state to shared storage.
       exec_mode: 'cluster',
       instances: 1,

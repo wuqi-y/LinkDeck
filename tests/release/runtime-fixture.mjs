@@ -9,7 +9,6 @@ import { join } from 'node:path';
 let server;
 http.Server.prototype.listen = function () { server = this; return this; };
 process.env.CLIENT_TOKEN = 'c'.repeat(43);
-process.env.WEB_TOKEN = 'w'.repeat(43);
 process.env.PUBLIC_ORIGIN = 'https://terminal.example';
 process.env.PORT = '8787';
 const root = process.argv[2];
@@ -27,7 +26,7 @@ async function request(url, method = 'GET', body, cookie) {
 
 try {
   assert.equal((await request('/healthz')).status, 200);
-  for (const path of ['/', '/agy', '/agents/mac/codex/session']) {
+  for (const path of ['/', '/terminal', '/agy', '/agents/mac/codex/session']) {
     const response = await request(path);
     assert.equal(response.status, 200, path);
     assert.match(response.body, /\/workspace\/assets\/.*\.js/);
@@ -47,14 +46,13 @@ try {
   for (const path of ['/.env', '/manifest.json', '/server/index.mjs', '/workspace/.vite/manifest.json', '/workspace/@vite/client']) {
     assert.equal((await request(path)).status, 404, path);
   }
-  const login = await request('/api/login', 'POST', { token: process.env.WEB_TOKEN });
-  assert.equal(login.status, 200);
-  const cookie = login.headers['Set-Cookie'];
-  assert.match(cookie, /HttpOnly; SameSite=Strict/);
-  assert.equal(JSON.parse((await request('/api/session', 'GET', undefined, cookie)).body).authenticated, true);
-  await request('/api/logout', 'POST', {}, cookie);
-  assert.equal(JSON.parse((await request('/api/session', 'GET', undefined, cookie)).body).authenticated, false);
-  console.log('Release routes, assets, sandbox CSP and authentication passed without source files or open ports.');
+  // Web access is proved per device inside the socket; no cookie login is served.
+  for (const [path, method] of [['/api/login', 'POST'], ['/api/session', 'GET'], ['/api/logout', 'POST']]) {
+    const response = await request(path, method, {});
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers['Set-Cookie'], undefined, path);
+  }
+  console.log('Release routes, assets, sandbox CSP and device-only authentication passed without source files or open ports.');
 } finally {
   process.emit('SIGTERM');
 }

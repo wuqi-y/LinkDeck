@@ -11,6 +11,15 @@ class Socket {
   last(type) { return this.messages.filter(m => m.type === type).at(-1); }
 }
 const item = { id: 'same-id', kind: 'chat', project: 'project', title: 'chat', writable: true, operations: ['history', 'message'] };
+// Routing and lease tests start from a page that already proved the device
+// password; the password checks themselves are in device-auth.test.mjs.
+const verifier = { salt: 'A'.repeat(22), hash: 'A'.repeat(43) };
+function trusted(relay, socket) {
+  const viewer = relay.addViewer(socket, 'test');
+  for (const id of relay.devices.keys()) viewer.authorized.add(id);
+  relay.sendCatalog(viewer);
+  return viewer;
+}
 const raw = JSON.stringify;
 test('Codex approval and steer writes use the same exclusive lease and capability boundary', t => {
   const f = fixture(t);
@@ -26,11 +35,11 @@ test('Codex approval and steer writes use the same exclusive lease and capabilit
 function fixture(t) {
   const relay = new Relay(), socket = new Socket();
   t.after(() => relay.close());
-  const device = relay.addDevice(socket, { deviceId: 'mac', name: 'Mac' });
+  const device = relay.addDevice(socket, { deviceId: 'mac', name: 'Mac', verifier });
   const catalog = (provider, items = [item]) => relay.handleDevice(device, raw({ type: 'agent-catalog', provider, name: provider, detail: '', items }));
   catalog('agy'); catalog('example');
   const view = provider => {
-    const socket = new Socket(), viewer = relay.addViewer(socket, 'login');
+    const socket = new Socket(), viewer = trusted(relay, socket);
     relay.handleViewer(viewer, raw({ type: 'attach', deviceId: 'mac', provider, sessionId: 'same-id' }));
     const call = (op, extras = {}) => relay.handleViewer(viewer, raw({ type: 'agent-call', provider, deviceId: 'mac', sessionId: 'same-id', requestId: 'request', op, args: op === 'message' ? { text: 'hello' } : {}, ...extras }));
     return { socket, viewer, call };

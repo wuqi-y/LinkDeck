@@ -1,9 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Auth } from './auth.ts';
-import type { Relay } from './relay.ts';
+import type { ClientAuth } from './auth.ts';
 interface Asset { body: Buffer | string; type: string }
 import { errorMessage } from '../shared/errors.ts';
-import { tokenMatches } from './auth.ts';
 import { workspaceAssets } from './workspace-assets.ts';
 import { assets, readAsset, loadStaticAssets } from './assets.ts';
 
@@ -21,35 +19,22 @@ export function sameOrigin(request: IncomingMessage, publicOrigin: string) {
   return request.headers.origin === requestOrigin(request, publicOrigin);
 }
 
-export function authorizeUpgrade(request: IncomingMessage, auth: Auth, publicOrigin: string): { role: 'client' | 'web'; authId?: string; status?: never } | { status: number; role?: never; authId?: never } {
+/**
+ * Clients prove CLIENT_TOKEN. A Web socket only has to come from this origin:
+ * it starts with access to no device and proves each device password in-band.
+ */
+export function authorizeUpgrade(request: IncomingMessage, auth: ClientAuth, publicOrigin: string): { role: 'client' | 'web'; status?: never } | { status: number; role?: never } {
   let path;
   try { path = new URL(request.url || '/', 'http://localhost').pathname; }
   catch { return { status: 400 }; }
-  if (path === '/connect/client') {
-    return tokenMatches(request.headers.authorization, `Bearer ${auth.clientToken}`) ? { role: 'client' } : { status: 401 };
-  }
+  if (path === '/connect/client') return auth.matches(request.headers.authorization) ? { role: 'client' } : { status: 401 };
   if (path !== '/connect/web') return { status: 404 };
-  const authId = auth.read(request.headers.cookie);
-  return authId && sameOrigin(request, publicOrigin) ? { role: 'web', authId } : { status: 401 };
+  return sameOrigin(request, publicOrigin) ? { role: 'web' } : { status: 403 };
 }
 
 export function reply(response: ServerResponse, status: number, data: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(data));
-}
-
-async function readJson(request: IncomingMessage) {
-  if (!request.headers['content-type']?.startsWith('application/json')) throw new Error('需要 JSON 请求');
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > 4096) throw new Error('请求过大');
-    chunks.push(chunk);
-  }
-  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('JSON 格式无效');
-  return body;
 }
 
 export interface DevelopmentFrontend {
@@ -58,7 +43,12 @@ export interface DevelopmentFrontend {
   acceptsUpgrade(request: IncomingMessage): boolean;
 }
 
-export function createHandler({ auth, relay, files, publicOrigin = '', frontend }: { auth: Auth; relay: Relay; files: Map<string, Asset> | null; publicOrigin?: string; frontend?: DevelopmentFrontend }) {
+/** Pages the React router owns; `/` is the device list, the rest need a chosen device. */
+export function isPagePath(path: string) {
+  return path === '/' || path === '/terminal' || path === '/agy' || path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
+}
+
+export function createHandler({ files, publicOrigin = '', frontend }: { files: Map<string, Asset> | null; publicOrigin?: string; frontend?: DevelopmentFrontend }) {
   return async (request: IncomingMessage, response: ServerResponse) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -81,7 +71,7 @@ export function createHandler({ auth, relay, files, publicOrigin = '', frontend 
         response.setHeader('Content-Security-Policy', "sandbox allow-scripts; default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
       }
       if (request.method === 'GET' && path === '/healthz') return reply(response, 200, { ok: true });
-      if (request.method === 'GET' && (path === '/' || path === '/agy' || path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/') || path.startsWith('/workspace/'))) {
+      if (request.method === 'GET' && (isPagePath(path) || path.startsWith('/workspace/'))) {
         const page = !path.startsWith('/workspace/');
         const key = page ? '/workspace/index.html' : path;
         if (frontend) {
@@ -108,27 +98,6 @@ export function createHandler({ auth, relay, files, publicOrigin = '', frontend 
         response.writeHead(200, { 'Content-Type': asset.type });
         response.end(asset.body);
         return;
-      }
-      if (request.method === 'GET' && path === '/api/session') {
-        return reply(response, 200, { authenticated: Boolean(auth.read(request.headers.cookie)) });
-      }
-      if (request.method === 'POST' && ['/api/login', '/api/logout'].includes(path)) {
-        if (!sameOrigin(request, publicOrigin)) return reply(response, 403, { error: '来源不允许' });
-        const secure = requestOrigin(request, publicOrigin).startsWith('https:') ? '; Secure' : '';
-        if (path === '/api/login') {
-          const { token } = await readJson(request);
-          const result = auth.login(token, request.socket.remoteAddress || 'unknown');
-          if (result.error) return reply(response, result.status, { error: result.error });
-          response.setHeader('Set-Cookie', `remote_session=${result.id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(auth.ttl / 1000)}${secure}`);
-          return reply(response, 200, { ok: true });
-        }
-        const id = auth.read(request.headers.cookie);
-        if (id) {
-          auth.logout(id);
-          for (const viewer of relay.viewers) if (viewer.authId === id) viewer.socket.close(4001, '已退出登录');
-        }
-        response.setHeader('Set-Cookie', `remote_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`);
-        return reply(response, 200, { ok: true });
       }
       if (request.method === 'GET' && (frontend ? assets.has(path) : files?.has(path))) {
         const asset = frontend ? await readAsset(assets.get(path)!) : files!.get(path);

@@ -10,9 +10,10 @@ class Socket {
   receive(message) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
 const item = { id: 'same', title: 'chat', project: 'shared', kind: 'chat', writable: false, operations: ['history'] };
-function fixture(t, request = async () => ({ ok: true, json: async () => ({ authenticated: true }) })) {
+const credential = { deviceId: 'mac', password: 'correct-horse-battery' };
+function fixture(t, credentials = [credential]) {
   const socket = new Socket();
-  const workspace = createWorkspace({ socket: () => socket, request });
+  const workspace = createWorkspace({ socket: () => socket, credentials: () => credentials });
   t.after(() => workspace.stop());
   const catalog = () => socket.receive({ type: 'catalog', devices: [{ id: 'mac', name: 'Mac', agents: [
     { id: 'a', name: 'A', detail: '', items: [item] }, { id: 'b', name: 'B', detail: '', items: [item] },
@@ -50,22 +51,34 @@ test('disconnect rejects writes and reads without replay and cleanup disables al
   assert.equal(f.socket.messages.length, count);
 });
 
-test('late login checks cannot reconnect an unmounted React page', async t => {
-  let finish;
-  const f = fixture(t, () => new Promise(resolve => { finish = resolve; }));
-  f.workspace.start(); f.workspace.stop();
-  finish({ ok: true, json: async () => ({ authenticated: true }) }); await tick();
-  assert.equal(f.socket.onmessage, null);
-  assert.equal(f.workspace.store.getState().connection, 'offline');
+test('the device password is proved inside the socket and a page without one never connects', async t => {
+  const f = fixture(t); f.workspace.start(); f.socket.onopen();
+  assert.equal(f.socket.messages[0].type, 'auth');
+  assert.deepEqual(f.socket.messages[0].devices, [credential]);
+  assert.match(f.socket.messages[0].browser.fingerprint, /^[0-9a-f]{16}$/);
+  assert.equal(f.workspace.store.getState().authenticated, true, 'checking counts as allowed until the Server answers');
+  f.socket.receive({ type: 'auth-result', deviceId: 'mac', status: 'denied', reason: '设备密码不正确' });
+  assert.equal(f.workspace.store.getState().authenticated, false);
+  assert.equal(f.workspace.channel.store.getState().auth.mac.reason, '设备密码不正确');
+  // Results for devices the page never asked about are ignored.
+  f.socket.receive({ type: 'auth-result', deviceId: 'other', status: 'ok' });
+  assert.equal(f.workspace.channel.store.getState().auth.other, undefined);
+
+  let opened = 0;
+  const empty = createWorkspace({ socket: () => { opened++; return new Socket(); }, credentials: () => [] });
+  t.after(() => empty.stop());
+  empty.start(); await tick();
+  assert.equal(opened, 0);
+  assert.equal(empty.store.getState().authenticated, false);
+  assert.equal(empty.store.getState().connection, 'offline');
 });
 
-test('unavailable operations never leave the browser and logout clears shared content', async t => {
+test('unavailable operations never leave the browser and a stopped page drops shared content', async t => {
   const f = fixture(t); f.workspace.start(); await tick(); f.catalog(); f.select();
   await assert.rejects(f.workspace.call('message', { text: 'run' }), /不支持/);
   assert.equal(f.socket.messages.filter(message => message.type === 'agent-call').length, 0);
-  await f.workspace.logout();
-  assert.equal(f.workspace.store.getState().authenticated, false);
-  assert.equal(f.workspace.store.getState().selection, null);
+  f.workspace.stop();
+  assert.equal(f.workspace.store.getState().attached, false);
   assert.deepEqual(f.workspace.store.getState().devices, []);
 });
 
@@ -82,4 +95,16 @@ test('repeated catalogs cannot reattach a session while its attach acknowledgeme
   f.workspace.select({ deviceId: 'mac', provider: 'a', sessionId: 'same' });
   f.catalog(); f.catalog();
   assert.equal(f.socket.messages.filter(message => message.type === 'attach').length, 1);
+});
+
+test('a kick or block from the device owner ends the workspace like a wrong password', async t => {
+  for (const status of ['kicked', 'blocked']) {
+    const f = fixture(t); f.workspace.start(); f.socket.onopen();
+    f.socket.receive({ type: 'auth-result', deviceId: 'mac', status: 'ok' });
+    assert.equal(f.workspace.store.getState().authenticated, true);
+    f.socket.receive({ type: 'auth-result', deviceId: 'mac', status, reason: '设备所有者已断开此浏览器的连接' });
+    assert.equal(f.workspace.store.getState().authenticated, false, status);
+    assert.equal(f.workspace.channel.store.getState().auth.mac.reason, '设备所有者已断开此浏览器的连接');
+    f.workspace.stop();
+  }
 });

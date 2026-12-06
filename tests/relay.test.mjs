@@ -10,15 +10,24 @@ class Socket {
   close(code, reason) { this.readyState = 3; this.closed = { code, reason }; }
   last(type) { return this.messages.filter(message => message.type === type).at(-1); }
 }
+// Routing and lease tests start from a page that already proved the device
+// password; the password checks themselves are in device-auth.test.mjs.
+const verifier = { salt: 'A'.repeat(22), hash: 'A'.repeat(43) };
+function trusted(relay, socket) {
+  const viewer = relay.addViewer(socket, 'test');
+  for (const id of relay.devices.keys()) viewer.authorized.add(id);
+  relay.sendCatalog(viewer);
+  return viewer;
+}
 const raw = message => JSON.stringify(message);
 const sessions = ['s1', 's2'].map(id => ({ id, title: id, window: '1', tab: '1' }));
 function fixture(t) {
   const relay = new Relay(), host = new Socket();
   t.after(() => relay.close());
-  const device = relay.addDevice(host, { deviceId: 'mac1', name: 'My Mac' });
+  const device = relay.addDevice(host, { deviceId: 'mac1', name: 'My Mac', verifier });
   relay.handleDevice(device, raw({ type: 'status', status: 'ready' }));
   relay.handleDevice(device, raw({ type: 'sessions', sessions }));
-  const socket = new Socket(), viewer = relay.addViewer(socket, 'login');
+  const socket = new Socket(), viewer = trusted(relay, socket);
   const attach = sessionId => relay.handleViewer(viewer, raw({ type: 'attach', deviceId: device.id, sessionId }));
   const control = () => relay.handleViewer(viewer, raw({ type: 'control', acquire: true }));
   return { relay, host, device, socket, viewer, attach, control };
@@ -42,7 +51,7 @@ test('input requires exclusive control and acknowledgments cannot cross hosts', 
   const command = raw({ type: 'input', text: 'pwd\r', requestId: 'req1' });
   assert.throws(() => relay.handleViewer(viewer, command), /控制权/);
   control();
-  const otherSocket = new Socket(), other = relay.addViewer(otherSocket, 'another-login');
+  const otherSocket = new Socket(), other = trusted(relay, otherSocket);
   relay.handleViewer(other, raw({ type: 'attach', deviceId: device.id, sessionId: 's1' }));
   assert.equal(otherSocket.last('control').busy, true);
   assert.throws(() => relay.handleViewer(other, raw({ type: 'control', acquire: true })), /另一个页面/);
@@ -50,7 +59,7 @@ test('input requires exclusive control and acknowledgments cannot cross hosts', 
   const forwarded = host.last('input');
   assert.equal(forwarded.sessionId, 's1');
   assert.equal(forwarded.text, 'pwd\r');
-  const otherHost = relay.addDevice(new Socket(), { deviceId: 'mac2', name: 'Other Mac' });
+  const otherHost = relay.addDevice(new Socket(), { deviceId: 'mac2', name: 'Other Mac', verifier });
   relay.handleDevice(otherHost, raw({ type: 'input-result', requestId: forwarded.requestId }));
   assert.equal(socket.last('input-result'), undefined);
   relay.handleDevice(device, raw({ type: 'input-result', requestId: forwarded.requestId }));
@@ -70,7 +79,7 @@ test('disconnect discards control and never replays unacknowledged input', t => 
   assert.equal(viewer.sessionId, null);
   assert.equal(relay.owners.size, 0);
   const reconnectedSocket = new Socket();
-  relay.addDevice(reconnectedSocket, { deviceId: device.id, name: device.name });
+  relay.addDevice(reconnectedSocket, { deviceId: device.id, name: device.name, verifier });
   assert.equal(reconnectedSocket.last('input'), undefined);
   assert.throws(() => relay.handleDevice(device, raw({ type: 'sessions', sessions })), /过期/);
 });
@@ -106,7 +115,7 @@ test('slow consumers are disconnected rather than building an unbounded output q
 test('host reconnect replaces a stale TCP connection and its later close cannot remove the replacement', t => {
   const { relay, device, host, viewer, attach, control } = fixture(t);
   attach('s1'); control();
-  const next = relay.addDevice(new Socket(), { deviceId: device.id, name: device.name });
+  const next = relay.addDevice(new Socket(), { deviceId: device.id, name: device.name, verifier });
   assert.equal(host.closed.code, 4000);
   assert.equal(viewer.sessionId, null);
   assert.equal(relay.owners.size, 0);
@@ -125,7 +134,7 @@ test('a failed screen is removed from the catalog to prevent automatic reattach 
 test('another viewer joining a watched session does not lose the owner or its subscription', t => {
   const { relay, host, viewer, attach, control } = fixture(t);
   attach('s1'); control();
-  const second = relay.addViewer(new Socket(), 'second');
+  const second = trusted(relay, new Socket());
   relay.handleViewer(second, raw({ type: 'attach', deviceId: 'mac1', sessionId: 's1' }));
   relay.removeViewer(second);
   assert.deepEqual(host.last('watch').sessionIds, ['s1']);
@@ -207,7 +216,7 @@ test('file contents are requested on demand and returned only to the requesting 
   const item = { id: 'chat.files', kind: 'chat', project: 'test', title: 'Files', writable: false };
   relay.handleDevice(device, raw({ type: 'agy-catalog', items: [item] }));
   const target = { deviceId: device.id, sessionId: item.id };
-  const otherSocket = new Socket(), other = relay.addViewer(otherSocket, 'second');
+  const otherSocket = new Socket(), other = trusted(relay, otherSocket);
   for (const page of [viewer, other]) relay.handleViewer(page, raw({ type: 'attach', provider: 'agy', ...target }));
   assert.equal(host.last('agy-call'), undefined);
   relay.handleViewer(viewer, raw({ type: 'agy-call', ...target, op: 'file', args: { path: 'src/a.ts', view: 'diff' }, requestId: 'file' }));
@@ -229,7 +238,7 @@ test('file contents are requested on demand and returned only to the requesting 
 
 test('sending from a project acquires control atomically and follows readiness changes without reattaching', t => {
   const { relay, device, host, viewer, socket } = fixture(t);
-  const other = relay.addViewer(new Socket(), 'second');
+  const other = trusted(relay, new Socket());
   const project = { id: 'project.test', project: 'empty', projectId: 'test', title: '新建会话', kind: 'project', writable: false };
   const target = { sessionId: project.id, deviceId: device.id };
   const publish = writable => relay.handleDevice(device, raw({ type: 'agy-catalog', items: [{ ...project, writable }], chatDetail: writable ? '就绪' : '未启用' }));
@@ -274,7 +283,7 @@ test('wheel steps for a full-screen program are forwarded without a lease but no
   }
   relay.handleDevice(device, raw({ type: 'scroll-result', requestId: forwarded.requestId }));
   assert.equal(socket.last('scroll-result').requestId, 'w1');
-  const otherSocket = new Socket(), other = relay.addViewer(otherSocket, 'another-login');
+  const otherSocket = new Socket(), other = trusted(relay, otherSocket);
   relay.handleViewer(other, raw({ type: 'attach', deviceId: device.id, sessionId: 's1' }));
   control();
   assert.throws(() => relay.handleViewer(other, raw({ type: 'scroll', lines: 1, requestId: 'w3' })), /另一个页面/);

@@ -1,36 +1,58 @@
 import { createStore } from 'zustand/vanilla';
 import { errorMessage } from '../../shared/errors.ts';
+import type { DeviceAuthStatus, DeviceCredential } from '../../shared/device-auth.ts';
+import { vault } from './devices.ts';
+import { browserIdentity } from './browser.ts';
+import type { BrowserIdentity } from '../../shared/web-access.ts';
 
+export interface DeviceAuth { status: DeviceAuthStatus; name?: string; reason?: string }
 export interface ChannelState {
+  /**
+   * false when this channel holds no device password, or every one it holds
+   * was refused; true otherwise (including while a device is offline).
+   */
   authenticated: boolean | null;
   connection: 'offline' | 'connecting' | 'online';
   error: string;
+  /** Latest Server answer for each device this channel asked about. */
+  auth: Record<string, DeviceAuth>;
 }
 export type WireMessage = Record<string, unknown> & { type: string };
 export type WireSocket = Pick<WebSocket, 'readyState' | 'bufferedAmount' | 'onopen' | 'onmessage' | 'onclose' | 'send' | 'close'>;
 export interface ChannelEnvironment {
   socket(): WireSocket;
-  request(path: string, options?: RequestInit): Promise<Response>;
+  /** Device IDs and passwords to prove right after the socket opens. */
+  credentials(): DeviceCredential[];
+  /**
+   * Only checks passwords: the Server sends no catalog and device owners do not
+   * see this page as a remote session. Used by the device list.
+   */
+  probe?: boolean;
+  /** Sent with every password check; device owners see it and can block it. */
+  browser?: () => BrowserIdentity;
 }
-export const browserEnvironment: ChannelEnvironment = {
-  socket() {
-    const url = new URL('/connect/web', location.href);
-    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return new WebSocket(url);
-  },
-  request: (path, options) => fetch(path, options),
-};
+function relaySocket() {
+  const url = new URL('/connect/web', location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return new WebSocket(url);
+}
+/** Workspace pages see only the device chosen on the home page. */
+export const browserEnvironment: ChannelEnvironment = { socket: relaySocket, credentials: () => vault.credentials('active') };
+/** The home page checks every saved device to show which are reachable. */
+export const homeEnvironment: ChannelEnvironment = { socket: relaySocket, credentials: () => vault.credentials('all'), probe: true };
+/** Answers that need the user to act; the device will not be shown until then. */
+export const refused = (status?: DeviceAuthStatus) => status === 'denied' || status === 'locked' || status === 'kicked' || status === 'blocked';
 
 export class RequestTimeoutError extends Error {
   constructor() { super('确认超时，执行结果未知；请在本机确认，操作不会自动重发'); }
 }
 
-/** Own all transport resources here. Unmount, logout and reconnect invalidate old callbacks and writes. */
+/** Own all transport resources here. Unmount, device switches and reconnects invalidate old callbacks and writes. */
 export function createChannel(env: ChannelEnvironment = browserEnvironment) {
-  const store = createStore<ChannelState>(() => ({ authenticated: null, connection: 'offline', error: '' }));
+  const store = createStore<ChannelState>(() => ({ authenticated: null, connection: 'offline', error: '', auth: {} }));
   const listeners = new Set<(message: WireMessage) => void>();
   let socket: WireSocket | null = null, running = false, generation = 0, attempt = 0, sequence = 0;
-  let authRevision = 0;
+  let credentials: DeviceCredential[] = [];
   let retry: ReturnType<typeof setTimeout> | undefined;
   const pending = new Map<string, { type: string; provider?: string; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   const failPending = (reason: string) => {
@@ -47,24 +69,42 @@ export function createChannel(env: ChannelEnvironment = browserEnvironment) {
     if (socket.bufferedAmount > 64 * 1024) throw new Error('连接繁忙，消息未发送');
     socket.send(JSON.stringify(message));
   };
+  const summarize = (auth: Record<string, DeviceAuth>) =>
+    credentials.length > 0 && !credentials.every(({ deviceId }) => refused(auth[deviceId]?.status));
+  const authenticate = () => {
+    const auth = Object.fromEntries(credentials.map(({ deviceId }) => [deviceId, { ...store.getState().auth[deviceId], status: 'checking' as const }]));
+    store.setState({ auth, authenticated: summarize(auth) });
+    send({ type: 'auth', devices: credentials, browser: (env.browser ?? browserIdentity)(), ...(env.probe && { probe: true }) });
+  };
   const connect = async () => {
     if (!running) return;
     close(); const current = generation;
-    store.setState({ connection: 'connecting' });
+    credentials = env.credentials();
+    if (!credentials.length) { store.setState({ authenticated: false, connection: 'offline', auth: {} }); return; }
+    store.setState({ connection: 'connecting', authenticated: summarize(store.getState().auth) });
     try {
-      const response = await env.request('/api/session');
-      if (!response.ok) throw new Error('无法读取登录状态');
-      const session = await response.json();
-      if (!running || generation !== current) return;
-      store.setState({ authenticated: session.authenticated === true });
-      if (!session.authenticated) { store.setState({ connection: 'offline' }); return; }
       const channel = env.socket(); socket = channel;
-      channel.onopen = () => { if (generation === current) { attempt = 0; store.setState({ connection: 'online', error: '' }); } };
+      channel.onopen = () => {
+        if (generation !== current) return;
+        attempt = 0; store.setState({ connection: 'online', error: '' });
+        // Passwords travel only inside the socket (WSS in production), never in a URL or cookie.
+        try { authenticate(); } catch (error) { store.setState({ error: errorMessage(error) }); }
+      };
       channel.onmessage = event => {
         if (generation !== current) return;
         try {
           const message = JSON.parse(String(event.data)) as WireMessage;
           if (!message || typeof message !== 'object' || typeof message.type !== 'string') throw new Error('消息格式无效');
+          if (message.type === 'auth-result') {
+            const deviceId = String(message.deviceId);
+            if (!credentials.some(item => item.deviceId === deviceId)) return;
+            const entry: DeviceAuth = { status: message.status as DeviceAuthStatus,
+              ...(typeof message.name === 'string' && { name: message.name }), ...(typeof message.reason === 'string' && { reason: message.reason }) };
+            const auth = { ...store.getState().auth, [deviceId]: { ...store.getState().auth[deviceId], ...entry } };
+            store.setState({ auth, authenticated: summarize(auth) });
+            if (entry.name) vault.rename(deviceId, entry.name);
+            return;
+          }
           const request = pending.get(String(message.requestId));
           if (request && request.type === message.type && (!request.provider || message.provider === undefined || message.provider === request.provider)) {
             pending.delete(String(message.requestId)); clearTimeout(request.timer);
@@ -76,8 +116,7 @@ export function createChannel(env: ChannelEnvironment = browserEnvironment) {
       channel.onclose = event => {
         if (generation !== current) return;
         failPending('连接断开，执行结果未知；请查看原会话，操作不会自动重发');
-        store.setState({ connection: 'offline', error: '连接已断开，屏幕可能已过期。正在等待重连。' });
-        if (event.code === 4001) { store.setState({ authenticated: false, error: '登录已过期，请重新输入 Web 访问密钥' }); return; }
+        store.setState({ connection: 'offline', error: event.code === 1000 ? '' : '连接已断开，屏幕可能已过期。正在等待重连。' });
         if (running) retry = setTimeout(() => void connect(), Math.min(15000, 1000 * 2 ** Math.min(attempt++, 4)));
       };
     } catch (error) {
@@ -90,22 +129,21 @@ export function createChannel(env: ChannelEnvironment = browserEnvironment) {
     store, send, failPending,
     subscribe(listener: (message: WireMessage) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     start() { if (running) return; running = true; void connect(); },
-    stop() { authRevision++; running = false; close(); store.setState({ connection: 'offline' }); },
+    stop() { running = false; close(); store.setState({ connection: 'offline' }); },
     reconnect() { if (running && socket?.readyState !== 1) void connect(); },
-    async login(token: string) {
-      const revision = ++authRevision;
-      const response = await env.request('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
-      const result = await response.json();
-      if (revision !== authRevision) return;
-      if (!response.ok) throw new Error(result.error || '登录失败');
-      running = true; await connect();
-    },
-    async logout() {
-      const revision = ++authRevision;
-      const response = await env.request('/api/logout', { method: 'POST' });
-      if (revision !== authRevision) return;
-      if (!response.ok) throw new Error('退出失败，请检查网络');
-      running = false; close(); store.setState({ connection: 'offline', authenticated: false, error: '' });
+    /** A fresh socket for a different device, so nothing from the previous one leaks into the page. */
+    restart() { if (running) void connect(); },
+    /**
+     * Proves the current credentials again, e.g. after a device was added,
+     * removed or switched. An open socket keeps running; the Server replaces the
+     * page's device set and drops access to devices left out.
+     */
+    refresh() {
+      if (!running) return;
+      const next = env.credentials();
+      if (!next.length || socket?.readyState !== 1) { void connect(); return; }
+      credentials = next;
+      try { authenticate(); } catch { void connect(); }
     },
     call<T = unknown>(type: string, payload: Record<string, unknown>, responseType: string, timeout = 195000, limit = 24): Promise<T> {
       if (pending.size >= limit) throw new Error('请等待前面的请求确认');

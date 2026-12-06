@@ -37,6 +37,7 @@ export interface AntigravityViewBindings {
 "back"?: ComponentProps<'button'>;
 "project"?: ComponentProps<'small'>;
 "title"?: ComponentProps<'h1'>;
+"device-switcher"?: ComponentProps<'div'>;
 "control"?: ComponentProps<'button'>;
 "refresh"?: ComponentProps<'button'>;
 "progress-toggle"?: ComponentProps<'button'>;
@@ -166,7 +167,7 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 <symbol id={"i-sliders"} viewBox={"0 0 24 24"} {...bindings["i-sliders"]}>{content["i-sliders"] ?? <><path d={"M4 7h16M4 17h16M9 4v6M15 14v6"}></path>
 </>}</symbol>
 </svg>
-<div className={"shell"} data-view={"browse"} data-sidebar={"open"}><header className={"topbar"}><div className={"topbar-left"}><a className={"brand tool"} href={"/"} title={"返回 LinkDeck 终端工作台"} aria-label={"返回 LinkDeck 终端工作台"}><svg viewBox={"0 0 28 28"} aria-hidden={"true"}><defs><linearGradient id={"spectrum"} x2={".75"} y2={"1"} {...bindings["spectrum"]}>{content["spectrum"] ?? <><stop stopColor={"#f2c948"}></stop>
+<div className={"shell"} data-view={"browse"} data-sidebar={"open"}><header className={"topbar"}><div className={"topbar-left"}><a className={"brand tool"} href={"/"} title={"返回 LinkDeck 设备列表"} aria-label={"返回 LinkDeck 设备列表"}><svg viewBox={"0 0 28 28"} aria-hidden={"true"}><defs><linearGradient id={"spectrum"} x2={".75"} y2={"1"} {...bindings["spectrum"]}>{content["spectrum"] ?? <><stop stopColor={"#f2c948"}></stop>
 <stop offset={".34"} stopColor={"#fb716e"}></stop>
 <stop offset={".6"} stopColor={"#6796ee"}></stop>
 <stop offset={"1"} stopColor={"#48b6ed"}></stop>
@@ -195,10 +196,11 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 <span className={"crumb-sep"} aria-hidden={"true"}>{"/"}</span>
 <h1 id={"title"} {...bindings["title"]}>{content["title"] ?? <>{"新建会话"}</>}</h1>
 </div>
-<div className={"topbar-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}><a href={"/"} className={"mode-tab"}>{"终端"}</a>
+<div className={"topbar-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}><a href={"/terminal"} className={"mode-tab"}>{"终端"}</a>
 <span className={"mode-tab active"} aria-current={"page"}>{"Antigravity"}</span>
 <a href={"/codex"} className={"mode-tab"}>{"Codex"}</a>
 </nav>
+<div id={"device-switcher"} className={"device-switcher-slot"} {...bindings["device-switcher"]}>{content["device-switcher"] ?? <></>}</div>
 <button id={"control"} type={"button"} className={"text-action"} hidden {...bindings["control"]}>{content["control"] ?? <></>}</button>
 <button className={"tool"} id={"refresh"} type={"button"} aria-label={"刷新目录"} title={"刷新"} {...bindings["refresh"]}>{content["refresh"] ?? <><svg className={"icon"}><use href={"#i-refresh"}></use>
 </svg>
@@ -232,7 +234,7 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 <button className={"tool"} id={"theme-toggle"} type={"button"} aria-label={"切换明暗主题"} title={"切换明暗主题"} {...bindings["theme-toggle"]}>{content["theme-toggle"] ?? <><svg className={"icon"}><use id={"theme-icon"} href={"#i-sun"} {...bindings["theme-icon"]}>{content["theme-icon"] ?? <></>}</use>
 </svg>
 </>}</button>
-<a className={"tool terminal-link"} href={"/"} title={"切换到终端工作台"} aria-label={"切换到终端工作台"}><svg className={"icon"}><use href={"#i-terminal"}></use>
+<a className={"tool terminal-link"} href={"/terminal"} title={"切换到终端工作台"} aria-label={"切换到终端工作台"}><svg className={"icon"}><use href={"#i-terminal"}></use>
 </svg>
 </a>
 </div>

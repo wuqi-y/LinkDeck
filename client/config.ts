@@ -2,7 +2,12 @@ import { codexAccess, type CodexAccess } from '../shared/codex.ts';
 import { object } from '../shared/agents.ts';
 import { requireId, requireString, relayUrl } from '../shared/protocol.ts';
 import type { ConnectInput } from '../shared/desktop.ts';
-export interface SavedConfig extends Partial<CodexAccess> { deviceId?: string; encryptedToken?: string; serverUrl?: string; name?: string; projectIds?: string[] | null; pluginIds?: string[] | null; codexProjectIds?: string[] | null }
+import { validateBlockEntries, type BlockEntry } from '../shared/web-access.ts';
+export interface SavedConfig extends Partial<CodexAccess> {
+  deviceId?: string; deviceMachine?: string | null; encryptedDeviceSecret?: string; encryptedDevicePassword?: string;
+  encryptedToken?: string; serverUrl?: string; name?: string; projectIds?: string[] | null; pluginIds?: string[] | null; codexProjectIds?: string[] | null;
+  /** Browsers the owner blocked or locked out after a kick. */
+  webBlocklist?: BlockEntry[] }
 export function selectionIds(value: unknown, name: string): string[] {
   if (!Array.isArray(value) || value.length > 10000) throw new Error(name + '列表格式无效');
   return [...new Set(value.map(id => requireId(id, name + ' ID')))];
@@ -11,10 +16,15 @@ export function savedConfig(value: unknown): SavedConfig {
   const data = object(value);
   const result: SavedConfig = { ...codexAccess(data) };
   if (data.deviceId !== undefined) result.deviceId = requireId(data.deviceId, '设备 ID');
-  if (data.encryptedToken !== undefined) {
-    if (typeof data.encryptedToken !== 'string') throw new Error('已保存密钥格式无效');
-    result.encryptedToken = data.encryptedToken;
+  for (const key of ['encryptedToken', 'encryptedDeviceSecret', 'encryptedDevicePassword'] as const) if (data[key] !== undefined) {
+    if (typeof data[key] !== 'string') throw new Error('已保存密钥格式无效');
+    result[key] = data[key];
   }
+  if (data.deviceMachine !== undefined) {
+    if (data.deviceMachine !== null && (typeof data.deviceMachine !== 'string' || !/^[0-9a-f]{64}$/.test(data.deviceMachine))) throw new Error('已保存的机器标识格式无效');
+    result.deviceMachine = data.deviceMachine;
+  }
+  if (data.webBlocklist !== undefined) result.webBlocklist = validateBlockEntries(data.webBlocklist);
   if (data.serverUrl !== undefined) { result.serverUrl = requireString(data.serverUrl, 'Server 地址', 2048); relayUrl(result.serverUrl); }
   if (data.name !== undefined) result.name = requireString(data.name, '设备名', 120);
   for (const key of ['projectIds', 'pluginIds'] as const) if (data[key] !== undefined) result[key] = data[key] === null ? null : selectionIds(data[key], key);

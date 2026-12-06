@@ -6,16 +6,29 @@
 
 | 入口 | 页面 | 状态 |
 | --- | --- | --- |
-| `/` | `frontend/terminal/TerminalPage.tsx` | `frontend/terminal/store.ts` |
+| `/` 设备列表 | `frontend/devices/HomePage.tsx` | `frontend/state/devices.ts` |
+| `/terminal` | `frontend/terminal/TerminalPage.tsx` | `frontend/terminal/store.ts` |
 | `/agy`，含 `device` / `session` 查询参数 | `frontend/antigravity/AntigravityPage.tsx` | `frontend/antigravity/store.ts` |
 | `/agents/*` | `frontend/App.tsx` | `frontend/state/workspace.ts` |
 | Electron `#/overview`、`#/agent`、`#/terminal` | `frontend/desktop/DesktopPage.tsx` | `frontend/desktop/store.ts` |
 
-Web 使用 BrowserRouter，三个入口及 Agent 深链由 Server 提供同一份 HTML。Electron 发布模式从本地文件加载，开发模式从启动脚本创建的 loopback Vite 服务加载，均使用 HashRouter 切换配置标签。页面沿用原有 CSS、元素顺序、类名、文案和快捷键；Web 样式按页面挂载和清理，避免跨页面污染。
+Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 HTML。工作区路由由 `RequireDevice` 包裹：未在设备列表选中设备时跳回 `/`；选中的设备只存于内存，刷新后回到设备列表。Electron 发布模式从本地文件加载，开发模式从启动脚本创建的 loopback Vite 服务加载，均使用 HashRouter 切换配置标签。页面沿用原有 CSS、元素顺序、类名、文案和快捷键；Web 样式按页面挂载和清理，避免跨页面污染。
 
-`frontend/state/channel.ts` 是 Web 鉴权、WebSocket 生命周期、重连、背压和请求关联的唯一实现。各页面的 store 处理业务状态和操作，组件维护抽屉、焦点等局部界面状态。请求在发送前登记，发送失败不清空终端草稿；断线、退出、切换会话或卸载会拒绝待确认请求，已发送操作不会自动重放。连接和页面代次隔离迟到响应。
+`frontend/state/channel.ts` 是 Web 设备验证、WebSocket 生命周期、重连、背压和请求关联的唯一实现。各页面的 store 处理业务状态和操作，组件维护抽屉、焦点等局部界面状态。请求在发送前登记，发送失败不清空终端草稿；断线、退出、切换会话或卸载会拒绝待确认请求，已发送操作不会自动重放。连接和页面代次隔离迟到响应。
 
 时间线、模型菜单、项目树、队列、文件/PDF 预览与插件面板位于 `frontend/renderers/`。这些模块已迁为 TS，通过 React 生命周期拥有的 DOM 内容区域挂载，并在卸载时释放监听器、定时器和预览资源。它们负责富内容渲染，业务目录、会话选择和请求状态只存于 Zustand；不得恢复旧页面脚本或新增另一份业务状态。
+
+## 设备身份与 Web 授权
+
+- `client/identity.ts` 生成 9 位设备 ID（本机指纹 + 256 位随机盐 + UUID + 时钟 + 进程号，SHA-256 后取模），并生成 32 字节设备凭据和 16 位随机访问密码；三者经 Electron safeStorage 加密写入 `.client-data/config.json`。`identityProblem` 通过机器摘要发现被复制到其他机器的配置并重新生成。
+- `hello` 携带 `deviceId`、`secret` 和 `verifier`（scrypt N=16384、r=8、p=1 的 `{salt, hash}`）。`server/registry.ts` 先到先得地把 ID 绑定到 `sha256(secret)` 并原子写入 `SERVER_DATA_DIR/devices.json`；冲突以 4009 关闭，Client 换新 ID 重试。同一设备的新连接替换旧连接（旧连接 4000 关闭）。
+- Client 修改密码时发送 `verifier`；Server 立即撤销所有页面对该设备的授权与会话，再用页面持有的密码重新验证。
+- Web 升级只校验同源，页面初始没有任何设备权限。页面发送 `{type:'auth', devices:[{deviceId,password}]}` 替换自己的整套凭据，Server 对每台设备回复 `auth-result`（`ok` / `offline` / `denied` / `locked`）。目录按页面过滤，只含已验证的设备；`attach` 和后续操作要求设备在该页面的授权集合中。验证期间收到的消息排在验证之后处理。
+- 页面持有的密码只在 socket 生命周期内存于 Server 内存，用于设备重新上线或修改密码后复核。`server/auth.ts` 的 `AttemptGuard` 按 IP 限制验证次数，并按 IP 和设备分别计算错误次数；曾验证通过、因所有者改密而失效的密码不计入错误。
+- 每次 `auth` 必须带 `browser: {id, fingerprint, info}`（`frontend/state/browser.ts`：localStorage 中的随机 128 位 ID，加稳定特征的 64 位哈希）。带 `probe: true` 的连接（首页与添加设备时的验证）只得到 `auth-result`，不进入授权集合、不收目录，也不出现在设备所有者的列表中。
+- Server 按设备汇总已授权、非 probe 的页面（同一 Web ID 合并），在变化时向 Client 发送 `{type:'webs'}`，含浏览器信息、Server 记录的 IP、连接时间与正在查看的会话。Client 发送 `kick`（断开该 Web ID 的所有页面，状态 `kicked`）或 `blocklist`（整表替换，条目为 Web ID、可选指纹和 `expiresIn`；匹配的页面状态 `blocked`）。两者都删除页面持有的该设备密码，之后须重新验证；不计入错误次数。黑名单也随 `hello` 发送，设备重新上线时不会先放行被拉黑的页面。Client 把黑名单保存在 `config.json` 的 `webBlocklist`，临时条目按到期时间清理。
+- `TRUST_PROXY=1` 时 Server 使用 `X-Forwarded-For` 最后一项作为来源 IP，用于展示和按 IP 限流。
+- `frontend/state/devices.ts` 在 localStorage（`linkdeck-devices`）保存设备 ID、密码和名称；首页用一条连接验证所有已保存设备，工作区只发送当前设备的凭据。切换设备调用 `channel.restart()` 换新连接。
 
 ## 宿主与协议
 
@@ -45,7 +58,7 @@ Web 使用 BrowserRouter，三个入口及 Agent 深链由 Server 提供同一�
 - Server 仅在 `--dev` 时动态加载 `scripts/dev-web.ts`，将 Vite 中间件和 HMR 接到同一 HTTP 服务；`/`、`/agy` 和 `/agents/*` 实时转换源码 HTML。HMR 只接收 `/workspace/__hmr` 的 `vite-hmr` / `vite-ping` 协议，其余升级继续走业务鉴权。
 - `scripts/start-client.ts --dev` 自动编译 sandbox preload 到 `dist/dev/preload.cjs`，然后创建 loopback Vite 服务，等待就绪后启动 Electron；退出时清理服务。主进程和 preload 由内容监听器触发重启，前端 TSX 由 React Fast Refresh 更新。
 - Vite 模块图内的 CSS 使用 HMR；独立提供的 Web 样式和沙箱资源改动触发整页刷新。原来的产物哈希轮询脚本已移除。
-- `dev:server` 与 `dev:client` 可以独立运行。共享协议变更重启两端，后端重启后需要重新登录，Client 重启后需要重新连接。
+- `dev:server` 与 `dev:client` 可以独立运行。共享协议变更重启两端，后端重启后 Web 自动重连并重新验证设备密码，Client 重启后需要重新连接。
 
 开发模式仅为 Fast Refresh 前导脚本和样式注入放宽页面 CSP；生产 HTML、生产响应以及文件/插件沙箱的策略保持不变。Vite 文件白名单不包含项目根目录、服务端源码和 Client 运行数据；开发服务不能用于线上发布。
 
@@ -59,7 +72,7 @@ Client 固定使用 AppBridgeRpc（`app://`）：本机调试连接加载固定�
 
 ## 安全与兼容约束
 
-保持原入口、登录 Cookie、WebSocket 路径、设备 ID、已保存共享选择、插件授权、文件范围、输入租约与断线不重放。Codex 仅列出 App 项目，首次和旧版默认空选择预选全部，仍需保存并重连才共享，写入默认关闭。`codexProjectSelectionVersion: 1` 标记新选择规则；首次未配置选择 `null` 与用户明确清空 `[]` 必须区分。
+保持原入口（终端已移至 `/terminal`）、WebSocket 路径、已保存共享选择、插件授权、文件范围、输入租约与断线不重放。Codex 仅列出 App 项目，首次和旧版默认空选择预选全部，仍需保存并重连才共享，写入默认关闭。`codexProjectSelectionVersion: 1` 标记新选择规则；首次未配置选择 `null` 与用户明确清空 `[]` 必须区分。
 
 `codexRemoteEnabled` 缺省为 true，兼容已选择项目的历史共享；显式 false 撤销全部 Codex 入口但保留选择。会话归属结合只读 App `local_thread_catalog`、核心索引 App projectId 及旧版记录，避免依赖进程级 originator；仍校验本机用户会话、项目、cwd、归档和 projectless。新建权限只读当前 App owner 的明确选择，缺省交由 App 后台、未知值报错；续聊和分叉不覆写原权限。私有 schema 变更明确报错，此范围不代表 ChatGPT 云账户隔离。
 

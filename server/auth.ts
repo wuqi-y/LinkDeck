@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 
 export function tokenMatches(actual: unknown, expected: unknown) {
   if (typeof actual !== 'string' || typeof expected !== 'string') return false;
@@ -6,47 +6,57 @@ export function tokenMatches(actual: unknown, expected: unknown) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-interface AuthOptions { clientToken?: string; webToken?: string; now?: () => number; ttl?: number }
-export class Auth {
+/** CLIENT_TOKEN decides who may register devices on this relay. Web access is per device. */
+export class ClientAuth {
   readonly clientToken: string;
-  readonly webToken: string;
-  readonly now: () => number;
-  readonly ttl: number;
-  private sessions = new Map<string, number>();
-  private attempts = new Map<string, { count: number; expires: number }>();
-  constructor({ clientToken, webToken, now = Date.now, ttl = 8 * 60 * 60 * 1000 }: AuthOptions) {
-    if (!clientToken || !webToken || clientToken.length < 32 || webToken.length < 32 || clientToken === webToken) {
-      throw new Error('需要两个不同的、至少 32 位的 CLIENT_TOKEN 和 WEB_TOKEN；请先运行 npm run setup');
-    }
-    this.clientToken = clientToken; this.webToken = webToken; this.now = now; this.ttl = ttl;
+  constructor(clientToken: string | undefined) {
+    if (!clientToken || clientToken.length < 32) throw new Error('需要至少 32 位的 CLIENT_TOKEN；请先运行 npm run setup');
+    this.clientToken = clientToken;
   }
+  matches(authorization: unknown) { return tokenMatches(authorization, `Bearer ${this.clientToken}`); }
+}
 
-  login(token: unknown, ip: string) {
-    this.prune();
-    const attempt = this.attempts.get(ip) ?? { count: 0, expires: this.now() + 60_000 };
-    if (attempt.count >= 10) return { status: 429, error: '尝试次数过多，请一分钟后重试' };
-    if (this.attempts.size >= 10_000 && !this.attempts.has(ip)) {
-      return { status: 429, error: '登录请求过多，请稍后重试' };
-    }
-    attempt.count++;
-    this.attempts.set(ip, attempt);
-    if (!tokenMatches(token, this.webToken)) return { status: 401, error: '访问密钥不正确' };
-    if (this.sessions.size >= 1000) return { status: 429, error: '登录会话已达上限' };
-    const id = randomBytes(32).toString('base64url');
-    this.sessions.set(id, this.now() + this.ttl);
-    return { status: 200, id };
+/** Fixed windows keyed by IP or device; a full table refuses new keys rather than growing. */
+class Window {
+  private hits = new Map<string, { count: number; expires: number }>();
+  constructor(private limit: number, private span: number, private now: () => number) {}
+  blocked(key: string) {
+    const hit = this.hits.get(key);
+    if (hit && hit.expires <= this.now()) { this.hits.delete(key); return false; }
+    return (hit?.count ?? 0) >= this.limit || (!hit && this.hits.size >= 10_000);
   }
+  add(key: string, count = 1) {
+    const now = this.now();
+    let hit = this.hits.get(key);
+    if (!hit || hit.expires <= now) { hit = { count: 0, expires: now + this.span }; this.hits.set(key, hit); }
+    hit.count += count;
+  }
+  prune() { for (const [key, hit] of this.hits) if (hit.expires <= this.now()) this.hits.delete(key); }
+}
 
-  read(cookie = '') {
-    const id = cookie.split(';').map(item => item.trim()).find(item => item.startsWith('remote_session='))?.slice(15);
-    if (!id || (this.sessions.get(id) ?? 0) <= this.now()) return null;
-    return id;
+interface GuardOptions { now?: () => number; requests?: number; failures?: number; deviceFailures?: number }
+/**
+ * Web pages prove each device password separately. Wrong passwords are limited
+ * per source IP and per device, so spreading guesses over many sockets or many
+ * IPs does not multiply the attempts against one device. Lookups of offline
+ * devices also count, which keeps ID scanning slow.
+ */
+export class AttemptGuard {
+  private requests: Window;
+  private ipFailures: Window;
+  private deviceFailures: Window;
+  constructor({ now = Date.now, requests = 60, failures = 20, deviceFailures = 20 }: GuardOptions = {}) {
+    this.requests = new Window(requests, 60_000, now);
+    this.ipFailures = new Window(failures, 10 * 60_000, now);
+    this.deviceFailures = new Window(deviceFailures, 10 * 60_000, now);
   }
-
-  valid(id: string) { return (this.sessions.get(id) ?? 0) > this.now(); }
-  logout(id: string) { this.sessions.delete(id); }
-  prune() {
-    for (const [id, expires] of this.sessions) if (expires <= this.now()) this.sessions.delete(id);
-    for (const [ip, attempt] of this.attempts) if (attempt.expires <= this.now()) this.attempts.delete(ip);
+  /** Counts `count` device checks requested from one IP; false once the IP is over its budget. */
+  request(ip: string, count: number) {
+    if (this.requests.blocked(ip)) return false;
+    this.requests.add(ip, count);
+    return true;
   }
+  blocked(ip: string, deviceId: string) { return this.ipFailures.blocked(ip) || this.deviceFailures.blocked(deviceId); }
+  fail(ip: string, deviceId: string) { this.ipFailures.add(ip); this.deviceFailures.add(deviceId); }
+  prune() { this.requests.prune(); this.ipFailures.prune(); this.deviceFailures.prune(); }
 }

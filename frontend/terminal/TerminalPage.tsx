@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useStore } from 'zustand';
-import { useNavigate } from 'react-router';
 import { createTerminal, type Terminal, type TerminalDevice } from './store.ts';
 import type { TerminalSession, Scrollback } from '../../shared/terminal.ts';
 import { TerminalView, type TerminalViewBindings } from './TerminalView.tsx';
@@ -10,6 +9,9 @@ import { terminalKey, ctrlSequence, QUICK_SEQUENCES } from './keyboard.ts';
 import { useChannel } from '../ui/lifecycle.ts';
 import { readPreference, replayAnimation, useMedia, useTheme, writePreference } from '../ui/preferences.ts';
 import { errorMessage } from '../../shared/errors.ts';
+import { vault } from '../state/devices.ts';
+import { DeviceSwitcher } from '../devices/DeviceSwitcher.tsx';
+import { useDeviceAccess } from '../devices/access.tsx';
 
 const clamp = (n: number) => Math.min(22, Math.max(8, Math.round(n * 2) / 2));
 /** Older rows load before the reader reaches the very first one. */
@@ -30,10 +32,11 @@ function cellWidth(element: Element) {
 export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const [terminal] = useState(() => supplied || createTerminal());
   const state = useStore(terminal.store), connection = useStore(terminal.channel.store);
-  const navigate = useNavigate(), mobile = useMedia('(max-width: 820px)');
+  const mobile = useMedia('(max-width: 820px)');
+  const active = useStore(vault.store, s => s.active), device = useStore(vault.store, s => s.devices.find(d => d.id === s.active));
   const { theme, toggle: toggleTheme } = useTheme('#f7f9fb', '#0b0e13');
-  const [query, setQuery] = useState(''), [token, setToken] = useState(''), [showToken, setShowToken] = useState(false), [loggingIn, setLoggingIn] = useState(false);
-  const [loginError, setLoginError] = useState(''), [drawer, setDrawer] = useState(false), [collapsed, setCollapsed] = useState(() => readPreference('remote-ssh-sidebar-collapsed') === '1');
+  const [query, setQuery] = useState('');
+  const [drawer, setDrawer] = useState(false), [collapsed, setCollapsed] = useState(() => readPreference('remote-ssh-sidebar-collapsed') === '1');
   const [enter, setEnter] = useState(() => readPreference('remote-ssh-enter-mode') === 'enter');
   const [more, setMore] = useState(() => readPreference('remote-ssh-more-keys') === '1'), [sticky, setSticky] = useState(false);
   const [font, setFont] = useState(() => clamp(Number(readPreference('remote-ssh-font-size')) || (mobile ? 11.5 : 13.5)));
@@ -44,6 +47,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const screen = useRef<HTMLElement>(null), composer = useRef<HTMLTextAreaElement>(null), search = useRef<HTMLInputElement>(null);
   const oldHistory = useRef<Scrollback | null>(null), repeat = useRef<{ delay?: ReturnType<typeof setTimeout>; interval?: ReturnType<typeof setInterval>; repeated: boolean }>({ repeated: false });
   const allowed = connection.connection === 'online' && state.attached && state.owned;
+  const authStatus = active ? connection.auth[active]?.status : undefined;
   const activeDevice = state.devices.find(d => d.id === state.selected?.deviceId);
   const activeSession = activeDevice?.sessions.find(s => s.id === state.selected?.sessionId);
   const count = state.devices.reduce((sum, d) => sum + d.sessions.length, 0);
@@ -53,16 +57,15 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   useLayoutEffect(() => { frameSize.current = { cols: state.frame?.cols || 0, rows: state.frame?.rows || 0 }; });
   const stopRepeat = () => { clearTimeout(repeat.current.delay); clearInterval(repeat.current.interval); };
   useChannel(terminal.channel);
+  useDeviceAccess(terminal.channel);
   useEffect(() => {
     try {
       const saved = JSON.parse(sessionStorage.getItem('remote-selection') || 'null');
-      if (saved && typeof saved.deviceId === 'string' && typeof saved.sessionId === 'string') terminal.select(saved);
+      // Only the device picked on the home page is reachable from this page.
+      if (saved && saved.deviceId === vault.store.getState().active && typeof saved.sessionId === 'string') terminal.select(saved);
     } catch (error) { terminal.store.setState({ error: '无法读取上次选择的会话：' + errorMessage(error) }); }
     return stopRepeat;
   }, [terminal]);
-  useEffect(() => {
-    if (connection.authenticated && new URLSearchParams(location.search).get('next') === 'agy') navigate('/agy', { replace: true });
-  }, [connection.authenticated, navigate]);
   useEffect(() => {
     if (!allowed) { stopRepeat(); setSticky(false); return; }
     composer.current?.focus();
@@ -81,9 +84,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   useEffect(() => { if (!mobile) setDrawer(false); }, [mobile]);
   useLayoutEffect(() => {
     document.querySelectorAll<HTMLButtonElement>('#special-keys button').forEach(button => { button.disabled = !allowed; });
-    document.querySelector('#toggle-token .icon-eye')?.toggleAttribute('hidden', showToken);
-    document.querySelector('#toggle-token .icon-eye-off')?.toggleAttribute('hidden', !showToken);
-  }, [allowed, showToken]);
+  }, [allowed]);
   useLayoutEffect(() => { screen.current?.closest('.main-panel')?.querySelector('.terminal-meta')?.classList.toggle('owned', allowed); }, [allowed]);
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1200); return () => clearTimeout(timer); }, [copied]);
   useEffect(() => {
@@ -224,15 +225,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   };
   useEffect(() => { document.addEventListener('keydown', keyHandler); return () => document.removeEventListener('keydown', keyHandler); });
   const bindings: TerminalViewBindings = {
-    login: { hidden: connection.authenticated === true }, workspace: { hidden: connection.authenticated !== true, className: `workspace${mobile && drawer ? ' drawer-open' : ''}${!mobile && collapsed ? ' sidebar-collapsed' : ''}` },
-    'login-form': { onSubmit: async event => {
-      event.preventDefault(); setLoggingIn(true); setLoginError('');
-      try { await terminal.channel.login(token.trim()); setToken(''); } catch (error) { setLoginError(errorMessage(error)); } finally { setLoggingIn(false); }
-    } },
-    'web-token': { value: token, type: showToken ? 'text' : 'password', onChange: event => setToken(event.target.value) },
-    'toggle-token': { onClick: () => setShowToken(v => !v), 'aria-pressed': showToken, 'aria-label': showToken ? '隐藏访问密钥' : '显示访问密钥' },
-    'login-error': { hidden: !(loginError || connection.error) }, 'login-button': { disabled: loggingIn },
-    logout: { onClick: () => void terminal.channel.logout().catch(setError) },
+    workspace: { hidden: false, className: `workspace${mobile && drawer ? ' drawer-open' : ''}${!mobile && collapsed ? ' sidebar-collapsed' : ''}` },
     'drawer-toggle': { onClick: () => openDrawer(mobile ? !drawer : collapsed), 'aria-expanded': mobile ? drawer : !collapsed },
     'drawer-close': { onClick: () => openDrawer(false) }, 'drawer-backdrop': { hidden: !mobile || !drawer, onClick: () => openDrawer(false) },
     'mobile-session-trigger': { onClick: () => openDrawer(true), className: `mobile-session-trigger${state.attached ? ' attached' : ''}` },
@@ -293,10 +286,12 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'device-count': `${state.devices.length} 台 / ${count} 会话`, 'drawer-badge': count,
     'session-title': activeSession?.title || '选择终端', 'mobile-session-label': activeSession?.title || '选择终端', 'session-path': activeSession ? activeSession.cwd || '目录未上报' : '',
     'session-location': activeSession ? `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : 'iTerm2',
-    'empty-title': activeSession ? '正在同步屏幕…' : count ? '请选择一个终端会话' : '等待 Mac 设备上线',
-    'empty-subtitle': activeSession ? `${activeDevice!.name} / ${activeSession.title}` : count ? '从会话列表中点击任意 iTerm2 分屏即可实时查看屏幕输出。' : '请先在 Mac 客户端点击「连接服务」并授权终端。',
+    'empty-title': activeSession ? '正在同步屏幕…' : count ? '请选择一个终端会话' : authStatus === 'offline' ? '客户端当前离线' : authStatus === 'ok' ? '暂无可用的 iTerm2 会话' : '正在连接客户端…',
+    'empty-subtitle': activeSession ? `${activeDevice!.name} / ${activeSession.title}` : count ? '从会话列表中点击任意 iTerm2 分屏即可实时查看屏幕输出。'
+      : authStatus === 'offline' ? `请在「${device?.name || '该设备'}」上打开 LinkDeck 客户端并连接服务，上线后会自动显示。`
+      : authStatus === 'ok' ? (state.devices[0]?.detail || '请在客户端授权 iTerm2，并保持至少一个终端会话打开。') : '正在验证设备密码并读取会话列表。',
+    'device-switcher': <DeviceSwitcher channel={terminal.channel} onSwitch={() => { terminal.select(null); try { sessionStorage.removeItem('remote-selection'); } catch { /* storage denied */ } }} />,
     'connection-status': connection.connection === 'online' ? '已连接' : connection.connection === 'connecting' ? '连接中' : '已断开',
-    'login-error': loginError || connection.error, 'login-button': loggingIn ? '正在验证…' : '登录工作台',
     'notice-text': state.error, control: state.owned ? '释放输入' : state.busy ? '他人控制中' : '接管输入',
     'control-state': !state.attached ? '尚未连接会话' : state.owned ? '键盘已接管' : state.busy ? '只读 · 其他页面正在输入' : '只读模式',
     screen: <ScreenLines frame={state.frame} />, scrollback: fullscreen ? null : <ScrollbackLines history={state.history} />,

@@ -1,12 +1,21 @@
 import type { CodexAccess } from './codex.ts';
 import type { ConnectionState } from '../client/connection.ts';
+import type { BlockEntry } from './web-access.ts';
 export interface ClientConfig extends CodexAccess { serverUrl: string; name: string; tokenConfigured: boolean; projectIds: string[] | null; pluginIds: string[] | null; codexProjectIds: string[] | null }
-export interface ClientState extends ConnectionState { config: ClientConfig; deviceId: string }
+export interface ClientState extends ConnectionState {
+  config: ClientConfig; deviceId: string; identityNotice?: string;
+  /** Blocked browsers and running lockouts after a kick; expired entries are left out. */
+  blocklist: BlockEntry[];
+}
+/** What a Web page needs to add this device. Read on demand; not part of the broadcast state. */
+export interface DeviceCredentials { deviceId: string; password: string }
 export interface ConnectInput extends CodexAccess { serverUrl: string; name: string; token: string; projectIds: string[]; pluginIds: string[]; codexProjectIds: string[] }
 export interface Choice { id: string; name: string; root?: string }
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 export interface CodexSharedMode { status: 'enabled' | 'disabled' | 'stopped' | 'unknown'; detail: string }
 export interface DesktopApi {
+  /** Host OS from the sandboxed preload; absent in tests and plain browsers. */
+  platform?: string;
   getState(): Promise<Result<ClientState>>;
   sessionsEnabled(): Promise<Result<boolean>>;
   setSessionsEnabled(value: boolean): Promise<Result<boolean>>;
@@ -19,6 +28,15 @@ export interface DesktopApi {
   connect(value: ConnectInput): Promise<Result<ClientState>>;
   disconnect(): Promise<Result<ClientState>>;
   retry(): Promise<Result<ClientState>>;
+  deviceCredentials(): Promise<Result<DeviceCredentials>>;
+  /** Saves a new device password; null generates a random one. Pages using the old one lose access. */
+  setDevicePassword(password: string | null): Promise<Result<ClientState>>;
+  regenerateDeviceId(): Promise<Result<ClientState>>;
+  /** Disconnects a browser from this device; with minutes > 0 it cannot come back until they pass. */
+  kickWeb(browserId: string, minutes: number): Promise<Result<ClientState>>;
+  /** Blocks a connected browser until unblocked; optionally also browsers with the same fingerprint. */
+  blockWeb(browserId: string, matchFingerprint: boolean): Promise<Result<ClientState>>;
+  unblockWeb(entryId: string): Promise<Result<ClientState>>;
   onState(callback: (state: ClientState) => void): () => void;
 }
 declare global { interface Window { remoteClient: DesktopApi } }

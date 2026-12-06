@@ -12,7 +12,7 @@ test('Codex remote access revokes reads and writes while preserving saved projec
   assert.equal(codex.enabled({ ...config, codexRemoteEnabled: true }), true);
   assert.equal(savedConfig({ codexProjectIds: ['chosen'] }).codexRemoteEnabled, true, 'preserve previously authorized history sharing');
   assert.throws(() => savedConfig({ codexRemoteEnabled: 'true' }), /开关/);
-  const connection = new Connection({ root: '/unused', deviceId: 'test' });
+  const connection = new Connection({ root: '/unused', identity: () => ({ deviceId: '123456789', secret: 's'.repeat(43), verifier: { salt: 'A'.repeat(22), hash: 'A'.repeat(43) } }) });
   const changes = [];
   connection.config = { ...config, token: 'private' };
   connection.agents = { configure: async (...args) => changes.push(args) };

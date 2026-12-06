@@ -10,6 +10,11 @@ export interface DesktopState {
   choices: Record<ChoiceKind, Choice[]>; selected: Record<ChoiceKind, string[]>; saved: Record<ChoiceKind, string[]>;
   codexReady: boolean; codexError: string; error: string; toast: string; toastTone: 'info' | 'success'; toastRevision: number;
   sessions: boolean; sessionReady: boolean; sessionSaving: boolean; sessionError: string;
+  /** The device password, read from the main process only when shown or copied. */
+  password: string | null; passwordVisible: boolean; passwordEditing: boolean; passwordDraft: string;
+  identitySaving: boolean; identityError: string;
+  /** Browser ID or block entry being changed; one access change at a time. */
+  accessSaving: string | null; accessError: string;
 }
 export function sameSelection(a: string[], b: string[]) { return a.length === b.length && b.every(id => a.includes(id)); }
 export function isDirty(state: DesktopState) { return state.codexReconnectRequired || state.codexWriteEnabled !== (state.host?.config.codexWriteEnabled ?? false) || (['project', 'plugin', 'codex'] as const).some(key => !sameSelection(state.selected[key], state.saved[key])); }
@@ -20,7 +25,9 @@ export function createDesktop(api: DesktopApi) {
     codexSharedMode: null, codexModeReading: false, codexModeTarget: null, codexModeError: '', codexReconnectRequired: false,
     codexRemoteSaving: false, codexRemoteError: '',
     choices: empty(), selected: empty(), saved: empty(), codexReady: false, codexError: '', error: '', toast: '', toastTone: 'info', toastRevision: 0,
-    sessions: false, sessionReady: false, sessionSaving: false, sessionError: '' }));
+    sessions: false, sessionReady: false, sessionSaving: false, sessionError: '',
+    password: null, passwordVisible: false, passwordEditing: false, passwordDraft: '', identitySaving: false, identityError: '',
+    accessSaving: null, accessError: '' }));
   let generation = 0, sessionRead = 0, modeRead = 0, unsubscribe: (() => void) | undefined;
   let codexDefaultsPending = false;
   const choiceRevision = { project: 0, plugin: 0, codex: 0 };
@@ -61,8 +68,59 @@ export function createDesktop(api: DesktopApi) {
       if (gen === generation && revision === modeRead) store.setState({ codexModeReading: false });
     }
   };
+  const readPassword = async () => {
+    const { password } = unwrap(await api.deviceCredentials());
+    store.setState({ password });
+    return password;
+  };
+  const changeIdentity = async (action: () => Promise<Result<ClientState>>, done: string) => {
+    if (store.getState().identitySaving) return false;
+    const gen = generation;
+    store.setState({ identitySaving: true, identityError: '' });
+    try {
+      const host = unwrap(await action());
+      if (gen !== generation) return false;
+      applyHost(host);
+      store.setState({ passwordEditing: false, passwordDraft: '', password: null });
+      if (store.getState().passwordVisible) await readPassword();
+      toast(done, 'success');
+      return true;
+    } catch (error) {
+      if (gen === generation) store.setState({ identityError: errorMessage(error) });
+      return false;
+    } finally { if (gen === generation) store.setState({ identitySaving: false }); }
+  };
+  const changeAccess = async (key: string, action: () => Promise<Result<ClientState>>, done: string) => {
+    if (store.getState().accessSaving) return false;
+    const gen = generation;
+    store.setState({ accessSaving: key, accessError: '' });
+    try {
+      const host = unwrap(await action());
+      if (gen !== generation) return false;
+      applyHost(host); toast(done, 'success');
+      return true;
+    } catch (error) {
+      if (gen === generation) store.setState({ accessError: errorMessage(error) });
+      return false;
+    } finally { if (gen === generation) store.setState({ accessSaving: null }); }
+  };
   return {
-    store, report, toast, readSessions, readCodexSharedMode,
+    store, report, toast, readSessions, readCodexSharedMode, readPassword,
+    kickWeb(browserId: string, minutes: number) {
+      return changeAccess(browserId, () => api.kickWeb(browserId, minutes), minutes ? `已断开，${minutes} 分钟内不能重新连接` : '已断开，对方可重新进入');
+    },
+    blockWeb(browserId: string, matchFingerprint: boolean) { return changeAccess(browserId, () => api.blockWeb(browserId, matchFingerprint), '已拉黑并断开这个浏览器'); },
+    unblockWeb(id: string) { return changeAccess(id, () => api.unblockWeb(id), '已解除，对方可以重新连接'); },
+    async togglePassword() {
+      const visible = !store.getState().passwordVisible;
+      try {
+        if (visible) await readPassword(); else store.setState({ password: null });
+        store.setState({ passwordVisible: visible, identityError: '' });
+      } catch (error) { store.setState({ identityError: '读取访问密码失败：' + errorMessage(error) }); }
+    },
+    /** null asks the main process for a random password. */
+    setPassword(password: string | null) { return changeIdentity(() => api.setDevicePassword(password), password === null ? '已生成新的访问密码，旧密码立即失效' : '访问密码已更新，旧密码立即失效'); },
+    regenerateDeviceId() { return changeIdentity(() => api.regenerateDeviceId(), '已生成新的设备 ID 和访问密码'); },
     async start() {
       const gen = ++generation;
       unsubscribe?.(); unsubscribe = api.onState(host => { if (gen === generation) applyHost(host); });

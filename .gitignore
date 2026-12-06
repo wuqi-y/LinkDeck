@@ -2,6 +2,7 @@ node_modules/
 .venv/
 .env
 .client-data/
+.server-data/
 __pycache__/
 *.pyc
 .DS_Store

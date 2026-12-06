@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Link, Route, Routes, useLocation } from 'react-router';
+import { Link, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
-import { errorMessage } from '../../shared/agents.ts';
 import { useChannel } from '../ui/lifecycle.ts';
 import { useMedia } from '../ui/preferences.ts';
 import { Icon } from '../components/Icon.tsx';
@@ -9,10 +8,13 @@ import { Popover } from '../components/Popover.tsx';
 import { CodexSidebar, CodexWelcome } from './CodexSidebar.tsx';
 import { CodexConversation } from './CodexConversation.tsx';
 import { SidebarResizer, readSidebarWidth } from './SidebarResizer.tsx';
+import { DeviceSwitcher } from '../devices/DeviceSwitcher.tsx';
+import { useDeviceAccess } from '../devices/access.tsx';
 
 export function CodexPage() {
   const workspace = useWorkspace();
   const location = useLocation();
+  const navigate = useNavigate();
   const authenticated = useWorkspaceState(s => s.authenticated);
   const connection = useWorkspaceState(s => s.connection);
   const connectionError = useWorkspaceState(s => s.error);
@@ -77,9 +79,7 @@ export function CodexPage() {
     };
   }, [mobile, drawer]);
 
-  const [token, setToken] = useState('');
   const [error, setError] = useState('');
-  const [working, setWorking] = useState(false);
   const [theme, setTheme] = useState(() => {
     try {
       return localStorage.getItem('remote-ssh-theme') === 'light' ? 'light' : 'dark';
@@ -89,6 +89,7 @@ export function CodexPage() {
   });
 
   useChannel(workspace.channel);
+  useDeviceAccess(workspace.channel);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -99,20 +100,6 @@ export function CodexPage() {
     }
   }, [theme]);
 
-  const login = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setWorking(true);
-    setError('');
-    try {
-      await workspace.login(token);
-      setToken('');
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setWorking(false);
-    }
-  };
-
   const settings = (
     <Popover label="工作台设置" trigger={<Icon name="settings" size={20} />} className="cx-settings-menu">
       <p className="menu-label">LinkDeck · Codex</p>
@@ -120,14 +107,14 @@ export function CodexPage() {
         <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
         <span>切换到{theme === 'dark' ? '浅色' : '深色'}</span>
       </button>
-      {authenticated && (
-        <button type="button" onClick={() => void workspace.logout().catch(err => setError(errorMessage(err)))}>
-          <Icon name="logout" size={15} />
-          <span>退出登录</span>
-        </button>
-      )}
+      <button type="button" onClick={() => navigate('/')}>
+        <Icon name="logout" size={15} />
+        <span>返回设备列表</span>
+      </button>
     </Popover>
   );
+  // Switching devices leaves the previous device's conversation.
+  const switcher = <DeviceSwitcher channel={workspace.channel} className="align-left" onSwitch={() => { workspace.select(null); navigate('/codex', { replace: true }); }} />;
 
   return (
     <div
@@ -152,7 +139,7 @@ export function CodexPage() {
         <Link className="cx-rail-link active" to="/codex" aria-label="Codex" title="Codex" aria-current="page">
           <Icon name="codex" size={21} />
         </Link>
-        <a className="cx-rail-link" href="/" aria-label="终端" title="终端">
+        <a className="cx-rail-link" href="/terminal" aria-label="终端" title="终端">
           <Icon name="terminal" size={21} />
         </a>
         <a className="cx-rail-link" href="/agy" aria-label="Antigravity" title="Antigravity">
@@ -171,6 +158,7 @@ export function CodexPage() {
 
       {authenticated && (
         <CodexSidebar
+          device={switcher}
           footer={mobile ? settings : undefined}
           visible={sidebar}
           searchRequest={searchRequest}
@@ -206,25 +194,8 @@ export function CodexPage() {
             {error || connectionError}
           </p>
         )}
-        {authenticated === null ? (
-          <p className="cx-loading">正在检查登录状态…</p>
-        ) : !authenticated ? (
-          <form className="cx-login-panel" onSubmit={login}>
-            <h1>连接 Codex 工作台</h1>
-            <p>使用中转服务的 Web 访问密钥登录。</p>
-            <label htmlFor="web-token">Web 访问密钥</label>
-            <input
-              id="web-token"
-              type="password"
-              autoComplete="current-password"
-              required
-              value={token}
-              onChange={e => setToken(e.target.value)}
-            />
-            <button type="submit" className="cx-primary-btn" disabled={working}>
-              {working ? '正在登录…' : '登录'}
-            </button>
-          </form>
+        {!authenticated ? (
+          <p className="cx-loading">正在验证设备密码…</p>
         ) : (
           <Routes>
             <Route index element={<CodexWelcome />} />

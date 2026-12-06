@@ -76,8 +76,7 @@ export function createWorkspace(env: ChannelEnvironment) {
   channel.subscribe(receive);
   return {
     store, selectedItem, channel,
-    start: channel.start, stop: channel.stop, login: channel.login,
-    async logout() { await channel.logout(); store.setState({ ...initialState, authenticated: false }); },
+    start: channel.start, stop: channel.stop,
     select(selection: Selection | null) {
       if (sameSelection(selection, store.getState().selection)) return;
       attaching = null;

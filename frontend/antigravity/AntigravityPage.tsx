@@ -16,12 +16,14 @@ import { readPreference, replayAnimation, useMedia, useTheme, writePreference } 
 import { errorMessage } from '../../shared/errors.ts';
 import { pastedFiles, useAttachments } from '../ui/attachments.ts';
 import { AttachButton, AttachmentTray } from '../components/AttachmentTray.tsx';
+import { DeviceSwitcher } from '../devices/DeviceSwitcher.tsx';
+import { useDeviceAccess } from '../devices/access.tsx';
 
 // Each DOM renderer owns only its empty content slot. React owns the page,
 // lifecycle and controls; the Zustand store owns all transport/business state.
 export function AntigravityPage({ client: supplied }: { client?: Antigravity }) {
   const [client] = useState(() => supplied || createAntigravity(undefined, Object.fromEntries(new URLSearchParams(location.search))));
-  const state = useStore(client.store), channel = useStore(client.channel.store), navigate = useNavigate();
+  const state = useStore(client.store), navigate = useNavigate();
   const desktop = useMedia('(min-width: 800px)'), wide = useMedia('(min-width: 1100px)');
   const { theme, toggle } = useTheme('#f0f1f5', '#20222a');
   const files = useAttachments(client.call);
@@ -39,7 +41,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   const toast = (text: string) => client.store.setState({ toast: text });
   const find = <T extends HTMLElement>(id: string) => root.current!.querySelector<T>('#' + id)!;
   useChannel(client.channel);
-  useEffect(() => { if (channel.authenticated === false) navigate('/?next=agy', { replace: true }); }, [channel.authenticated, navigate]);
+  useDeviceAccess(client.channel);
   useEffect(() => { setOverview(wide); setPinned(wide); }, [wide]);
   useEffect(() => { if (!state.toast) return; const timer = setTimeout(() => toast(''), 1800); return () => clearTimeout(timer); }, [state.toast]);
   useLayoutEffect(() => {
@@ -192,7 +194,8 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   }, [sidebar, state.browsing, chat, overview, pinned]);
   return <div ref={root} style={{ display: 'contents' }}><AntigravityView bindings={bindings} content={{
     title: state.selected?.title || '新建会话', project: state.selected?.project || '', control: state.owned ? '释放操作' : state.busy ? '其他页面正在操作' : '打开面板',
-    empty: !device ? '等待 Mac Client 连接…' : query ? '没有匹配的项目或会话' : device.chatDetail || '这台设备尚未上报共享项目或插件',
+    'device-switcher': <DeviceSwitcher channel={client.channel} onSwitch={() => { client.choose(null); navigate('/agy', { replace: true }); }} />,
+    empty: !device ? '等待客户端上线…' : query ? '没有匹配的项目或会话' : device.chatDetail || '这台设备尚未上报共享项目或插件',
     status, error: state.error || files.notice || files.items.find(f => f.status === 'error')?.error || '',
     attachments: <AttachmentTray items={files.items} onRemove={files.remove} onPreview={item => void adapters.current?.file.openLocal(item.file, item.name)} disabled={state.sending} />,
     attach: canAttach || files.items.length ? <AttachButton className="compose-action" onFiles={files.add} disabled={!canAttach} /> : null, 'entry-schema': panel ? JSON.stringify(panel.tool.inputSchema, null, 2) : '', 'run-label': running && alt ? '立即发送' : '执行中', toast: state.toast,

@@ -16,12 +16,31 @@ test('channel registers requests before synchronous replies, rejects backpressur
   const count = socket.messages.length; channel.stop(); assert.equal(socket.messages.length, count);
   assert.equal(socket.onmessage, null); assert.equal(socket.onclose, null);
 });
-test('a login completed after unmount cannot start a hidden connection', async () => {
-  let complete, sockets = 0;
-  const channel = createChannel({ socket() { sockets++; return new Socket(); }, request: path => path === '/api/login' ? new Promise(resolve => { complete = resolve; }) : Promise.resolve({ ok: true, json: async () => ({ authenticated: false }) }) });
-  channel.start(); await tick(); const login = channel.login('token'); channel.stop();
-  complete({ ok: true, json: async () => ({ ok: true }) }); await login;
-  assert.equal(sockets, 0); assert.equal(channel.store.getState().connection, 'offline');
+test('device switches re-prove passwords; stale sockets and late opens stay inert', async () => {
+  const sockets = [];
+  let credentials = [{ deviceId: 'mac', password: 'correct-horse-battery' }];
+  const channel = createChannel({ socket() { const socket = new Socket(); sockets.push(socket); return socket; }, credentials: () => credentials });
+  channel.start(); sockets[0].onopen();
+  sockets[0].receive({ type: 'auth-result', deviceId: 'mac', status: 'ok', name: 'Mac' });
+  assert.equal(channel.store.getState().auth.mac.status, 'ok');
+  // Refresh keeps the open socket and replaces the proven set in place.
+  credentials = [...credentials, { deviceId: 'win', password: 'staple-battery-horse' }];
+  channel.refresh();
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].messages.at(-1).type, 'auth');
+  assert.deepEqual(sockets[0].messages.at(-1).devices, credentials);
+  assert.match(sockets[0].messages.at(-1).browser.id, /^[0-9a-f]{32}$/);
+  assert.equal(sockets[0].messages.at(-1).probe, undefined, 'a workspace is a real remote session');
+  assert.equal(channel.store.getState().auth.win.status, 'checking');
+  // Restart drops the old socket so nothing from the previous device can arrive.
+  const old = sockets[0];
+  credentials = [{ deviceId: 'win', password: 'staple-battery-horse' }];
+  channel.restart();
+  assert.equal(sockets.length, 2);
+  assert.equal(old.onmessage, null); assert.equal(old.readyState, 3);
+  const late = sockets[1].onopen; channel.stop(); late();
+  assert.equal(sockets[1].messages.length, 0, 'an unmounted page never sends passwords');
+  assert.equal(channel.store.getState().connection, 'offline');
 });
 test('terminal control, UTF-8 input, history, backpressure and session switching retain their behavior', async t => {
   const socket = new Socket(), terminal = createTerminal(environment(socket)); t.after(() => terminal.channel.stop());

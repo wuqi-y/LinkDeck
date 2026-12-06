@@ -62,7 +62,7 @@ test('mobile navigation isolates the drawer and restores focus on dismissal', as
   assert.equal(dom.document.activeElement, trigger);
   await dom.click('.mobile-sidebar-toggle');
   await dom.click('.directory-footer [aria-label="工作台设置"]');
-  assert.match(dom.document.querySelector('.directory-footer').textContent, /退出登录/);
+  assert.match(dom.document.querySelector(".directory-footer").textContent, /返回设备列表/);
   await key(dom, dom.document, { key: 'Escape' });
   assert.equal(livePanel(dom), null);
   assert.equal(dom.document.querySelector('.directory').hidden, false);

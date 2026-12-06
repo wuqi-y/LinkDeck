@@ -5,7 +5,6 @@ import { Directory, Welcome } from './components/Directory.tsx';
 import { Conversation } from './components/Conversation.tsx';
 import { Icon } from './components/Icon.tsx';
 import { Popover } from './components/Popover.tsx';
-import { errorMessage } from '../shared/agents.ts';
 import { useChannel } from './ui/lifecycle.ts';
 import { useMedia } from './ui/preferences.ts';
 
@@ -46,7 +45,7 @@ export function App() {
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('keydown', key); if (previous?.isConnected) previous.focus(); };
   }, [mobile, drawer]);
-  const [token, setToken] = useState(''), [error, setError] = useState(''), [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem('remote-ssh-theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
   });
@@ -55,21 +54,16 @@ export function App() {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem('remote-ssh-theme', theme); } catch { setError('主题已切换，浏览器无法保存偏好'); }
   }, [theme]);
-  const login = async (event: React.FormEvent) => {
-    event.preventDefault(); setWorking(true); setError('');
-    try { await workspace.login(token); setToken(''); } catch (error) { setError(errorMessage(error)); }
-    finally { setWorking(false); }
-  };
   const settings = <Popover label="工作台设置" trigger={<Icon name="settings" size={24} />} className="settings-menu">
           <p className="menu-label">LinkDeck</p>
           <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon name={theme === 'dark' ? 'sun' : 'moon'} />切换到{theme === 'dark' ? '浅色' : '深色'}</button>
-          {authenticated && <button onClick={() => void workspace.logout().catch(error => setError(errorMessage(error)))}><Icon name="logout" />退出登录</button>}
+          <a href="/"><Icon name="logout" />返回设备列表</a>
         </Popover>;
   return <div className={`workspace-shell ${sidebar ? 'sidebar-open' : 'sidebar-collapsed'}`}>
     <nav className="workspace-rail" aria-label="工作台" inert={mobile && drawer}>
       {authenticated && <button ref={sidebarToggle} className="icon-button rail-toggle" aria-label="切换项目栏" title="切换项目栏（⌘ / Ctrl + \\）" aria-controls="project-directory" aria-expanded={sidebar} onClick={toggleSidebar}><Icon name="sidebar" /></button>}
       <Link className="rail-link active" to="/agents" aria-label="Agent 工作台" title="Agent 工作台"><Icon name="home" size={24} /></Link>
-      <a className="rail-link" href="/" aria-label="终端" title="终端"><Icon name="terminal" size={24} /></a>
+      <a className="rail-link" href="/terminal" aria-label="终端" title="终端"><Icon name="terminal" size={24} /></a>
       <a className="rail-link" href="/agy" aria-label="Antigravity" title="Antigravity"><Icon name="antigravity" size={24} /></a>
       <div className="rail-bottom">
         <span className={`connection-indicator ${connection}`} role="status" aria-label={connection === 'online' ? '已连接' : connection === 'connecting' ? '连接中' : '未连接'} title={connection === 'online' ? '已连接' : connection === 'connecting' ? '连接中' : '未连接'} />
@@ -81,8 +75,8 @@ export function App() {
     <main className="workspace-main" inert={mobile && drawer}>
       {authenticated && mobile && <button ref={sidebarToggle} className="icon-button mobile-sidebar-toggle" aria-label="切换项目栏" aria-controls="project-directory" aria-expanded={sidebar} onClick={toggleSidebar}><Icon name="sidebar" /></button>}
       {(error || connectionError) && <p className="error page-error" role="alert">{error || connectionError}</p>}
-      {authenticated === null ? <p className="loading">正在检查登录状态…</p> : !authenticated
-        ? <form className="login-panel" onSubmit={login}><h1>连接工作台</h1><p>使用中转服务的 Web 访问密钥登录。</p><label htmlFor="web-token">Web 访问密钥</label><input id="web-token" type="password" autoComplete="current-password" required value={token} onChange={e => setToken(e.target.value)} /><button className="primary" disabled={working}>登录</button></form>
+      {authenticated === null ? <p className="loading">正在验证设备密码…</p> : !authenticated
+        ? <section className="login-panel"><h1>请先选择客户端</h1><p>在设备列表中添加或选择一台客户端后再进入工作台。</p><a className="primary" href="/">打开设备列表</a></section>
         : <Routes><Route index element={<Welcome />} /><Route path=":deviceId/:provider/:sessionId" element={<Conversation />} /><Route path="*" element={<p>页面不存在。<Link to="/agents">返回工作台</Link></p>} /></Routes>}
     </main>
   </div>;

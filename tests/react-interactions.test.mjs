@@ -106,7 +106,17 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   const ok = value => Promise.resolve({ ok: true, value });
   const client = createDesktop({ getState: () => ok(host), projects: () => ok([{ id: 'p', name: 'Project' }]), plugins: () => ok([]), codexProjects: () => ok([{ id: 'codex-a', name: 'App project', root: '/workspace/app' }, { id: 'codex-b', name: 'Empty project', root: '/workspace/empty' }]), codexSharedMode: () => ok({ status: 'disabled', detail: '正在独立运行' }), sessionsEnabled: () => ok(false), onState: fn => { listener = fn; return () => { listener = null; }; }, connect: value => { connected = value; return ok({ ...host, config: { ...host.config, ...value } }); } });
   await dom.render(routed(createElement(DesktopPage, { client })));
-  await dom.click('#tab-agent'); assert.equal(dom.document.getElementById('panel-agent').hidden, false); assert.equal(dom.document.getElementById('panel-overview').hidden, true);
+  assert.equal(dom.document.getElementById('agent-tab-count').textContent, '2');
+  const overviewItems = dom.document.querySelectorAll('#overview-agent-meta .overview-agent-item');
+  assert.equal(overviewItems.length, 2);
+  await dom.act(async () => overviewItems[1].click());
+  assert.equal(dom.document.getElementById('panel-agent').hidden, false);
+  assert.equal(dom.document.getElementById('agent-pane-codex').hidden, false);
+  assert.equal(dom.document.getElementById('agent-pane-antigravity').hidden, true);
+  await dom.click('#select-agent-antigravity');
+  assert.equal(dom.document.getElementById('agent-pane-antigravity').hidden, false);
+  assert.equal(dom.document.getElementById('agent-pane-codex').hidden, true);
+  assert.equal(dom.document.getElementById('panel-overview').hidden, true);
   assert.equal(dom.document.querySelector('#codex-count').textContent, '2/2');
   assert.ok([...dom.document.querySelectorAll('#codex-projects input')].every(input => input.checked));
   assert.equal(dom.document.querySelector('#codex-endpoint'), null);
@@ -114,6 +124,9 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   await dom.click('#toggle-all-projects'); assert.equal(dom.document.getElementById('agent-dirty-bar').hidden, false);
   await dom.click('#apply-agent-changes'); assert.deepEqual(connected.projectIds, ['p']); assert.deepEqual(connected.codexProjectIds, ['codex-a', 'codex-b']); assert.equal('codexEndpoint' in connected, false); assert.equal(dom.document.getElementById('agent-dirty-bar').hidden, true);
   assert.equal(dom.document.querySelector('.toast').classList.contains('success'), true);
+  await dom.act(async () => listener({ ...host, agents: { claude: { status: 'ready' } } }));
+  assert.equal(dom.document.getElementById('agent-tab-count').textContent, '3');
+  assert.equal(dom.document.getElementById('agent-roster-count').textContent, '3');
   await dom.click('#theme-toggle'); assert.equal(dom.document.getElementById('theme-toggle').classList.contains('theme-spin'), true);
   assert.equal(dom.document.querySelector('.toast').classList.contains('info'), true);
   await dom.act(async () => {
@@ -122,6 +135,56 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   assert.equal(dom.document.getElementById('panel-terminal').hidden, false);
   assert.equal(dom.document.activeElement, dom.document.getElementById('session-filter'));
   await dom.act(async () => dom.root.render(null)); assert.equal(listener, null);
+});
+
+test('desktop sidebar starts as an icon rail and toggles or resizes to full width', async t => {
+  const { DESKTOP_SIDEBAR_DEFAULT, DESKTOP_SIDEBAR_MAX, DESKTOP_SIDEBAR_MIN, DESKTOP_SIDEBAR_RAIL, desktopSidebarMax, resolveDesktopSidebarDrag } = await import('../frontend/desktop/sidebar.ts');
+  assert.deepEqual(resolveDesktopSidebarDrag(260.4, 340), { collapsed: false, width: 260 });
+  assert.deepEqual(resolveDesktopSidebarDrag(145, 340), { collapsed: false, width: DESKTOP_SIDEBAR_MIN });
+  assert.deepEqual(resolveDesktopSidebarDrag(450, 340), { collapsed: false, width: DESKTOP_SIDEBAR_MAX });
+  assert.deepEqual(resolveDesktopSidebarDrag(110, 340), { collapsed: true, width: null });
+  assert.equal(desktopSidebarMax(1200), DESKTOP_SIDEBAR_MAX);
+  assert.equal(desktopSidebarMax(500), 210);
+  assert.equal(desktopSidebarMax(300), DESKTOP_SIDEBAR_MIN);
+
+  const dom = await reactDom(t);
+  const ok = value => Promise.resolve({ ok: true, value });
+  const host = { deviceId: 'mac', relay: 'offline', bridge: 'offline', detail: '', agents: {}, sessions: [], pluginReports: [], config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', tokenConfigured: false, projectIds: [], pluginIds: [], codexProjectIds: [] } };
+  const client = createDesktop({ getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]), codexProjects: () => ok([]), codexSharedMode: () => ok({ status: 'disabled', detail: '' }), sessionsEnabled: () => ok(false), onState: () => () => {} });
+  await dom.render(routed(createElement(DesktopPage, { client })));
+  const shell = dom.document.querySelector('.client-shell');
+  const sidebar = dom.document.getElementById('desktop-sidebar');
+  const toggle = dom.document.getElementById('sidebar-toggle');
+  const resizer = dom.document.getElementById('sidebar-resizer');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(shell.getAttribute('data-sidebar-collapsed'), 'true');
+  assert.equal(shell.style.getPropertyValue('--sidebar-w'), `${DESKTOP_SIDEBAR_RAIL}px`);
+  assert.equal(sidebar.getAttribute('aria-hidden'), null);
+  await dom.click('#tab-agent');
+  assert.equal(dom.document.getElementById('panel-agent').hidden, false);
+  await dom.click('#tab-overview');
+  assert.equal(dom.document.getElementById('panel-overview').hidden, false);
+  await dom.click('#sidebar-toggle');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(shell.getAttribute('data-sidebar-collapsed'), null);
+  assert.equal(shell.style.getPropertyValue('--sidebar-w'), `${DESKTOP_SIDEBAR_DEFAULT}px`);
+  await dom.act(async () => {
+    const event = new dom.window.Event('keydown', { bubbles: true, cancelable: true });
+    Object.assign(event, { key: 'ArrowRight' });
+    resizer.dispatchEvent(event);
+  });
+  assert.equal(shell.style.getPropertyValue('--sidebar-w'), `${DESKTOP_SIDEBAR_DEFAULT + 16}px`);
+  await dom.act(async () => resizer.dispatchEvent(new dom.window.Event('dblclick', { bubbles: true })));
+  assert.equal(shell.style.getPropertyValue('--sidebar-w'), `${DESKTOP_SIDEBAR_DEFAULT}px`);
+  await dom.act(async () => {
+    const event = new dom.window.Event('keydown', { bubbles: true, cancelable: true });
+    Object.assign(event, { key: 'b', metaKey: true });
+    dom.document.dispatchEvent(event);
+  });
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(shell.getAttribute('data-sidebar-collapsed'), 'true');
+  assert.equal(shell.style.getPropertyValue('--sidebar-w'), `${DESKTOP_SIDEBAR_RAIL}px`);
+  await dom.act(async () => dom.root.render(null));
 });
 
 test('remote switch uses saved access while backend status remains independently verified', async t => {
@@ -169,16 +232,25 @@ test('remote switch uses saved access while backend status remains independently
 });
 
 test('React Router switches all Web surfaces and releases inactive connections and styles', async t => {
-  const dom = await reactDom(t); const originalFetch = globalThis.fetch, originalSocket = globalThis.WebSocket;
+  const dom = await reactDom(t); const originalSocket = globalThis.WebSocket;
   let opened = 0, closed = 0;
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({ authenticated: true }) });
   globalThis.WebSocket = class extends Socket { constructor() { super(); opened++; } close() { super.close(); closed++; } };
-  t.after(() => { globalThis.fetch = originalFetch; globalThis.WebSocket = originalSocket; });
+  const { vault } = await import('../frontend/state/devices.ts');
+  t.after(() => { globalThis.WebSocket = originalSocket; vault.clear(); });
   const { WorkspaceRoutes } = await import('../frontend/Routes.tsx');
   const { useNavigate } = await import('react-router');
   let go;
   function App() { go = useNavigate(); return createElement(WorkspaceRoutes); }
-  await dom.render(routed(createElement(App)));
+  // Without a chosen device every workspace sends the page to the device list, which has nothing to check.
+  await dom.render(createElement(MemoryRouter, { initialEntries: ['/terminal'] }, createElement(App)));
+  assert.match(dom.document.querySelector('.home-empty').textContent, /还没有添加客户端/);
+  assert.equal(opened, 0);
+  await dom.act(async () => vault.save({ id: '123456789', password: 'correct-horse-battery', name: 'Mac' }));
+  assert.equal(opened - closed, 1, 'the device list checks saved devices on one socket');
+  assert.match(dom.document.querySelector('.device-card').textContent, /123 456 789/);
+  await dom.click('.device-card .device-enter');
+  assert.equal(vault.store.getState().active, '123456789');
+  assert.ok(dom.document.querySelector('#device-switcher .ld-switcher'));
   assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/style.css"]'));
   await dom.act(async () => go('/agy')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/agy.css"]')); assert.equal(dom.document.querySelector('link[href="/style.css"]'), null);
   // The page stays hidden until every stylesheet of the new route has loaded.
@@ -190,10 +262,10 @@ test('React Router switches all Web surfaces and releases inactive connections a
   await dom.act(async () => go('/codex')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('[aria-label="工作区导航"]')); assert.ok(dom.document.querySelector('link[href="/codex.css"]')); assert.equal(dom.document.querySelector('link[href="/agy.css"]'), null);
   await dom.act(async () => go('/agents')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/codex.css"]'));
   // The workspace switcher links change routes in place; the relay connection is reused.
-  await dom.act(async () => go('/'));
+  await dom.act(async () => go('/terminal'));
   await dom.click('.mode-switcher a[href="/agy"]'); assert.ok(dom.document.querySelector('link[href="/agy.css"]')); assert.equal(opened - closed, 1);
   await dom.click('.mode-switcher a[href="/codex"]'); assert.ok(dom.document.querySelector('link[href="/codex.css"]')); assert.equal(opened - closed, 1);
-  await dom.click('a.cx-rail-link[href="/"]'); assert.ok(dom.document.querySelector('link[href="/style.css"]'));
+  await dom.click('a.cx-rail-link[href="/terminal"]'); assert.ok(dom.document.querySelector('link[href="/style.css"]')); assert.equal(opened - closed, 1);
   // A link that opens elsewhere keeps the browser's default.
   const external = dom.document.createElement('a'); external.setAttribute('href', '/agy'); external.setAttribute('target', '_blank'); dom.document.body.append(external);
   let prevented = false; dom.document.addEventListener('click', event => { prevented = event.defaultPrevented; });

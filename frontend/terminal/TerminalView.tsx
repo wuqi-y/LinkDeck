@@ -1,11 +1,5 @@
 import type { ComponentProps, ReactNode } from 'react';
 export interface TerminalViewBindings {
-"login"?: ComponentProps<'section'>;
-"login-form"?: ComponentProps<'form'>;
-"web-token"?: ComponentProps<'input'>;
-"toggle-token"?: ComponentProps<'button'>;
-"login-button"?: ComponentProps<'button'>;
-"login-error"?: ComponentProps<'p'>;
 "workspace"?: ComponentProps<'div'>;
 "drawer-toggle"?: ComponentProps<'button'>;
 "drawer-badge"?: ComponentProps<'span'>;
@@ -14,7 +8,7 @@ export interface TerminalViewBindings {
 "connection-status"?: ComponentProps<'span'>;
 "shortcuts-open"?: ComponentProps<'button'>;
 "theme-toggle"?: ComponentProps<'button'>;
-"logout"?: ComponentProps<'button'>;
+"device-switcher"?: ComponentProps<'div'>;
 "drawer-backdrop"?: ComponentProps<'div'>;
 "sidebar"?: ComponentProps<'aside'>;
 "device-count"?: ComponentProps<'span'>;
@@ -71,39 +65,7 @@ export interface TerminalViewBindings {
 }
 // Preserve the established element order, IDs and classes; behavior is supplied by the page.
 export function TerminalView({ bindings = {}, content = {} }: { bindings?: TerminalViewBindings; content?: Partial<Record<keyof TerminalViewBindings, ReactNode>> }) {
-return <><section id={"login"} className={"login-shell"} {...bindings["login"]}>{content["login"] ?? <><div className={"login-ambient"} aria-hidden={"true"}></div>
-<div className={"login-panel"}><div className={"login-brand"}><div className={"wordmark"}><span className={"brand-mark"} aria-hidden={"true"}></span>
-<span>{"LinkDeck"}</span>
-</div>
-<span className={"surface-badge"}>{"远程工作台"}</span>
-</div>
-<h1>{"随时接入你的本地工作台"}</h1>
-<p className={"login-lead"}>{"统一连接 Mac 上的 AI Agent、插件面板与终端会话，在手机或浏览器实时查看并远程协作。"}</p>
-<form id={"login-form"} {...bindings["login-form"]}>{content["login-form"] ?? <><label htmlFor={"web-token"}>{"Web 访问密钥"}</label>
-<div className={"input-group"}><input id={"web-token"} type={"password"} autoComplete={"current-password"} placeholder={"粘贴 .env 中的 WEB_TOKEN"} required {...bindings["web-token"]} /><button type={"button"} id={"toggle-token"} className={"input-trailing"} aria-label={"显示访问密钥"} aria-pressed={"false"} title={"显示或隐藏密钥"} {...bindings["toggle-token"]}>{content["toggle-token"] ?? <><svg className={"icon icon-eye"} viewBox={"0 0 24 24"}><path d={"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"}></path>
-<circle cx={"12"} cy={"12"} r={"3"}></circle>
-</svg>
-<svg className={"icon icon-eye-off"} viewBox={"0 0 24 24"} {...{ hidden: true }}><path d={"M9.88 9.88a3 3 0 1 0 4.24 4.24"}></path>
-<path d={"M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"}></path>
-<path d={"M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"}></path>
-<line x1={"2"} y1={"2"} x2={"22"} y2={"22"}></line>
-</svg>
-</>}</button>
-</div>
-<button type={"submit"} className={"primary login-submit"} id={"login-button"} {...bindings["login-button"]}>{content["login-button"] ?? <>{"登录工作台"}</>}</button>
-</>}</form>
-<p id={"login-error"} className={"error"} role={"alert"} hidden {...bindings["login-error"]}>{content["login-error"] ?? <></>}</p>
-<details className={"login-tips"}><summary>{"首次使用指引"}</summary>
-<ol><li>{"在 Mac 上打开 LinkDeck 桌面端并连接中转服务。"}</li>
-<li>{"按需授权 iTerm2 终端同步，或勾选共享 Antigravity 项目与插件。"}</li>
-<li>{"从服务根目录的 "}<code>{".env"}</code>
-{" 复制 "}<code>{"WEB_TOKEN"}</code>
-{" 登录工作台。"}</li>
-</ol>
-</details>
-</div>
-</>}</section>
-<div id={"workspace"} className={"workspace"} hidden {...bindings["workspace"]}>{content["workspace"] ?? <><header className={"topbar"}><div className={"topbar-left"}><button type={"button"} id={"drawer-toggle"} className={"btn-icon btn-ghost"} aria-label={"切换会话列表"} aria-expanded={"false"} title={"切换会话列表 (⌘\\\\)"} {...bindings["drawer-toggle"]}>{content["drawer-toggle"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"3"} y={"3"} width={"18"} height={"18"} rx={"2"}></rect>
+return <><div id={"workspace"} className={"workspace"} hidden {...bindings["workspace"]}>{content["workspace"] ?? <><header className={"topbar"}><div className={"topbar-left"}><button type={"button"} id={"drawer-toggle"} className={"btn-icon btn-ghost"} aria-label={"切换会话列表"} aria-expanded={"false"} title={"切换会话列表 (⌘\\\\)"} {...bindings["drawer-toggle"]}>{content["drawer-toggle"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"3"} y={"3"} width={"18"} height={"18"} rx={"2"}></rect>
 <line x1={"9"} y1={"3"} x2={"9"} y2={"21"}></line>
 </svg>
 <span id={"drawer-badge"} className={"drawer-badge"} hidden {...bindings["drawer-badge"]}>{content["drawer-badge"] ?? <>{"0"}</>}</span>
@@ -136,12 +98,7 @@ return <><section id={"login"} className={"login-shell"} {...bindings["login"]}>
 <svg className={"icon icon-moon"} viewBox={"0 0 24 24"} {...{ hidden: true }}><path d={"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"}></path>
 </svg>
 </>}</button>
-<button type={"button"} id={"logout"} className={"btn-ghost logout-btn"} title={"退出当前登录"} {...bindings["logout"]}>{content["logout"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><path d={"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"}></path>
-<polyline points={"16 17 21 12 16 7"}></polyline>
-<line x1={"21"} y1={"12"} x2={"9"} y2={"12"}></line>
-</svg>
-<span className={"logout-label"}>{"退出"}</span>
-</>}</button>
+<div id={"device-switcher"} className={"device-switcher-slot"} {...bindings["device-switcher"]}>{content["device-switcher"] ?? <></>}</div>
 </div>
 </header>
 <div id={"drawer-backdrop"} className={"drawer-backdrop"} hidden {...bindings["drawer-backdrop"]}>{content["drawer-backdrop"] ?? <></>}</div>

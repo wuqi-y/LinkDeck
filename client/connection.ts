@@ -4,11 +4,33 @@ import type { TerminalSession } from '../shared/terminal.ts';
 import type { ConnectionAgents } from './agents/registry.ts';
 import type { AgentDefinition } from './agents/manager.ts';
 import type { AgentCall } from '../shared/agents.ts';
+import type { Verifier } from '../shared/device-auth.ts';
+import { validateBrowserId, validateBrowserInfo, validateFingerprint, type BlockRule, type RemoteWeb } from '../shared/web-access.ts';
+/** What the Server needs to register this device; read at every (re)connect. */
+export interface HelloIdentity { deviceId: string; secret: string; verifier: Verifier }
 export interface ConnectionConfig extends ConnectionAgents { serverUrl: string; token: string; name: string }
 export interface ConnectionState {
   relay: string; bridge: string; detail: string; sessions: TerminalSession[];
   pluginReports: import('./agy/plugins.ts').PluginReport[]; agents: Record<string, { detail: string; reports: unknown[] }>;
   reconnecting: boolean; agyDetail?: string;
+  /** Browsers using this device right now, as reported by the Server. */
+  webs: RemoteWeb[];
+}
+/** Checks the Server's list of remote Web pages before it reaches the UI. */
+export function remoteWebs(input: unknown): RemoteWeb[] {
+  if (!Array.isArray(input) || input.length > 64) throw new Error('远程 Web 列表格式无效');
+  return input.map(entry => {
+    const value = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+    if (!Array.isArray(value.sessions) || value.sessions.length > 32) throw new Error('远程 Web 会话格式无效');
+    return {
+      browserId: validateBrowserId(value.browserId), fingerprint: validateFingerprint(value.fingerprint), info: validateBrowserInfo(value.info),
+      ip: requireString(value.ip, '远程地址', 64), since: Number.isSafeInteger(value.since) ? value.since as number : 0,
+      connections: Number.isSafeInteger(value.connections) && (value.connections as number) > 0 ? value.connections as number : 1,
+      sessions: value.sessions.map((session: Record<string, unknown>) => ({
+        provider: requireString(session?.provider, '会话类型', 40), sessionId: requireString(session?.sessionId, '会话 ID', 256), title: requireString(session?.title ?? '', '会话标题', 200, 0),
+      })),
+    };
+  });
 }
 import { errorMessage } from '../shared/errors.ts';
 import { EventEmitter } from 'node:events';
@@ -21,7 +43,8 @@ import { agentDefinitions } from './agents/registry.ts';
 
 export class Connection extends EventEmitter {
   readonly root: string;
-  readonly deviceId: string;
+  private identity: () => HelloIdentity;
+  private blocklist: () => BlockRule[];
   private agentDefinitions: AgentDefinition<ConnectionAgents>[];
   state: ConnectionState;
   private running = false;
@@ -33,10 +56,10 @@ export class Connection extends EventEmitter {
   private bridgeReady = false;
   private agents: AgentManager<ConnectionAgents> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor({ root, deviceId, agents = agentDefinitions }: { root: string; deviceId: string; agents?: AgentDefinition<ConnectionAgents>[] }) {
+  constructor({ root, identity, blocklist = () => [], agents = agentDefinitions }: { root: string; identity: () => HelloIdentity; blocklist?: () => BlockRule[]; agents?: AgentDefinition<ConnectionAgents>[] }) {
     super();
-    this.root = root; this.deviceId = deviceId; this.agentDefinitions = agents;
-    this.state = { relay: 'offline', bridge: 'offline', detail: '尚未连接', sessions: [], pluginReports: [], agents: {}, reconnecting: false };
+    this.root = root; this.identity = identity; this.blocklist = blocklist; this.agentDefinitions = agents;
+    this.state = { relay: 'offline', bridge: 'offline', detail: '尚未连接', sessions: [], pluginReports: [], agents: {}, reconnecting: false, webs: [] };
     this.running = false;
     this.generation = 0;
     this.retry = 0;
@@ -67,6 +90,25 @@ export class Connection extends EventEmitter {
     this.connect();
   }
 
+  get deviceId() { return this.identity().deviceId; }
+
+  /** A changed password takes effect on the live connection; terminals and agents keep running. */
+  updateVerifier(verifier: Verifier) {
+    if (this.state.relay === 'online') this.send({ type: 'verifier', ...verifier });
+  }
+
+  /** Pushes the owner's block list; the Server disconnects matching pages at once. */
+  sendBlocklist() { return this.state.relay === 'online' && this.send({ type: 'blocklist', entries: this.blocklist() }); }
+
+  /** Disconnects every page of one browser from this device; it may enter again. */
+  kick(browserId: string) {
+    if (this.state.relay !== 'online') throw new Error('未连接中转服务');
+    if (!this.send({ type: 'kick', browserId: validateBrowserId(browserId) })) throw new Error('中转连接不可用，请稍后重试');
+  }
+
+  /** Starts again with the last configuration, e.g. after the device ID changed. */
+  resume() { if (this.config) this.start(this.config); }
+
   send(message: unknown) {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
     if (this.socket.bufferedAmount > MAX_FRAME_BYTES) { this.socket.close(1013, '中转连接拥塞'); return false; }
@@ -92,7 +134,10 @@ export class Connection extends EventEmitter {
     }, 20_000);
     socket.on('pong', () => { alive = true; });
     socket.on('open', () => {
-      if (generation === this.generation) this.send({ type: 'hello', deviceId: this.deviceId, name: this.config.name });
+      if (generation !== this.generation) return;
+      const { deviceId, secret, verifier } = this.identity();
+      // The block list travels with hello so blocked browsers never get in while it is on its way.
+      this.send({ type: 'hello', deviceId, name: this.config.name, secret, verifier, blocklist: this.blocklist() });
     });
     socket.on('message', raw => {
       if (generation !== this.generation) return;
@@ -109,6 +154,8 @@ export class Connection extends EventEmitter {
           });
           this.agents = manager;
           void manager.start(this.config);
+        } else if (message.type === 'webs') {
+          this.update({ webs: remoteWebs(message.webs) });
         } else if (message.type === 'agent-call') {
           requireId(message.requestId);
           requireId(message.sessionId);
@@ -154,8 +201,21 @@ export class Connection extends EventEmitter {
       if (generation !== this.generation) return;
       this.stopAgents();
       this.stopBridge();
-      this.update({ relay: 'offline', bridge: 'offline', sessions: [] });
-      if (code === 1008 || code === 4000) {
+      this.update({ relay: 'offline', bridge: 'offline', sessions: [], webs: [] });
+      if (code === 4009) {
+        // Another installation owns this ID on the Server. The owner of the
+        // Connection draws a new ID and starts again.
+        this.running = false;
+        this.update({ detail: '设备 ID 已被其他设备占用，正在生成新的设备 ID', reconnecting: false });
+        this.emit('conflict');
+        return;
+      }
+      if (code === 4000) {
+        this.running = false;
+        this.update({ detail: '同一设备 ID 已从另一个连接接入。若这台机器是从其他机器复制或克隆的，请在「总览」中重新生成设备 ID。', reconnecting: false });
+        return;
+      }
+      if (code === 1008) {
         this.running = false;
         this.update({ detail: `Server 拒绝连接：${reason.toString() || '协议或设备冲突'}`, reconnecting: false });
         return;
@@ -256,6 +316,6 @@ export class Connection extends EventEmitter {
       terminate.unref();
       this.socket = null;
     }
-    this.update({ relay: 'offline', bridge: 'offline', sessions: [], detail: '已断开连接', reconnecting: false });
+    this.update({ relay: 'offline', bridge: 'offline', sessions: [], webs: [], detail: '已断开连接', reconnecting: false });
   }
 }

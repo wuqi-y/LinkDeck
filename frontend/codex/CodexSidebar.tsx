@@ -74,7 +74,10 @@ export function CodexSidebar({
   visible = true,
   searchRequest = 0,
   footer,
+  device,
 }: {
+  /** The device switcher; the workspace shows one chosen device at a time. */
+  device?: ReactNode;
   onNavigate?: () => void;
   onClose?: () => void;
   visible?: boolean;
@@ -166,6 +169,8 @@ export function CodexSidebar({
         </div>
       </header>
 
+      {device && <div className="cx-device-row">{device}</div>}
+
       <Link to="/codex" className="cx-new-chat">
         <Icon name="compose" size={18} />
         <span>新聊天</span>
@@ -197,7 +202,7 @@ export function CodexSidebar({
         <h2 className="cx-section-label">项目</h2>
         {!devices.length && (
           <p className="cx-sidebar-empty" role="status">
-            等待 Mac Client 连接
+            等待客户端上线
           </p>
         )}
         {q && devices.length > 0 && !anyMatches && (

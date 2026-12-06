@@ -1,0 +1,109 @@
+import { createStore } from 'zustand/vanilla';
+import { MAX_AUTH_DEVICES, normalizeDeviceId, type DeviceCredential } from '../../shared/device-auth.ts';
+
+/** A Client this browser has connected to. Kept in localStorage on this browser only. */
+export interface SavedDevice {
+  id: string;
+  password: string;
+  /** Last name the device reported, or what the user typed when adding it. */
+  name: string;
+  addedAt: number;
+  lastUsedAt: number | null;
+}
+export interface VaultState {
+  devices: SavedDevice[];
+  /**
+   * The device the workspace pages show. Held in memory only, so a reload
+   * returns to the device list instead of reconnecting by itself.
+   */
+  active: string | null;
+  storageError: string;
+}
+type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export const VAULT_KEY = 'linkdeck-devices';
+
+function parse(raw: string | null): SavedDevice[] {
+  if (!raw) return [];
+  const data = JSON.parse(raw) as { version?: unknown; devices?: unknown };
+  if (data?.version !== 1 || !Array.isArray(data.devices)) return [];
+  const seen = new Set<string>(), devices: SavedDevice[] = [];
+  for (const entry of data.devices) {
+    try {
+      const item = entry as Record<string, unknown>;
+      const id = normalizeDeviceId(item.id);
+      if (seen.has(id) || typeof item.password !== 'string' || !item.password || item.password.length > 128) continue;
+      seen.add(id);
+      devices.push({ id, password: item.password, name: typeof item.name === 'string' ? item.name.slice(0, 120) : '',
+        addedAt: Number.isSafeInteger(item.addedAt) ? item.addedAt as number : 0,
+        lastUsedAt: Number.isSafeInteger(item.lastUsedAt) ? item.lastUsedAt as number : null });
+    } catch { /* Skip one damaged entry rather than losing the whole list. */ }
+  }
+  return devices.slice(0, MAX_AUTH_DEVICES);
+}
+
+function browserStorage(): Storage | null {
+  try { return typeof localStorage === 'undefined' ? null : localStorage; }
+  catch { return null; } // Storage can be denied entirely (private mode, policy).
+}
+
+export function createVault(storage: Storage | null = browserStorage(), now = Date.now) {
+  const read = () => {
+    try { return { devices: parse(storage?.getItem(VAULT_KEY) ?? null), storageError: storage ? '' : '浏览器禁止本地存储，添加的设备在刷新后不会保留' }; }
+    catch { return { devices: [], storageError: '已保存的设备列表已损坏，请重新添加设备' }; }
+  };
+  const store = createStore<VaultState>(() => ({ ...read(), active: null }));
+  const save = (devices: SavedDevice[]) => {
+    let storageError = '';
+    try {
+      if (!storage) throw new Error('unavailable');
+      if (devices.length) storage.setItem(VAULT_KEY, JSON.stringify({ version: 1, devices }));
+      else storage.removeItem(VAULT_KEY);
+    } catch { storageError = '浏览器无法保存设备列表，刷新后需要重新添加'; }
+    const { active } = store.getState();
+    store.setState({ devices, storageError, active: active && devices.some(d => d.id === active) ? active : null });
+  };
+  const find = (id: string) => store.getState().devices.find(device => device.id === id);
+  return {
+    store,
+    find,
+    /** Adds a device or replaces the password of a saved one. */
+    save(input: { id: string; password: string; name?: string }) {
+      const id = normalizeDeviceId(input.id), { devices } = store.getState(), existing = find(id);
+      if (!existing && devices.length >= MAX_AUTH_DEVICES) throw new Error(`最多保存 ${MAX_AUTH_DEVICES} 台设备，请先删除不用的设备`);
+      const device: SavedDevice = existing
+        ? { ...existing, password: input.password, name: input.name?.trim() || existing.name }
+        : { id, password: input.password, name: input.name?.trim().slice(0, 120) || '', addedAt: now(), lastUsedAt: null };
+      save(existing ? devices.map(d => d.id === id ? device : d) : [...devices, device]);
+      return device;
+    },
+    /** Keeps the name the device reports, so cards stay recognizable while it is offline. */
+    rename(id: string, name: string) {
+      const device = find(id);
+      if (device && name && device.name !== name) save(store.getState().devices.map(d => d.id === id ? { ...d, name: name.slice(0, 120) } : d));
+    },
+    remove(id: string) { save(store.getState().devices.filter(device => device.id !== id)); },
+    clear() { save([]); },
+    activate(id: string | null) {
+      if (id === null) { store.setState({ active: null }); return; }
+      const device = find(id);
+      if (!device) throw new Error('该设备已从此浏览器删除');
+      save(store.getState().devices.map(d => d.id === id ? { ...d, lastUsedAt: now() } : d));
+      store.setState({ active: id });
+    },
+    /** Another tab changed the list. */
+    reload() {
+      const next = read();
+      store.setState(state => ({ ...next, active: next.devices.some(d => d.id === state.active) ? state.active : null }));
+    },
+    credentials(scope: 'active' | 'all'): DeviceCredential[] {
+      const { devices, active } = store.getState();
+      return devices.filter(device => scope === 'all' || device.id === active).map(({ id, password }) => ({ deviceId: id, password }));
+    },
+  };
+}
+export type Vault = ReturnType<typeof createVault>;
+
+export const vault = createVault();
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', event => { if (event.key === VAULT_KEY || event.key === null) vault.reload(); });
+}
