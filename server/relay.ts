@@ -18,6 +18,8 @@ interface Socket {
 }
 interface Device {
   id: string; name: string; socket: Socket; status: string; detail: string;
+  /** iTerm2 on a Mac; PowerShell sessions hosted by the Client on Windows, which pages may open and close. */
+  terminal: 'iterm2' | 'powershell';
   sessions: ReturnType<typeof validateSessions>;
   agents: Map<string, AgentCatalog>;
   legacyAgy?: boolean;
@@ -51,10 +53,12 @@ interface RelayOptions {
 interface Pending {
   viewer: Viewer; device: Device; requestId: string; sessionId: string;
   timer: ReturnType<typeof setTimeout>; provider: string;
-  responseType: 'input-result' | 'scrollback-result' | 'scroll-result' | 'agent-result' | 'agy-result';
+  responseType: 'input-result' | 'scrollback-result' | 'scroll-result' | 'terminal-create-result' | 'terminal-close-result' | 'agent-result' | 'agy-result';
   /** What the device answers with; a legacy `agy-call` is forwarded as `agent-call`, so it can differ from `responseType`. */
   deviceResponse: string;
 }
+
+const TERMINAL_RESULTS = ['input-result', 'scrollback-result', 'scroll-result', 'terminal-create-result', 'terminal-close-result'];
 
 // Only device ID ownership is persisted (by the registry): reconnect supplies
 // fresh state, never pending writes.
@@ -84,9 +88,9 @@ export class Relay {
 
   /** Every device; only for size checks. Viewers receive catalogFor(). */
   catalog(filter: (device: Device) => boolean = () => true) {
-    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, sessions, agents }) => {
+    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, terminal, sessions, agents }) => {
       const agy = agents.get('agy');
-      return { id, name, status, detail, sessions, agents: [...agents.values()],
+      return { id, name, status, detail, terminal, sessions, agents: [...agents.values()],
         // Compatibility projection for existing /agy pages; not a second store.
         ...(agy && { agy: agy.items, chatDetail: agy.detail }) };
     }) };
@@ -167,7 +171,7 @@ export class Relay {
       previous.socket.close(4000, '设备已从新的连接重新接入');
     }
     if (this.devices.size >= 64) throw new Error('设备数已达上限');
-    const device: Device = { id, name, socket, status: 'connecting', detail: '', sessions: [], agents: new Map(), verifier, blocks, reported: '[]' };
+    const device: Device = { id, name, socket, status: 'connecting', detail: '', terminal: 'iterm2', sessions: [], agents: new Map(), verifier, blocks, reported: '[]' };
     this.devices.set(id, device);
     this.send(socket, { type: 'registered' });
     // Pages that were waiting for this device prove their passwords again.
@@ -339,6 +343,15 @@ export class Relay {
       return;
     }
     if (message.type === 'detach') { this.detach(viewer); return; }
+    if (message.type === 'terminal-create') {
+      // Not tied to an attached session: any page that proved the password may open a shell.
+      const requested = requireId(message.deviceId, '设备 ID');
+      const device = viewer.authorized.has(requested) ? this.devices.get(requested) : undefined;
+      if (!device || device.status !== 'ready') throw new Error('设备不可用');
+      if (device.terminal !== 'powershell') throw new Error('此设备的终端需在本机新建');
+      this.request(viewer, device, message.requestId, '', 'terminal', { type: 'terminal-create' }, false);
+      return;
+    }
     const device = viewer.deviceId && viewer.authorized.has(viewer.deviceId) ? this.devices.get(viewer.deviceId) : undefined;
     const provider = viewer.provider;
     const agent = provider !== 'terminal';
@@ -368,6 +381,10 @@ export class Relay {
       // Reading older rows is a view operation; it needs no input control.
       write = false;
       command = { type: 'scrollback', before: validateScrollbackRequest(message.before) };
+    } else if (!agent && message.type === 'terminal-close') {
+      if (device.terminal !== 'powershell') throw new Error('此设备的终端需在本机关闭');
+      write = true;
+      command = { type: 'terminal-close' };
     } else if (!agent && message.type === 'scroll') {
       // Scrolling a full-screen program is navigation, like the wheel in iTerm2.
       // It needs no lease, but never interferes with another page's input.
@@ -385,13 +402,22 @@ export class Relay {
       this.owners.set(key, viewer);
       this.broadcastControl(key);
     }
+    this.request(viewer, device, requestId, viewer.sessionId, provider, command, legacy);
+  }
+
+  /** Forwards a command under a Server-side request ID; the page's own ID only names the answer. */
+  request(viewer: Viewer, device: Device, input: unknown, sessionId: string, provider: string, command: Record<string, unknown>, legacy: boolean) {
+    const requestId = requireId(input, '请求 ID');
+    const requests = [...this.pending.values()].filter(r => r.viewer === viewer);
+    if (requests.length >= 32) throw new Error('输入过快，请等待前一条结果');
+    if (requests.some(r => r.requestId === requestId)) throw new Error('重复的输入请求');
     const id = randomUUID();
-    const timer = setTimeout(() => this.finish(id, '确认超时，执行结果未知；请查看原会话'), agent ? 190_000 : 10_000);
+    const timer = setTimeout(() => this.finish(id, '确认超时，执行结果未知；请查看原会话'), provider !== 'terminal' ? 190_000 : 10_000);
     timer.unref?.();
     const deviceResponse = `${String(command.type).replace(/-call$/, '')}-result`;
     const responseType = legacy ? 'agy-result' : deviceResponse as Pending['responseType'];
-    this.pending.set(id, { viewer, device, requestId, sessionId: viewer.sessionId, timer, provider, responseType, deviceResponse });
-    if (!this.send(device.socket, { ...command, requestId: id, sessionId: viewer.sessionId })) this.finish(id, '宿主连接不可用，输入未发送');
+    this.pending.set(id, { viewer, device, requestId, sessionId, timer, provider, responseType, deviceResponse });
+    if (!this.send(device.socket, { ...command, requestId: id, ...(sessionId && { sessionId }) })) this.finish(id, '宿主连接不可用，输入未发送');
   }
 
   finish(id: string, error?: string | null, value?: unknown) {
@@ -445,28 +471,32 @@ export class Relay {
       this.broadcastCatalog(device.id);
     } else if (message.type === 'sessions') {
       device.sessions = validateSessions(message.sessions);
-      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && !device.sessions.some(s => s.id === viewer.sessionId)) this.detach(viewer, '此 iTerm2 会话已关闭');
+      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && !device.sessions.some(s => s.id === viewer.sessionId)) this.detach(viewer, '此终端会话已关闭');
       this.broadcastCatalog(device.id);
     } else if (message.type === 'status') {
       if (!['connecting', 'ready', 'error'].includes(message.status)) throw new Error('宿主状态无效');
       device.status = message.status;
       device.detail = requireString(message.detail ?? '', '状态说明', 1000, 0);
+      if (message.terminal !== undefined && !['iterm2', 'powershell'].includes(message.terminal)) throw new Error('终端类型无效');
+      device.terminal = message.terminal ?? 'iterm2';
       if (device.status !== 'ready') {
         device.sessions = [];
-        for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal') this.detach(viewer, device.detail || 'iTerm2 尚未就绪');
+        for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal') this.detach(viewer, device.detail || '本机终端尚未就绪');
       }
       this.broadcastCatalog(device.id);
     } else if (message.type === 'screen') {
       const screen = validateScreen(message);
       for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && viewer.sessionId === screen.sessionId) this.send(viewer.socket, { ...screen, deviceId: device.id });
-    } else if (['input-result', 'scrollback-result', 'scroll-result', 'agy-result', 'agent-result'].includes(message.type)) {
+    } else if ([...TERMINAL_RESULTS, 'agy-result', 'agent-result'].includes(message.type)) {
       const id = requireId(message.requestId, '请求 ID');
       const error = message.error == null ? null : requireString(message.error, '输入错误', 1000);
-      const terminal = ['input-result', 'scrollback-result', 'scroll-result'].includes(message.type);
+      const terminal = TERMINAL_RESULTS.includes(message.type);
       const provider = terminal ? 'terminal' : message.type === 'agy-result' ? 'agy' : providerId(message.provider);
       const pending = this.pending.get(id);
       if (pending?.device !== device || pending.provider !== provider || pending.deviceResponse !== message.type) return;
-      const value = message.type === 'scrollback-result' ? (error ? undefined : validateScrollbackPage(message.value))
+      const value = error ? (terminal ? undefined : message.value)
+        : message.type === 'scrollback-result' ? validateScrollbackPage(message.value)
+        : message.type === 'terminal-create-result' ? { sessionId: requireId(message.value?.sessionId, '会话 ID') }
         : terminal ? undefined : message.value;
       this.finish(id, error, value);
     } else if (message.type === 'session-error') {

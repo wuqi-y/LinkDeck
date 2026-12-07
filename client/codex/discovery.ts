@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { basename, join } from 'node:path';
+import { join, win32 } from 'node:path';
 import type WebSocket from 'ws';
 import { localCodexUrl } from '../../shared/codex.ts';
 import { AppServerRpc, type RpcEvents } from './rpc.ts';
@@ -8,8 +8,36 @@ import { codexSocketPath, openCodexSocket } from './socket.ts';
 import { codexHome } from './store.ts';
 
 const execute = promisify(execFile);
-async function processTable() {
-  return (await execute('ps', ['-axo', 'pid=,ppid=,comm='], { timeout: 3000, maxBuffer: 2 * 1024 * 1024 })).stdout;
+export type Run = (file: string, args: string[], timeout?: number) => Promise<{ stdout: string }>;
+export const runCommand: Run = (file, args, timeout = 3000) => execute(file, args, { timeout, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', windowsHide: true });
+
+/** Windows system tools by absolute path, so a PATH entry cannot stand in for them. */
+export const windowsTool = (...parts: string[]) => win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', ...parts);
+// One "pid ppid path" line per process, like `ps -axo pid=,ppid=,comm=`. Processes of
+// other users report no ExecutablePath and fall back to the bare name, which never
+// matches an App or CLI path.
+const WINDOWS_PROCESSES = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.ExecutablePath) { $_.ExecutablePath } else { $_.Name }) }";
+
+export async function processTable(run: Run = runCommand, platform: string = process.platform) {
+  if (platform === 'win32') {
+    return (await run(windowsTool('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESSES], 15_000)).stdout;
+  }
+  return (await run('/bin/ps', ['-axo', 'pid=,ppid=,comm='])).stdout;
+}
+
+const fileName = (command: string) => command.split(/[\\/]/).pop() || '';
+/** The App's main executable. On Windows its Electron helpers share the path. The App
+ * is `Codex.exe` / `ChatGPT.exe`; the bundled CLI (`codex.exe` under `resources`) and an
+ * npm-installed CLI (under `node_modules`) are never the App. */
+export function appExecutable(command: string) {
+  if (/\/(?:ChatGPT|Codex)\.app\/Contents\/MacOS\/(?:ChatGPT|Codex)$/.test(command)) return true;
+  return /[\\/](?:ChatGPT|Codex)\.exe$/i.test(command) && /^(?:ChatGPT|Codex)\./.test(fileName(command))
+    && !command.split(/[\\/]/).slice(0, -1).some(part => ['resources', 'node_modules'].includes(part.toLowerCase()));
+}
+/** The Codex CLI binary (`codex`, or `codex.exe` on Windows in any letter case). */
+export function codexCli(command: string) {
+  const name = fileName(command);
+  return /\.exe$/i.test(name) ? name.toLowerCase() === 'codex.exe' && !appExecutable(command) : name === 'codex';
 }
 
 export function parseProcessTable(table: string) {
@@ -26,12 +54,17 @@ export function parseProcessTable(table: string) {
 export function desktopServerPids(table: string, desktopPids?: number[]): number[] {
   const processes = parseProcessTable(table);
   return [...processes].flatMap(([pid, process]) => {
-    if (basename(process.command) !== 'codex') return [];
+    if (!codexCli(process.command)) return [];
     let parentId = process.parent, parent = processes.get(parentId);
     const seen = new Set<number>([pid]);
     while (parent) {
-      if (/\/(?:ChatGPT|Codex)\.app\/Contents\/MacOS\/(?:ChatGPT|Codex)$/.test(parent.command)) return !desktopPids || desktopPids.includes(parentId) ? [pid] : [];
-      if (basename(parent.command) === 'codex' || seen.has(parent.parent)) break;
+      if (appExecutable(parent.command)) {
+        // Windows Electron utility processes run the App executable too; the App is the topmost one.
+        let top = parentId;
+        for (let up = processes.get(top)?.parent; up !== undefined && !seen.has(up) && processes.get(up)?.command === parent.command; up = processes.get(up)?.parent) { seen.add(up); top = up; }
+        return !desktopPids || desktopPids.includes(parentId) || desktopPids.includes(top) ? [pid] : [];
+      }
+      if (codexCli(parent.command) || seen.has(parent.parent)) break;
       seen.add(parent.parent); parentId = parent.parent; parent = processes.get(parentId);
     }
     return [];
@@ -50,7 +83,7 @@ export class DesktopRpc extends AppServerRpc {
     processes?: () => Promise<string>; makeSocket?: (url: string) => WebSocket | Promise<WebSocket>;
   } = {}) {
     super(endpoint || 'unix://', events, 30_000, options.makeSocket || (url => openCodexSocket(url, home)));
-    this.processes = options.processes || processTable;
+    this.processes = options.processes || (() => processTable());
   }
   override async connect() {
     try {
@@ -89,8 +122,9 @@ export function unixSocketRecords(output: string) {
  * inspection must never establish an RPC client, even with remote access off. */
 export async function inspectSharedService(endpoint = 'unix://', home = codexHome, {
   resolveSocket = codexSocketPath,
-  run = (file: string, args: string[]) => execute(file, args, { timeout: 3000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }),
-}: { resolveSocket?: typeof codexSocketPath; run?: (file: string, args: string[]) => Promise<{ stdout: string }> } = {}) {
+  run = runCommand, platform = process.platform,
+}: { resolveSocket?: typeof codexSocketPath; run?: Run; platform?: string } = {}) {
+  if (platform === 'win32') throw new Error('后台状态检查仅支持 macOS / Linux 的 Unix socket；Windows 请使用 App 直连');
   const url = localCodexUrl(endpoint);
   if (!url.startsWith('unix://')) throw new Error('后台状态检查仅支持本机 Unix socket');
   const socketPath = await resolveSocket(url.slice('unix://'.length) || join(home, 'app-server-control/app-server-control.sock'));
@@ -98,6 +132,6 @@ export async function inspectSharedService(endpoint = 'unix://', home = codexHom
   const owners = [...new Set(unixSocketRecords(output.stdout).filter(r => r.type === 'unix' && r.name === socketPath).map(r => r.pid))];
   if (owners.length !== 1 || !Number.isSafeInteger(owners[0]) || owners[0] <= 0) throw new Error('无法确认 Codex 共享 socket 的唯一服务进程');
   const pid = owners[0], table = parseProcessTable((await run('/bin/ps', ['-axo', 'pid=,ppid=,comm='])).stdout);
-  if (basename(table.get(pid)?.command || '') !== 'codex') throw new Error('无法确认共享 socket 属于 Codex 后台');
+  if (!codexCli(table.get(pid)?.command || '')) throw new Error('无法确认共享 socket 属于 Codex 后台');
   return { pid, socketPath };
 }

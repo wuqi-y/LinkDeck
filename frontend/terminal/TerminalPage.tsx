@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useStore } from 'zustand';
-import { createTerminal, type Terminal, type TerminalDevice } from './store.ts';
+import { createTerminal, terminalName, type Terminal, type TerminalDevice } from './store.ts';
 import type { TerminalSession, Scrollback } from '../../shared/terminal.ts';
 import { TerminalView, type TerminalViewBindings } from './TerminalView.tsx';
 import { TerminalDirectory, directoryRows } from './Directory.tsx';
@@ -192,6 +192,14 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     screen.current?.focus();
   };
   useLayoutEffect(() => { selectRef.current = select; });
+  // The Client lists a new shell before it answers, so the catalog already holds it here.
+  const createRef = useRef<(device: TerminalDevice) => void>(() => {});
+  const stableCreate = useCallback((device: TerminalDevice) => createRef.current(device), []);
+  useLayoutEffect(() => { createRef.current = device => void terminal.createSession(device.id).then(sessionId => {
+    const session = terminal.store.getState().devices.find(d => d.id === device.id)?.sessions.find(s => s.id === sessionId);
+    if (session) { select(device, session); setToast('已新建 PowerShell 会话', 'success'); }
+  }); });
+  const powershell = activeDevice?.terminal === 'powershell';
   const sendComposer = (execute: boolean) => { if (terminal.sendComposer(execute)) composer.current?.focus(); };
   const toolbar = (button: HTMLButtonElement) => {
     if (button.disabled) return;
@@ -235,11 +243,13 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'drawer-badge': { hidden: count === 0 },
     'connection-status': { className: `status-pill ${connection.connection === 'online' ? 'online' : connection.connection === 'connecting' ? 'connecting' : 'error'}` },
     'theme-toggle': { onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggleTheme(); setToast(theme === 'dark' ? '已切换为浅色主题' : '已切换为深色主题'); }, title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式' },
+    'close-session': { hidden: !powershell || !activeSession, disabled: !allowed, title: allowed ? '结束这个 PowerShell 会话' : '接管输入后可关闭会话',
+      onClick: () => { if (window.confirm('确定关闭这个 PowerShell 会话？其中正在运行的命令会被终止。')) void terminal.closeSession().then(ok => { if (ok) setToast('会话已关闭'); }); } },
     control: { disabled: connection.connection !== 'online' || !state.attached || state.busy, className: `primary${state.owned ? ' owned' : ''}`, onClick: () => terminal.toggleControl() },
     'quick-takeover': { onClick: () => terminal.toggleControl() }, notice: { hidden: !state.error }, 'notice-dismiss': { onClick: () => terminal.store.setState({ error: '' }) },
     'screen-meta': { hidden: !state.frame }, 'copy-screen': { disabled: !state.frame, className: `btn-ghost btn-icon${copied ? ' btn-copied' : ''}`, onClick: async () => { const text = state.frame?.lines.join('\n'); if (!text) return; try { await navigator.clipboard.writeText(text); setCopied(true); setToast('已复制当前终端屏幕内容', 'success'); } catch { setError('浏览器禁止剪贴板写入，请手动选中终端文本复制'); } } },
     terminal: { ref: screen, className: `terminal${allowed ? ' interactive' : ''}${fullscreen ? ' fullscreen' : ''}`, 'aria-busy': state.loadingOlder,
-      title: fullscreen ? '全屏程序：滚到顶部或底部后继续滚动，会像本机 iTerm2 一样滚动程序自己的记录' : undefined,
+      title: fullscreen ? `全屏程序：滚到顶部或底部后继续滚动，会像本机 ${terminalName(activeDevice)} 一样滚动程序自己的记录` : undefined,
       onScroll: () => {
         const node = screen.current!, bottom = node.scrollHeight - node.scrollTop - node.clientHeight < 36;
         setFollowing(bottom);
@@ -282,14 +292,16 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'shortcuts-modal': { hidden: !shortcuts, onClick: event => { if (event.target === event.currentTarget) setShortcuts(false); } },
   };
   const content: Partial<Record<keyof TerminalViewBindings, ReactNode>> = {
-    'device-list': <TerminalDirectory devices={state.devices} query={query} selected={state.selected} select={stableSelect} />,
+    'device-list': <TerminalDirectory devices={state.devices} query={query} selected={state.selected} select={stableSelect} create={stableCreate} />,
     'device-count': `${state.devices.length} 台 / ${count} 会话`, 'drawer-badge': count,
     'session-title': activeSession?.title || '选择终端', 'mobile-session-label': activeSession?.title || '选择终端', 'session-path': activeSession ? activeSession.cwd || '目录未上报' : '',
-    'session-location': activeSession ? `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : 'iTerm2',
-    'empty-title': activeSession ? '正在同步屏幕…' : count ? '请选择一个终端会话' : authStatus === 'offline' ? '客户端当前离线' : authStatus === 'ok' ? '暂无可用的 iTerm2 会话' : '正在连接客户端…',
-    'empty-subtitle': activeSession ? `${activeDevice!.name} / ${activeSession.title}` : count ? '从会话列表中点击任意 iTerm2 分屏即可实时查看屏幕输出。'
+    'session-location': activeSession ? powershell ? `${activeDevice!.name} / ${activeSession.tabTitle || 'PowerShell'}`
+      : `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : '终端',
+    'empty-title': activeSession ? '正在同步屏幕…' : count ? '请选择一个终端会话' : authStatus === 'offline' ? '客户端当前离线' : authStatus === 'ok' ? `暂无可用的 ${terminalName(state.devices[0])} 会话` : '正在连接客户端…',
+    'empty-subtitle': activeSession ? `${activeDevice!.name} / ${activeSession.title}` : count ? '从会话列表中点击任意终端会话即可实时查看屏幕输出。'
       : authStatus === 'offline' ? `请在「${device?.name || '该设备'}」上打开 LinkDeck 客户端并连接服务，上线后会自动显示。`
-      : authStatus === 'ok' ? (state.devices[0]?.detail || '请在客户端授权 iTerm2，并保持至少一个终端会话打开。') : '正在验证设备密码并读取会话列表。',
+      : authStatus === 'ok' ? (state.devices[0]?.terminal === 'powershell' ? '点击左侧设备旁的「+ 新建」打开一个 PowerShell 会话。'
+        : state.devices[0]?.detail || '请在客户端授权 iTerm2，并保持至少一个终端会话打开。') : '正在验证设备密码并读取会话列表。',
     'device-switcher': <DeviceSwitcher channel={terminal.channel} onSwitch={() => { terminal.select(null); try { sessionStorage.removeItem('remote-selection'); } catch { /* storage denied */ } }} />,
     'connection-status': connection.connection === 'online' ? '已连接' : connection.connection === 'connecting' ? '连接中' : '已断开',
     'notice-text': state.error, control: state.owned ? '释放输入' : state.busy ? '他人控制中' : '接管输入',

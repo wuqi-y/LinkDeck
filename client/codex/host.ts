@@ -1,6 +1,6 @@
 import { checkAgentCall, errorMessage } from '../../shared/agents.ts';
 import type { AgentHost, AgentItem, AgentEvent, AgentCall } from '../../shared/agents.ts';
-import { codexHome, codexProjects, codexThreads, codexHistory, codexProjectId } from './store.ts';
+import { codexHome, codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, type RolloutProbeEntry } from './store.ts';
 import { readLocalFile, readGitSummary } from '../files/read.ts';
 import { codexAccess, type CodexAccess, type CodexGitSummary } from '../../shared/codex.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
@@ -16,10 +16,18 @@ export class CodexHost implements AgentHost {
   private control?: CodexControl;
   private refreshing?: Promise<void>;
   private gitCache = new Map<string, { at: number; value: CodexGitSummary | null }>();
+  private rolloutCache = new Map<string, RolloutProbeEntry>();
   constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: (detail: string) => void,
     private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
     const config = codexAccess(access);
-    if (config.codexWriteEnabled) this.control = new CodexControl(home, ids, () => this.disconnected(), factory);
+    if (config.codexWriteEnabled) this.control = new CodexControl(home, ids, () => this.disconnected(), factory, (threadId, runStatus) => this.updateRunStatus(threadId, runStatus));
+  }
+  private updateRunStatus(threadId: string, status: string) {
+    if (this.closed) return;
+    const item = this.items.get(threadId);
+    if (!item || item.kind !== 'chat' || item.runStatus === status) return;
+    item.runStatus = status;
+    this.publish({ type: 'agent-catalog', items: [...this.items.values()], detail: (this.control?.detail || CODEX_READ_ONLY).slice(0, 800) });
   }
   async start() { await this.control?.start(); if (!this.closed) await this.poll(); }
   private disconnected() {
@@ -53,10 +61,21 @@ export class CodexHost implements AgentHost {
       const projects = await codexProjects(this.home);
       const saved = await codexThreads(this.home, this.ids);
       const live = await this.control?.refresh(projects, saved);
+      const savedIds = new Set(saved.map(t => t.id));
+      for (const id of this.rolloutCache.keys()) if (!savedIds.has(id)) this.rolloutCache.delete(id);
+      const rolloutStatus = new Map<string, boolean>();
+      const probeTargets = saved.filter(t => !this.control?.ready || !live?.has(t.id));
+      for (let i = 0; i < probeTargets.length; i += 16) {
+        await Promise.all(probeTargets.slice(i, i + 16).map(async thread => {
+          rolloutStatus.set(thread.id, await codexRolloutActive(this.home, thread, this.rolloutCache));
+        }));
+      }
       const items: AgentItem[] = saved.map(thread => {
         const project = projects.find(p => p.root === thread.cwd)!;
         return { id: thread.id, title: thread.title, project: project.name, projectId: project.id,
-          kind: 'chat' as const, writable: false, operations: ['history', 'file', ...(this.control?.ready ? ['takeover', 'fork'] as const : [])] as AgentItem['operations'], updatedAt: thread.updatedAt };
+          kind: 'chat' as const, writable: false, operations: ['history', 'file', ...(this.control?.ready ? ['takeover', 'fork'] as const : [])] as AgentItem['operations'],
+          ...(rolloutStatus.get(thread.id) && { runStatus: 'active' }),
+          updatedAt: thread.updatedAt };
       });
       if (this.control?.ready) {
         for (const thread of live?.values() || []) {
@@ -172,5 +191,5 @@ export class CodexHost implements AgentHost {
     if (Buffer.byteLength(JSON.stringify(value)) > MAX_FRAME_BYTES - 4096) throw new Error('Codex 返回内容超过传输上限，请在本机查看');
     if (!this.closed) this.publish({ type: 'agent-result', requestId, value });
   }
-  close() { this.closed = true; clearTimeout(this.timer); this.control?.close(); this.items.clear(); this.gitCache.clear(); }
+  close() { this.closed = true; clearTimeout(this.timer); this.control?.close(); this.items.clear(); this.gitCache.clear(); this.rolloutCache.clear(); }
 }

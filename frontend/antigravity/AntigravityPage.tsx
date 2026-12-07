@@ -155,7 +155,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     window.addEventListener('blur', blur); document.addEventListener('keydown', key);
     return () => { window.removeEventListener('blur', blur); document.removeEventListener('keydown', key); };
   });
-  const status = plugin ? pluginStatus : state.selected && !state.selected.writable ? device?.chatDetail || '在 Mac Client 的「连接配置」中打开「允许手机新建和续聊」'
+  const status = plugin ? pluginStatus : state.selected && !state.selected.writable ? device?.chatDetail || '在电脑上的 LinkDeck 客户端的「连接配置」中打开「允许手机新建和续聊」'
     : state.busy ? '另一页面正在操作此会话' : state.sending ? draft ? '正在创建会话…' : '正在发送…' : state.nextChat ? '会话已创建，正在同步…' : '';
   const bindings: AntigravityViewBindings = {
     'sidebar-toggle': { onClick: toggleSidebar, 'aria-expanded': sidebar }, 'nav-back': { disabled: state.navIndex <= 0, onClick: () => client.jump(-1) },
@@ -165,7 +165,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     control: { hidden: !plugin && !state.owned, disabled: !state.attached || state.busy || !state.selected?.writable, onClick: client.toggleControl },
     refresh: { onClick: () => { try { client.channel.send({ type: 'list' }); } catch (failure) { report(failure); } void client.loadModels(); void client.refresh(false, true); } },
     'new-chat': { disabled: !targets.length, onClick: () => { client.choose(targets.find(i => i.projectId === state.selected?.projectId) || targets.find(i => i.id === state.target) || null); prompt.current?.focus(); } },
-    dot: { className: 'dot' + (device ? ' online' : '') }, device: { title: device ? device.name + ' · 设备在线' : '没有在线的 Mac' },
+    dot: { className: 'dot' + (device ? ' online' : '') }, device: { title: device ? device.name + ' · 设备在线' : '没有在线的客户端' },
     'theme-toggle': { title: theme === 'light' ? '切换为深色' : '切换为浅色', onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggle(); } }, 'theme-icon': { href: theme === 'light' ? '#i-moon' : '#i-sun' },
     chat: { hidden: !chat }, messages: { onScroll: syncScroll }, older: { hidden: !state.before, onClick: () => void client.refresh(true) },
     'scroll-bottom': { hidden: !scrollBottom, onClick: () => find('messages').scrollTo({ top: find('messages').scrollHeight, behavior: 'smooth' }) },

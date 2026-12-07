@@ -1,19 +1,45 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import WebSocket from 'ws';
 import { object } from '../../shared/agents.ts';
-import { desktopServerPids, parseProcessTable } from './discovery.ts';
+import { appExecutable, desktopServerPids, parseProcessTable, processTable, runCommand, windowsTool, type Run } from './discovery.ts';
 import { MAX_RPC_BYTES } from './socket.ts';
 import type { AppRenderer } from './app-rpc.ts';
 import { errorCode } from '../../shared/errors.ts';
 
-const execute = promisify(execFile);
-const run = (file: string, args: string[]) => execute(file, args, { timeout: 3000, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' });
+export { appExecutable };
 export const appDebugFile = join(homedir(), 'Library/Application Support/Codex/DevToolsActivePort');
-export const appExecutable = (command: string) => /\/(?:ChatGPT|Codex)\.app\/Contents\/MacOS\/(?:ChatGPT|Codex)$/.test(command);
+const DEBUG_FILE = 'DevToolsActivePort';
+const offline = (message: string, code = 'APP_DEBUG_OFFLINE') => Object.assign(new Error(message), { code });
+
+/** Where the App may keep DevToolsActivePort. Windows installers differ: a classic
+ * install uses %APPDATA%, a Microsoft Store (MSIX) install redirects it into its package. */
+export async function appDebugCandidates(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env, list = (dir: string) => readdir(dir)) {
+  if (platform !== 'win32') return [appDebugFile];
+  if (env.CODEX_APP_DATA_DIR) return [win32.join(env.CODEX_APP_DATA_DIR, DEBUG_FILE)];
+  const names = ['Codex', 'ChatGPT'], candidates: string[] = [];
+  if (env.APPDATA) for (const name of names) candidates.push(win32.join(env.APPDATA, name, DEBUG_FILE));
+  if (env.LOCALAPPDATA) {
+    const packages = win32.join(env.LOCALAPPDATA, 'Packages');
+    const entries = await list(packages).catch(error => { if (['ENOENT', 'ENOTDIR'].includes(errorCode(error) || '')) return []; throw error; });
+    for (const entry of entries.filter(entry => /openai|codex|chatgpt/i.test(entry)).sort()) {
+      for (const name of names) candidates.push(win32.join(packages, entry, 'LocalCache', 'Roaming', name, DEBUG_FILE));
+    }
+  }
+  return candidates;
+}
+
+/** The newest existing candidate: a stale file from another install must not win. */
+export async function locateAppDebugFile(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env, stat = lstat) {
+  let newest: { file: string; time: number } | undefined;
+  for (const file of await appDebugCandidates(platform, env)) {
+    const info = await stat(file).catch(error => { if (['ENOENT', 'ENOTDIR'].includes(errorCode(error) || '')) return null; throw error; });
+    if (info && (!newest || info.mtimeMs > newest.time)) newest = { file, time: info.mtimeMs };
+  }
+  if (!newest) throw offline('未找到 App 调试入口', 'ENOENT');
+  return newest.file;
+}
 
 export function parseAppDebugPort(source: string) {
   const [port, path, extra] = source.trim().split(/\r?\n/);
@@ -67,27 +93,61 @@ export function appDebugOwner(output: string, table: string, port: number, uid: 
   return app;
 }
 
-export async function inspectAppBridge() {
-  const stat = await lstat(appDebugFile);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o022) || stat.size > 1024) {
+/** `netstat -ano` rows for TCP listeners on the port. The state column is localized, so
+ * a listener is recognised by its unconnected foreign address (port 0) instead. */
+export function netstatListeners(output: string, port: number) {
+  const listeners: { local: string; pid: number }[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields[0]?.toUpperCase() !== 'TCP' || fields.length < 4) continue;
+    const [, local, foreign] = fields, pid = Number(fields[fields.length - 1]);
+    if (!local.endsWith(`:${port}`) || !/:0$/.test(foreign) || !Number.isSafeInteger(pid)) continue;
+    listeners.push({ local, pid });
+  }
+  return listeners;
+}
+
+/** Windows shows one owner per socket, so exactly one App process may listen, only on
+ * loopback. Processes of other users have no visible path and never match the App. */
+export function windowsAppDebugOwner(output: string, table: string, port: number) {
+  const listeners = netstatListeners(output, port);
+  if (!listeners.length) throw offline('App 调试端口未监听');
+  const processes = parseProcessTable(table);
+  const pids = [...new Set(listeners.map(l => l.pid))];
+  if (listeners.some(l => ![`127.0.0.1:${port}`, `[::1]:${port}`].includes(l.local)) || pids.length !== 1 || !appExecutable(processes.get(pids[0])?.command || '')) {
+    throw new Error('调试端口不是当前用户 Codex App 独占的回环监听，已拒绝连接');
+  }
+  return pids[0];
+}
+
+export async function inspectAppBridge({ platform = process.platform, env = process.env, run = runCommand }: { platform?: string; env?: NodeJS.ProcessEnv; run?: Run } = {}) {
+  const windows = platform === 'win32';
+  const file = await locateAppDebugFile(platform, env);
+  const stat = await lstat(file);
+  // Windows has no POSIX owner or mode bits; the file lives in the user's own profile.
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 || (!windows && (stat.uid !== process.getuid?.() || (stat.mode & 0o022)))) {
     throw new Error('App 调试入口必须属于当前用户且禁止其他用户修改');
   }
-  const parent = await lstat(join(appDebugFile, '..'));
-  if (!parent.isDirectory() || parent.isSymbolicLink() || parent.uid !== process.getuid?.() || (parent.mode & 0o022)) throw new Error('App 调试目录权限无效');
-  const port = parseAppDebugPort(await readFile(appDebugFile, 'utf8'));
+  const parent = await lstat(join(file, '..'));
+  if (!parent.isDirectory() || parent.isSymbolicLink() || (!windows && (parent.uid !== process.getuid?.() || (parent.mode & 0o022)))) throw new Error('App 调试目录权限无效');
+  const port = parseAppDebugPort(await readFile(file, 'utf8'));
+  if (windows) {
+    const output = await run(windowsTool('netstat.exe'), ['-ano'], 10_000);
+    return { port, pid: windowsAppDebugOwner(output.stdout, await processTable(run, platform), port) };
+  }
   const output = await run('/usr/sbin/lsof', ['-nP', '-iTCP:' + port, '-sTCP:LISTEN', '-F', 'pufdn']).catch(error => {
     // A stale DevToolsActivePort after a normal App restart is a known off state;
     // permission failures and unexpected lsof errors must remain visible.
-    if (errorCode(error) === '1' && !error.stdout && !error.stderr) throw Object.assign(new Error('App 调试端口未监听'), { code: 'APP_DEBUG_OFFLINE' });
+    if (errorCode(error) === '1' && !error.stdout && !error.stderr) throw offline('App 调试端口未监听');
     throw error;
   });
-  const table = (await run('/bin/ps', ['-axo', 'pid=,ppid=,comm='])).stdout;
+  const table = await processTable(run, platform);
   return { port, pid: appDebugOwner(output.stdout, table, port, process.getuid?.()) };
 }
 
 export async function verifyAppRuntime(pid: number) {
   const bridge = await inspectAppBridge();
-  const table = (await run('/bin/ps', ['-axo', 'pid=,ppid=,comm='])).stdout;
+  const table = await processTable();
   if (!desktopServerPids(table, [bridge.pid]).includes(pid)) throw new Error('App 仍连接外部共享后台，请完全退出后重新启用 App 直连，以免沿用旧后台身份');
 }
 

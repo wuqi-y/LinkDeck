@@ -288,3 +288,37 @@ test('wheel steps for a full-screen program are forwarded without a lease but no
   control();
   assert.throws(() => relay.handleViewer(other, raw({ type: 'scroll', lines: 1, requestId: 'w3' })), /另一个页面/);
 });
+
+test('pages open and close PowerShell sessions only on Windows hosts, closing under input control', t => {
+  const { relay, host, device, socket, viewer, attach, control } = fixture(t);
+  assert.equal(socket.last('catalog').devices[0].terminal, 'iterm2');
+  assert.throws(() => relay.handleViewer(viewer, raw({ type: 'terminal-create', deviceId: device.id, requestId: 'c0' })), /本机新建/);
+
+  relay.handleDevice(device, raw({ type: 'status', status: 'ready', detail: 'PowerShell 7 已就绪', terminal: 'powershell' }));
+  relay.handleDevice(device, raw({ type: 'sessions', sessions }));
+  assert.equal(socket.last('catalog').devices[0].terminal, 'powershell');
+  assert.throws(() => relay.handleDevice(device, raw({ type: 'status', status: 'ready', terminal: 'bash' })), /终端类型无效/);
+
+  // Creating needs no attached session, only access to the device.
+  relay.handleViewer(viewer, raw({ type: 'terminal-create', deviceId: device.id, requestId: 'c1' }));
+  const forwarded = host.last('terminal-create');
+  assert.equal(forwarded.sessionId, undefined);
+  assert.notEqual(forwarded.requestId, 'c1');
+  relay.handleDevice(device, raw({ type: 'terminal-create-result', requestId: forwarded.requestId, error: null, value: { sessionId: 'ps-new', extra: 1 } }));
+  assert.deepEqual(socket.last('terminal-create-result'), { type: 'terminal-create-result', provider: 'terminal', requestId: 'c1', error: null, value: { sessionId: 'ps-new' } });
+
+  const stranger = new Socket(), outsider = relay.addViewer(stranger, 'other');
+  assert.throws(() => relay.handleViewer(outsider, raw({ type: 'terminal-create', deviceId: device.id, requestId: 'c2' })), /设备不可用/);
+
+  attach('s1');
+  const close = raw({ type: 'terminal-close', requestId: 'x1' });
+  assert.throws(() => relay.handleViewer(viewer, close), /控制权/);
+  control();
+  relay.handleViewer(viewer, close);
+  const closing = host.last('terminal-close');
+  assert.equal(closing.sessionId, 's1');
+  relay.handleDevice(device, raw({ type: 'terminal-close-result', requestId: closing.requestId, error: null }));
+  assert.equal(socket.last('terminal-close-result').error, null);
+  relay.handleDevice(device, raw({ type: 'sessions', sessions: sessions.slice(1) }));
+  assert.equal(socket.last('detached').reason, '此终端会话已关闭');
+});

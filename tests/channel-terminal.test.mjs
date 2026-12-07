@@ -156,3 +156,32 @@ test('wheel steps reach a mouse-aware full-screen program one request at a time 
   socket.receive({ type: 'scroll-result', requestId: sent().at(-1).requestId, error: '当前程序没有开启鼠标滚动' }); await tick();
   assert.match(terminal.store.getState().error, /没有开启鼠标滚动/);
 });
+test('PowerShell devices open sessions from the page and close them under input control', async t => {
+  const socket = new Socket(), terminal = createTerminal(environment(socket)); t.after(() => terminal.channel.stop());
+  terminal.channel.start(); await tick(); socket.onopen();
+  const device = { id: 'pc', name: 'PC', status: 'ready', terminal: 'powershell', sessions: [] };
+  socket.receive({ type: 'catalog', devices: [device, { id: 'mac', name: 'Mac', status: 'ready', sessions: [] }] });
+  assert.deepEqual(terminal.store.getState().devices.map(d => d.terminal), ['powershell', 'iterm2']);
+  const created = terminal.createSession('pc');
+  const request = socket.messages.at(-1);
+  assert.equal(request.type, 'terminal-create');
+  assert.equal(request.deviceId, 'pc');
+  socket.receive({ type: 'terminal-create-result', requestId: request.requestId, error: null, value: { sessionId: 'ps-1' } });
+  assert.equal(await created, 'ps-1');
+
+  const failed = terminal.createSession('pc');
+  socket.receive({ type: 'terminal-create-result', requestId: socket.messages.at(-1).requestId, error: '最多同时打开 16 个 PowerShell 会话' });
+  assert.equal(await failed, null);
+  assert.match(terminal.store.getState().error, /最多同时打开/);
+
+  assert.equal(await terminal.closeSession(), false, 'closing needs an attached, owned session');
+  socket.receive({ type: 'catalog', devices: [{ ...device, sessions: [{ id: 'ps-1', title: 'PowerShell', window: '1', tab: '1', tabTitle: 'PowerShell 1' }] }] });
+  terminal.select({ deviceId: 'pc', sessionId: 'ps-1' });
+  socket.receive({ type: 'attached', deviceId: 'pc', sessionId: 'ps-1' });
+  socket.receive({ type: 'control', deviceId: 'pc', sessionId: 'ps-1', owned: true, busy: false });
+  const closing = terminal.closeSession();
+  const close = socket.messages.at(-1);
+  assert.equal(close.type, 'terminal-close');
+  socket.receive({ type: 'terminal-close-result', requestId: close.requestId, error: null });
+  assert.equal(await closing, true);
+});

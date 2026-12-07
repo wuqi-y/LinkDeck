@@ -2402,6 +2402,31 @@ textarea,
   white-space: nowrap;
 }
 
+/* Windows: PowerShell sessions hosted by the Client, without pane numbers. */
+.session-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 16px;
+}
+
+.session-row.powershell-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.session-row.powershell-row strong,
+.session-row.powershell-row small {
+  grid-column: 1;
+}
+
+.session-row.powershell-row .copy-path-btn {
+  grid-column: 2;
+}
+
+.session-row.powershell-row .close-session-btn {
+  grid-column: 3;
+  grid-row: 1 / 3;
+}
+
 .copy-path-btn {
   grid-column: 3;
   grid-row: 1 / 3;

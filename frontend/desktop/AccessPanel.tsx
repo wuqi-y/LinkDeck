@@ -28,14 +28,14 @@ interface Props {
 /** Browsers using this device, with a confirm step for disconnecting or blocking each. */
 export function WebList({ webs, blocklist, online, saving, onKick, onBlock }: Props) {
   const [action, setAction] = useState<Action>(null);
-  const [minutes, setMinutes] = useState('0'), [fingerprint, setFingerprint] = useState(false), [problem, setProblem] = useState('');
+  const [minutes, setMinutes] = useState('0'), [fingerprint, setFingerprint] = useState(true), [problem, setProblem] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const first = useRef<HTMLInputElement | HTMLButtonElement>(null);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(timer); }, []);
   // The row may disappear when that browser leaves on its own.
   useEffect(() => { if (action && !webs.some(web => web.browserId === action.browserId)) setAction(null); }, [webs, action]);
   useEffect(() => { if (action) first.current?.focus(); }, [action]);
-  const open = (browserId: string, kind: 'kick' | 'block') => { setAction({ browserId, kind }); setMinutes('0'); setFingerprint(false); setProblem(''); };
+  const open = (browserId: string, kind: 'kick' | 'block') => { setAction({ browserId, kind }); setMinutes('0'); setFingerprint(true); setProblem(''); };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!action) return;
@@ -83,7 +83,7 @@ export function WebList({ webs, blocklist, online, saving, onKick, onBlock }: Pr
           <small id={`kick-note-${web.browserId}`}>0 表示断开后对方可以立刻重新进入；大于 0 时，这段时间内此浏览器无法连接本机。</small>
         </> : <>
           <label className="switch-row web-action-check"><input type="checkbox" checked={fingerprint} onChange={event => setFingerprint(event.target.checked)} />同时拦截指纹相同的浏览器</label>
-          <small>默认只按 Web ID 拦截，对方清除浏览器数据或换用无痕窗口后会得到新 ID。勾选后指纹相同也会被拦截，但同型号、同系统版本的手机可能指纹相同，会被一并拦截，包括你自己的设备。</small>
+          <small>默认开启。指纹在普通窗口和无痕窗口中相同，清除浏览器数据后也不变，所以无痕窗口同样会被拦截。同型号、同系统的手机指纹可能相同，会被一并拦截，包括你自己的设备。取消勾选则只按 Web ID 拦截，对方换用无痕窗口后不再匹配。</small>
         </>}
         {problem ? <p className="error" role="alert">{problem}</p> : null}
         <div className="web-action-buttons">

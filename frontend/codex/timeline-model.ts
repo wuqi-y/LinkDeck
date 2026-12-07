@@ -10,6 +10,16 @@ export type Entry =
   | { type: 'row'; id: string; row: CodexMessage }
   | { type: 'group'; id: string; rows: CodexMessage[] };
 
+export interface TurnFileEdit {
+  path: string;
+  dir: string;
+  name: string;
+  kind: string;
+  additions: number;
+  deletions: number;
+  diff: string;
+}
+
 export interface TurnView {
   id: string;
   /** Leading user messages. */
@@ -17,6 +27,7 @@ export interface TurnView {
   /** Everything between the user's message and the final answer, grouped. */
   work: Entry[];
   final: CodexMessage | null;
+  edits: TurnFileEdit[];
   running: boolean;
   stopped: boolean;
   /** Work is folded behind the elapsed-time toggle. */
@@ -111,6 +122,60 @@ function finalAnswer(rows: CodexMessage[], active: boolean) {
   return !active && last.phase !== 'commentary' ? last : null;
 }
 
+const MAX_EDIT_DIFF_CHARS = 120_000;
+
+export function summarizeTurnEdits(rows: CodexMessage[]): TurnFileEdit[] {
+  const map = new Map<string, { kind: string; additions: number; deletions: number; diffs: string[]; diffLen: number }>();
+  for (const row of rows) {
+    if (rowKind(row) !== 'fileChange' || !row.changes?.length) continue;
+    if (row.status && ['declined', 'failed', 'cancelled'].includes(row.status)) continue;
+    for (const change of row.changes) {
+      if (!change.path) continue;
+      const existing = map.get(change.path);
+      const nextKind = change.kind || 'update';
+      if (!existing) {
+        const diffs = change.diff ? [change.diff.slice(0, MAX_EDIT_DIFF_CHARS)] : [];
+        map.set(change.path, {
+          kind: nextKind,
+          additions: change.additions || 0,
+          deletions: change.deletions || 0,
+          diffs,
+          diffLen: diffs[0]?.length || 0,
+        });
+      } else {
+        existing.additions += change.additions || 0;
+        existing.deletions += change.deletions || 0;
+        if (nextKind === 'delete') existing.kind = 'delete';
+        else if (!(existing.kind === 'add' && nextKind === 'update')) existing.kind = nextKind;
+        if (change.diff && existing.diffLen < MAX_EDIT_DIFF_CHARS) {
+          const remaining = MAX_EDIT_DIFF_CHARS - existing.diffLen - (existing.diffs.length ? 1 : 0);
+          if (remaining > 0) {
+            const slice = change.diff.slice(0, remaining);
+            existing.diffs.push(slice);
+            existing.diffLen += slice.length + (existing.diffs.length > 1 ? 1 : 0);
+          }
+        }
+      }
+    }
+  }
+  return [...map.entries()]
+    .map(([path, entry]) => {
+      const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+      const dir = slash >= 0 ? path.slice(0, slash + 1) : '';
+      const name = slash >= 0 ? path.slice(slash + 1) : path;
+      return {
+        path,
+        dir,
+        name,
+        kind: entry.kind,
+        additions: entry.additions,
+        deletions: entry.deletions,
+        diff: entry.diffs.join('\n'),
+      };
+    })
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, lastTurn?: CodexTurnInfo | null): TurnView[] {
   return segment(rows.filter(visible)).map(({ id, rows: allRows }) => {
     const active = Boolean(activeTurnId) && id === activeTurnId;
@@ -130,7 +195,7 @@ export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, la
     const startedAt = info?.startedAt ?? (starts.length ? Math.min(...starts) : undefined);
     const completedAt = active ? undefined : info?.completedAt ?? (ends.length ? Math.max(...ends) : undefined);
     return {
-      id, lead: turnRows.slice(0, lead), work: groupEntries(work), final, running: active, stopped,
+      id, lead: turnRows.slice(0, lead), work: groupEntries(work), final, edits: summarizeTurnEdits(allRows), running: active, stopped,
       folded: Boolean(final) && !stopped && work.length > 0, thinking,
       ...(startedAt !== undefined && { startedAt }),
       ...(completedAt !== undefined && { completedAt }),

@@ -18,7 +18,9 @@ import type { CodexGitChange, CodexGitSummary } from '../../shared/codex.ts';
 export const MAX_FILE_BYTES = 128 * 1024;
 const exec = promisify(execFile);
 
-function reference(value: string) {
+/** Splits a file reference (path, `file://` URL, optional line suffix). Exported for tests with another platform's rules. */
+export function fileReference(value: string, platform = process.platform) {
+  const windows = platform === 'win32';
   const match = value.match(/(?:#L?(\d+)(?:[-:]L?(\d+))?|:(\d+)(?::\d+)?(?:-(\d+))?)$/);
   const line = match ? Number(match[1] || match[3]) : undefined;
   const endLine = match ? Number(match[2] || match[4] || line) : undefined;
@@ -26,15 +28,22 @@ function reference(value: string) {
   if (path.startsWith('file://')) {
     const url = new URL(path);
     if (url.search || url.hash) throw new Error('文件路径无效');
-    path = fileURLToPath(url);
-  } else if (/^[a-z][a-z\d+.-]*:/i.test(path)) throw new Error('文件路径无效');
-  if (path.startsWith('~/')) path = resolve(homedir(), path.slice(2));
+    path = fileURLToPath(url, { windows });
+    // A drive letter (C:\ or C:/) is a path on Windows, not a URL scheme.
+  } else if (/^[a-z][a-z\d+.-]*:/i.test(path) && !(windows && /^[a-z]:[\\/]/i.test(path))) throw new Error('文件路径无效');
+  if (path.startsWith('~/') || (windows && path.startsWith('~\\'))) path = resolve(homedir(), path.slice(2));
   if (!path || /[\0\r\n]/.test(path)) throw new Error('文件路径无效');
   if (line !== undefined && (!Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(endLine) || endLine! < line)) throw new Error('文件行号无效');
   return { path, ...(line && { line, endLine }) };
 }
 
+/** Whether `path` sits inside `root`. On Windows `path.relative` treats a leading `/`
+ * as absolute, so a junction to `\\server\share` would look like it stayed inside;
+ * the prefix check below rejects every path that does not share the root's prefix. */
 function within(root: string, path: string) {
+  const base = root.endsWith(sep) ? root : root + sep;
+  const fold = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
+  if (!fold(path).startsWith(fold(base))) return false;
   const rel = relative(root, path);
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
@@ -48,6 +57,13 @@ async function canonicalPath(path: string): Promise<string> {
   }
 }
 
+/** Whether a file found in a shared project is the short path the agent wrote. */
+export function shortPathMatch(file: string, path: string, platform = process.platform) {
+  // Windows accepts either separator and compares names without case.
+  if (platform !== 'win32') return file.endsWith('/' + path);
+  return file.toLowerCase().endsWith(('\\' + path.replace(/\//g, '\\')).toLowerCase());
+}
+
 async function findShortPath(roots: Iterable<string>, path: string) {
   const matches = [];
   const pending = [...roots];
@@ -58,7 +74,7 @@ async function findShortPath(roots: Iterable<string>, path: string) {
       if (++visited > 20_000) throw new Error('文件名查找范围过大，请使用完整路径');
       const file = join(dir, entry.name);
       if (entry.isDirectory() && !['.git', 'node_modules', '.venv', '.system_generated'].includes(entry.name)) pending.push(file);
-      if (entry.isFile() && file.endsWith(sep + path)) matches.push(file);
+      if (entry.isFile() && shortPathMatch(file, path)) matches.push(file);
       if (matches.length > 1) throw new Error('存在多个同名文件，请使用完整路径');
     }
   }
@@ -90,8 +106,8 @@ async function resolveFile(roots: string[], path: string, allowMissing: boolean)
     matches.set(canonical, { path: canonical, root: canonicalRoot });
   }
   if (matches.size > 1) throw new Error('多个共享目录中存在同名文件，请使用完整路径');
-  if (!matches.size && !isAbsolute(path) && !path.split(sep).includes('..')) {
-    const found = await findShortPath(canonicalRoots, path.replace(/^\.\//, ''));
+  if (!matches.size && !isAbsolute(path) && !path.split(/[\\/]/).includes('..')) {
+    const found = await findShortPath(canonicalRoots, path.replace(sep === '\\' ? /^\.[\\/]/ : /^\.\//, ''));
     if (found) return { path: found, root: [...canonicalRoots].find(root => within(root, found))! };
   }
   if (!matches.size && allowMissing) {
@@ -103,7 +119,7 @@ async function resolveFile(roots: string[], path: string, allowMissing: boolean)
       try { repo = await repository(file); }
       catch (error) { if (errorCode(error) === 'NOT_GIT_REPOSITORY') continue; throw error; }
       const head = await git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'], [1]);
-      if (head.code === 0 && (await git(repo, ['ls-tree', '--name-only', '-z', 'HEAD', '--', relative(repo, file.path)])).output) {
+      if (head.code === 0 && (await git(repo, ['ls-tree', '--name-only', '-z', 'HEAD', '--', gitPath(repo, file.path)])).output) {
         matches.set(file.path, file);
       }
     }
@@ -150,9 +166,12 @@ async function repository(file: LocalFile) {
   return (await git(directory, ['rev-parse', '--show-toplevel'])).output.trim();
 }
 
+/** A repository-relative pathspec; Git always separates with `/`. */
+function gitPath(repo: string, file: string) { return relative(repo, file).split(sep).join('/'); }
+
 async function readDiff(file: LocalFile, exists: boolean) {
   const repo = await repository(file);
-  const path = relative(repo, file.path);
+  const path = gitPath(repo, file.path);
   const head = await git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'], [1]);
   const options = ['--no-ext-diff', '--no-textconv', '--no-color'];
   if (head.code === 0) {
@@ -222,7 +241,7 @@ async function readPreview(path: string, args: FileArguments) {
 export async function readLocalFile(roots: string[], args: Record<string, unknown>) {
   validateAgentOperation({ kind: 'chat', writable: false }, 'file', args);
   const input = args as unknown as FileArguments;
-  const ref = reference(input.path);
+  const ref = fileReference(input.path);
   const view = input.view || 'file';
   const file = await resolveFile(roots, ref.path, view === 'diff');
   if (view === 'preview') return { ...await readPreview(file.path, input), ...(ref.line && { line: ref.line, endLine: ref.endLine }) };

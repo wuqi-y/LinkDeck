@@ -1,5 +1,15 @@
 import { object } from '../../shared/agents.ts';
-export interface Message { offset: number; role: string; text: string; at?: number }
+import type { CodexFileChangeSummary } from '../../shared/codex.ts';
+export interface Message {
+  offset: number;
+  role: string;
+  text: string;
+  at?: number;
+  kind?: string;
+  turnId?: string;
+  phase?: 'commentary' | 'final_answer';
+  changes?: CodexFileChangeSummary[];
+}
 export interface History { messages: Message[]; before: number | null; end: number; version: string }
 export const emptyHistory: History = { messages: [], before: null, end: 0, version: '' };
 function replaced(previous: string, next: string) {

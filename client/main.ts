@@ -13,15 +13,20 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { MAX_BLOCK_ENTRIES, MAX_KICK_MINUTES, blockRules, describeBrowser, validateBrowserId, type BlockEntry } from '../shared/web-access.ts';
 import { pathToFileURL } from 'node:url';
+import { PowerShellHost } from './terminal/powershell.ts';
+import { configureUploads } from './files/upload.ts';
 
 const __dirname = import.meta.dirname;
-const root = path.resolve(__dirname, '..');
+// Source runs from client/main.ts; the packaged bundle runs from dist/client/main.mjs inside app.asar.
+const root = path.resolve(__dirname, app.isPackaged ? '../..' : '..');
 const iconPath = path.join(root, 'web/logo.png');
-const dataPath = path.join(root, '.client-data');
+// A checkout keeps its profile beside the source; an installed app uses the per-user app data folder.
+const dataPath = app.isPackaged ? path.join(app.getPath('appData'), 'LinkDeck') : path.join(root, '.client-data');
 // Electron requires custom storage paths to exist before setPath / app readiness.
 mkdirSync(dataPath, { recursive: true, mode: 0o700 });
 app.setPath('userData', dataPath);
 app.setPath('sessionData', dataPath);
+configureUploads(path.join(dataPath, 'uploads'));
 if (!app.requestSingleInstanceLock()) app.quit();
 else bootstrap().catch(error => { console.error(errorMessage(error)); dialog.showErrorBox('Client 启动失败', errorMessage(error)); app.quit(); });
 
@@ -87,7 +92,14 @@ async function bootstrap() {
   // Browsers the owner blocked, and lockouts after a kick. Kept in the config, sent with every hello.
   let blocklist: BlockEntry[] = (saved.webBlocklist ?? []).filter(entry => entry.until === null || entry.until > Date.now());
   const activeBlocks = () => blocklist.filter(entry => entry.until === null || entry.until > Date.now());
-  const connection = new Connection({ root, identity: () => ({ deviceId: identity.deviceId, secret: identity.secret, verifier }), blocklist: () => blockRules(blocklist) });
+  // Windows has no iTerm2: the Client hosts PowerShell sessions itself, for as long as it runs.
+  const terminals = process.platform === 'win32' ? new PowerShellHost() : null;
+  const bridge = app.isPackaged && process.platform === 'darwin' ? {
+    command: path.join(process.resourcesPath, 'bridge/python/bin/python3.12'),
+    // Isolated mode ignores PYTHONPATH/user packages; -B keeps signed resources read-only.
+    args: ['-I', '-B', '-u', path.join(process.resourcesPath, 'bridge/iterm_bridge.py')], cwd: dataPath,
+  } : undefined;
+  const connection = new Connection({ root, identity: () => ({ deviceId: identity.deviceId, secret: identity.secret, verifier }), blocklist: () => blockRules(blocklist), terminals, bridge });
   let window: BrowserWindow | null = null;
   let tray: Tray | null = null;
   // Closing the window only hides it; real exits go through app.quit() (tray menu, ⌘Q, OS shutdown).
@@ -208,7 +220,7 @@ async function bootstrap() {
   }
   function statusLabel() {
     const { relay, bridge, reconnecting } = connection.state;
-    if (relay === 'online') return bridge === 'ready' ? '桥接在线' : bridge === 'error' ? '服务在线 · iTerm2 异常' : '服务在线';
+    if (relay === 'online') return bridge === 'ready' ? '桥接在线' : bridge === 'error' ? `服务在线 · ${connection.terminalName} 异常` : '服务在线';
     if (relay === 'connecting' || reconnecting) return '正在连接…';
     return '未连接';
   }
@@ -271,7 +283,7 @@ async function bootstrap() {
   const codexSharedMode = createSharedModeController();
   handle('client:codex-shared-mode', () => codexSharedMode.read());
   handle('client:connect-codex-backend', async () => {
-    if (savingConnection) throw new Error('连接配置正在保存，请稍后重启 ChatGPT');
+    if (savingConnection) throw new Error('连接配置正在保存，请稍后重启 App');
     return codexSharedMode.connect();
   });
   handle<unknown>('client:set-codex-remote-enabled', async enabled => {
@@ -290,7 +302,7 @@ async function bootstrap() {
   handle('client:plugins', async () => (await installedPlugins()).map(({ id, name }) => ({ id, name })));
   handle<unknown>('client:connect', async input => {
     if (savingConnection) throw new Error('连接配置正在保存');
-    if (codexSharedMode.busy) throw new Error('ChatGPT 正在重启，请等待共享连接验证完成后保存');
+    if (codexSharedMode.busy) throw new Error('App 正在重启，请等待共享连接验证完成后保存');
     savingConnection = true;
     try {
       const value = connectInput(input, token);
@@ -353,9 +365,9 @@ async function bootstrap() {
     if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 0 || minutes > MAX_KICK_MINUTES) throw new Error(`禁止重连时长需为 0–${MAX_KICK_MINUTES} 分钟的整数`);
     const web = connectedWeb(value.browserId);
     if (minutes === 0) { connection.kick(web.browserId); return state(); }
-    // A lockout is a temporary block of this browser ID; an existing permanent block stays.
+    // A lockout also matches the fingerprint, so a private window opened during it stays out; an existing permanent block stays.
     return changeBlocklist(entries => entries.some(entry => entry.browserId === web.browserId && entry.until === null) ? entries
-      : [...entries.filter(entry => entry.browserId !== web.browserId), entryFor(web, null, Date.now() + minutes * 60_000)]);
+      : [...entries.filter(entry => entry.browserId !== web.browserId), entryFor(web, web.fingerprint, Date.now() + minutes * 60_000)]);
   });
   handle<unknown>('client:block-web', input => {
     const value = input && typeof input === 'object' ? input as Record<string, unknown> : {};
@@ -369,6 +381,8 @@ async function bootstrap() {
   });
   handle('client:disconnect', () => { connection.stop(); return state(); });
   handle('client:retry', () => { connection.retryBridge(); return state(); });
+  handle('client:create-terminal', () => connection.createTerminal());
+  handle<unknown>('client:close-terminal', id => { connection.closeTerminal(String(id)); return state(); });
   connection.on('state', next => {
     if (next.relay === 'online') conflicts = 0;
     if (window && !window.isDestroyed()) window.webContents.send('client:state', state());
@@ -383,5 +397,7 @@ async function bootstrap() {
   app.on('activate', openWindow);
   app.on('window-all-closed', () => app.quit());
   app.on('before-quit', () => { quitting = true; connection.stop(); });
+  // The shells belong to this process; none is left running after it exits.
+  app.on('will-quit', () => terminals?.dispose());
   powerMonitor.on('shutdown', () => { quitting = true; app.quit(); });
 }

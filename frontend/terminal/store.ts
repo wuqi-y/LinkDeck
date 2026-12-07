@@ -6,7 +6,10 @@ import { errorMessage } from '../../shared/errors.ts';
 import { MAX_RETAINED_LINES, mergeHistory, prependHistory } from './scrollback.ts';
 import { normalizeInput } from './keyboard.ts';
 
-export interface TerminalDevice { id: string; name: string; status: string; detail: string; sessions: TerminalSession[] }
+/** `powershell`: a Windows Client hosts the shells, so pages may open and close them. */
+export type TerminalKind = 'iterm2' | 'powershell';
+export interface TerminalDevice { id: string; name: string; status: string; detail: string; terminal: TerminalKind; sessions: TerminalSession[] }
+export const terminalName = (device?: Pick<TerminalDevice, 'terminal'> | null) => device?.terminal === 'powershell' ? 'PowerShell' : 'iTerm2';
 export interface TerminalSelection { deviceId: string; sessionId: string }
 export interface TerminalState {
   devices: TerminalDevice[]; selected: TerminalSelection | null; attached: boolean; owned: boolean; busy: boolean;
@@ -58,7 +61,7 @@ export function createTerminal(env?: ChannelEnvironment) {
       case 'catalog': {
         if (!Array.isArray(message.devices)) throw new Error('设备目录无效');
         const devices = message.devices.map(d => ({ id: requireId(d.id), name: requireString(d.name, '设备名', 120),
-          status: String(d.status), detail: String(d.detail || ''), sessions: validateSessions(d.sessions) }));
+          status: String(d.status), detail: String(d.detail || ''), terminal: d.terminal === 'powershell' ? 'powershell' as const : 'iterm2' as const, sessions: validateSessions(d.sessions) }));
         store.setState({ devices }); attach(); break;
       }
       case 'attached': if (matches) { attaching = false; store.setState({ attached: true, error: '' }); } break;
@@ -72,7 +75,7 @@ export function createTerminal(env?: ChannelEnvironment) {
       } break;
       case 'detached': reset(); store.setState({ error: `${message.reason}。屏幕内容可能已过期。` }); break;
       case 'error': attaching = false; store.setState({ error: String(message.error) }); break;
-      case 'input-result': case 'scrollback-result': case 'scroll-result': break;
+      case 'input-result': case 'scrollback-result': case 'scroll-result': case 'terminal-create-result': case 'terminal-close-result': break;
       default: throw new Error('未知的 Server 消息');
     }
   });
@@ -88,7 +91,8 @@ export function createTerminal(env?: ChannelEnvironment) {
       void pending.then(() => {
         if (generation !== current) return;
         inputCount--;
-        store.setState({ inputStatus: inputCount ? `等待确认 ${inputCount}` : '输入已交给 iTerm2' });
+        const device = store.getState().devices.find(d => d.id === store.getState().selected?.deviceId);
+        store.setState({ inputStatus: inputCount ? `等待确认 ${inputCount}` : `输入已交给 ${terminalName(device)}` });
         feedback(inputCount ? `等待确认 ${inputCount}` : '已送达', !inputCount);
       }, error => {
         if (generation !== current) return;
@@ -154,8 +158,33 @@ export function createTerminal(env?: ChannelEnvironment) {
     flushScroll();
     return true;
   };
+  let creating = false;
+  /** Opens a PowerShell session on a Windows device and shows it once the catalog lists it. */
+  const createSession = async (deviceId: string) => {
+    if (creating) return null;
+    creating = true;
+    try {
+      const value = await channel.call<{ sessionId?: unknown }>('terminal-create', { deviceId }, 'terminal-create-result', 12000, 32);
+      return requireId(value?.sessionId, '会话 ID');
+    } catch (error) {
+      store.setState({ error: `新建 PowerShell 失败：${errorMessage(error)}` });
+      return null;
+    } finally { creating = false; }
+  };
+  /** Ends the attached PowerShell session; needs input control like typing `exit`. */
+  const closeSession = async () => {
+    const { attached, owned } = store.getState();
+    if (!attached || !owned) { store.setState({ error: '请先接管当前会话的输入' }); return false; }
+    try {
+      await channel.call('terminal-close', {}, 'terminal-close-result', 12000, 32);
+      return true;
+    } catch (error) {
+      store.setState({ error: `关闭会话失败：${errorMessage(error)}` });
+      return false;
+    }
+  };
   return {
-    store, channel, input, feedback, loadOlder, scroll,
+    store, channel, input, feedback, loadOlder, scroll, createSession, closeSession,
     select(selected: TerminalSelection | null) {
       const previous = store.getState().selected;
       if (previous?.deviceId === selected?.deviceId && previous?.sessionId === selected?.sessionId && store.getState().attached) return;

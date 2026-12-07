@@ -15,9 +15,12 @@ import type { CodexProject, CodexThread } from './store.ts';
 import { appPermissionOverrides } from './permissions.ts';
 import { codexInput } from './input.ts';
 import type { StoredAttachment } from '../files/upload.ts';
+import { countLines, diffStats, relativeToProject, syntheticDiff } from './transcript.ts';
 
 export interface SendOptions { model?: string; effort?: string; attachments?: StoredAttachment[] }
 
+/** Windows paths compare without letter case; realpath may change only the drive or name case there. */
+export const samePath = (a: string, b: string, platform: string = process.platform) => platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 type Metadata = {
   id: string; cwd: string; title: string; status: string; writable: boolean;
@@ -44,14 +47,6 @@ function bounded(text: string) {
   return visible === text ? text : visible + '\n[显示已截断，请在本机查看完整内容]';
 }
 
-function diffStats(diff: string): { additions: number; deletions: number } {
-  let additions = 0, deletions = 0;
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) additions++;
-    else if (line.startsWith('-') && !line.startsWith('---')) deletions++;
-  }
-  return { additions, deletions };
-}
 function commandActions(value: unknown): CodexCommandAction[] | undefined {
   if (!Array.isArray(value) || !value.length) return undefined;
   const actions: CodexCommandAction[] = [];
@@ -89,13 +84,13 @@ function inputImages(content: unknown): { path?: string }[] {
 function millis(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value < 1e12 ? value * 1000 : value) : undefined;
 }
-export function publicItem(value: unknown, turnId: string): CodexMessage | null {
-  const row = publicItemBody(value, turnId);
+export function publicItem(value: unknown, turnId: string, cwd?: string): CodexMessage | null {
+  const row = publicItemBody(value, turnId, cwd);
   if (!row) return null;
   const item = object(value), startedAt = millis(item.startedAtMs), completedAt = millis(item.completedAtMs);
   return { ...row, ...(turnId && { turnId: turnId.slice(0, 200) }), ...(startedAt && { startedAt }), ...(completedAt && { completedAt }) };
 }
-function publicItemBody(value: unknown, turnId: string): CodexMessage | null {
+function publicItemBody(value: unknown, turnId: string, cwd?: string): CodexMessage | null {
   const item = object(value), key = requireString(item.id, '条目 ID', 200);
   const rowId = `${turnId}:${key}`;
   if (item.type === 'userMessage') {
@@ -130,11 +125,19 @@ function publicItemBody(value: unknown, turnId: string): CodexMessage | null {
   if (item.type === 'fileChange') {
     const status = display(item.status);
     const changes: CodexFileChangeSummary[] = list(item.changes).slice(0, 30).map(change => {
-      const diff = bounded(display(change.diff));
-      const { additions, deletions } = diffStats(diff);
+      const rawDiff = display(change.diff);
       const kindObj = change.kind && typeof change.kind === 'object' && !Array.isArray(change.kind) ? object(change.kind) : null;
       const kind = typeof change.kind === 'string' ? change.kind : kindObj ? display(kindObj.type) : '';
-      return { path: display(change.path), ...(kind && { kind }), diff, additions, deletions };
+      let { additions, deletions } = diffStats(rawDiff);
+      let diff: string;
+      if (additions === 0 && deletions === 0 && rawDiff.length > 0 && !/^@@ /m.test(rawDiff)) {
+        if (kind === 'add') { additions = countLines(rawDiff); diff = syntheticDiff(rawDiff, '+', 6000); }
+        else if (kind === 'delete') { deletions = countLines(rawDiff); diff = syntheticDiff(rawDiff, '-', 6000); }
+        else diff = bounded(rawDiff);
+      } else {
+        diff = bounded(rawDiff);
+      }
+      return { path: relativeToProject(display(change.path), cwd), ...(kind && { kind }), diff, additions, deletions };
     });
     const text = changes.map(change => `${change.path}\n${change.diff}`).join('\n');
     return { id: rowId, role: '文件修改', kind: 'fileChange', text: bounded(text), ...(status && { status }), changes };
@@ -186,7 +189,7 @@ export class CodexControl {
   detail = 'Codex app-server 正在连接';
 
   constructor(private home: string, private ids: string[], private changed: () => void,
-    factory: RpcFactory = events => new AppBridgeRpc(events)) {
+    factory: RpcFactory = events => new AppBridgeRpc(events), private onStatus?: (threadId: string, status: string) => void) {
     this.rpc = factory({
       notification: (method, params) => this.notification(method, params),
       request: (wireId, method, params) => { void this.serverRequest(wireId, method, params); },
@@ -205,7 +208,7 @@ export class CodexControl {
     try {
       const result = await this.rpc.connect();
       const serverHome = requireString(result.codexHome, 'app-server Codex Home', 8192);
-      if (!isAbsolute(serverHome) || await realpath(serverHome) !== await realpath(this.home)) throw new Error('app-server 的 Codex Home 与本机共享历史不一致');
+      if (!isAbsolute(serverHome) || !samePath(await realpath(serverHome), await realpath(this.home))) throw new Error('app-server 的 Codex Home 与本机共享历史不一致');
       if (this.closed || this.failed) return;
       this.available = true;
       this.detail = 'Codex 本机连接已验证 · 支持查看、继续会话、停止与审批';
@@ -218,22 +221,33 @@ export class CodexControl {
   private async project(cwd: string) {
     const project = this.projects.find(p => p.root === cwd && this.ids.includes(p.id));
     // Do not silently follow a project symlink changed since local authorization.
-    if (!project || !isAbsolute(cwd) || await realpath(cwd) !== cwd) throw new Error('会话已移出共享项目或项目路径发生变化');
+    if (!project || !isAbsolute(cwd) || !samePath(await realpath(cwd), cwd)) throw new Error('会话已移出共享项目或项目路径发生变化');
     return project;
+  }
+  private setThreadStatus(threadId: string, status: string) {
+    const cached = this.threads.get(threadId);
+    if (!cached || cached.status === status) return;
+    cached.status = status;
+    this.onStatus?.(threadId, status);
+  }
+  private parseThreadStatus(value: unknown): string {
+    const status = object(value);
+    if (!['idle', 'active', 'notLoaded', 'systemError'].includes(String(status.type))) throw new Error('app-server 会话状态不受支持');
+    const flags = status.type === 'active' && Array.isArray(status.activeFlags) ? status.activeFlags : [];
+    return flags.includes('waitingOnApproval') ? 'waitingOnApproval' : flags.includes('waitingOnUserInput') ? 'waitingOnUserInput' : String(status.type);
   }
   private async metadata(value: unknown): Promise<Metadata> {
     const thread = object(value), cwd = requireString(thread.cwd, '会话目录', 8192);
     const project = await this.project(cwd);
     if (thread.projectId != null && thread.projectId !== project.appProjectId) throw new Error('会话已移出共享项目');
     const status = object(thread.status);
-    if (!['idle', 'active', 'notLoaded', 'systemError'].includes(String(status.type))) throw new Error('app-server 会话状态不受支持');
-    const flags = status.type === 'active' && Array.isArray(status.activeFlags) ? status.activeFlags : [];
+    const parsedStatus = this.parseThreadStatus(status);
     const gitInfo = thread.gitInfo && typeof thread.gitInfo === 'object' && !Array.isArray(thread.gitInfo) ? object(thread.gitInfo) : null;
     const rawTime = typeof thread.recencyAt === 'number' && Number.isFinite(thread.recencyAt) ? thread.recencyAt
       : typeof thread.updatedAt === 'number' && Number.isFinite(thread.updatedAt) ? thread.updatedAt : undefined;
     const updatedAt = rawTime !== undefined && rawTime > 0 ? Math.trunc(rawTime < 1e12 ? rawTime * 1000 : rawTime) : undefined;
     return { id: id(thread.id), cwd, title: (display(thread.name) || display(thread.preview) || 'Codex 会话').slice(0, 256),
-      status: flags.includes('waitingOnApproval') ? 'waitingOnApproval' : flags.includes('waitingOnUserInput') ? 'waitingOnUserInput' : String(status.type),
+      status: parsedStatus,
       writable: thread.canAcceptDirectInput === true && ['idle', 'active', 'systemError'].includes(String(status.type)),
       model: typeof thread.model === 'string' && thread.model ? thread.model : null,
       reasoningEffort: typeof thread.reasoningEffort === 'string' && thread.reasoningEffort ? thread.reasoningEffort : null,
@@ -340,7 +354,7 @@ export class CodexControl {
       this.latestTurn(threadId),
     ]);
     const messages = list(result.data).reverse().flatMap(entry => {
-      const row = publicItem(entry.item, requireString(entry.turnId, '轮次 ID', 200)); return row ? [row] : [];
+      const row = publicItem(entry.item, requireString(entry.turnId, '轮次 ID', 200), thread.cwd); return row ? [row] : [];
     });
     if (!before) {
       const merged = new Map(messages.map(row => [row.id, row]));
@@ -353,8 +367,10 @@ export class CodexControl {
       ...(millis(turn.startedAt) && { startedAt: millis(turn.startedAt) }), ...(millis(turn.completedAt) && { completedAt: millis(turn.completedAt) }),
     } : null;
     const notice = this.notices.get(threadId) || (turn?.error ? display(object(turn.error).message) : '');
+    const runStatus = turnId && !['active', 'waitingOnApproval', 'waitingOnUserInput'].includes(thread.status) ? 'active' : thread.status;
+    this.setThreadStatus(threadId, runStatus);
     return {
-      messages, cursor: cursor(result.nextCursor), runStatus: thread.status, turnId, lastTurn,
+      messages, cursor: cursor(result.nextCursor), runStatus, turnId, lastTurn,
       requests: [...this.requests.values()].filter(r => r.threadId === threadId).map(r => r.view), notice,
       model: thread.model, reasoningEffort: thread.reasoningEffort, gitBranch: thread.gitBranch,
       tokenUsage: this.tokenUsage.get(threadId) ?? null,
@@ -510,6 +526,7 @@ export class CodexControl {
       if (options?.model) thread.model = options.model;
       if (options?.effort) thread.reasoningEffort = options.effort;
       this.unstarted.delete(threadId);
+      this.setThreadStatus(threadId, 'active');
     }
     return { accepted: true };
   }
@@ -524,7 +541,11 @@ export class CodexControl {
     const threadId = display(params.threadId);
     if (method === 'serverRequest/resolved') this.incoming.delete(params.requestId as RpcId);
     if (!this.threads.has(threadId)) return;
-    if (method === 'turn/started') { this.notices.delete(threadId); this.unstarted.delete(threadId); this.turnDiffs.delete(threadId); }
+    if (method === 'turn/started') { this.notices.delete(threadId); this.unstarted.delete(threadId); this.turnDiffs.delete(threadId); this.setThreadStatus(threadId, 'active'); }
+    if (method === 'thread/status/changed') {
+      try { this.setThreadStatus(threadId, this.parseThreadStatus(params.status)); } catch { /* ignore unsupported status */ }
+      return;
+    }
     if (method === 'serverRequest/resolved') for (const [key, request] of this.requests) {
       if (request.threadId === threadId && request.wireId === params.requestId) this.requests.delete(key);
     }
@@ -556,11 +577,12 @@ export class CodexControl {
       for (const [key, request] of this.requests) if (request.threadId === threadId && request.turnId === turn.id) this.requests.delete(key);
       this.live.delete(threadId);
       for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
+      this.setThreadStatus(threadId, 'idle');
     }
     const rows = this.live.get(threadId) || new Map<string, CodexMessage>();
     if (method === 'item/started' || method === 'item/completed') {
       const turnId = display(params.turnId), raw = object(params.item);
-      let row = publicItem(params.item, turnId);
+      let row = publicItem(params.item, turnId, this.threads.get(threadId)?.cwd);
       // A reasoning item without a public summary yet still shows that Codex is thinking.
       if (!row && raw.type === 'reasoning' && method === 'item/started' && typeof raw.id === 'string' && raw.id && raw.id.length <= 200) {
         row = { id: `${turnId}:${raw.id}`, role: '思考', kind: 'reasoning', text: '', turnId: turnId.slice(0, 200) };

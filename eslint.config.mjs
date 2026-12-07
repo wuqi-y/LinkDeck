@@ -3,7 +3,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default [
-  { ignores: ['node_modules/**', '.venv/**', '.client-data/**', 'dist/**'] },
+  { ignores: ['node_modules/**', '.venv/**', '.client-data/**', 'dist/**', 'release/**'] },
   js.configs.recommended,
   {
     files: ['**/*.{js,mjs,cjs}'],

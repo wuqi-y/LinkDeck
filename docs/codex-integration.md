@@ -27,12 +27,14 @@ Client 固定使用 App 直连（`app://`），不提供连接方式配置。旧
 
 ## 本机接入边界
 
-当前适配 macOS 的 `/Applications/ChatGPT.app` 或 `~/Applications/ChatGPT.app`，以及当前安装版本的私有 App 消息桥。启用按钮仅为本次启动设置：
+macOS 适配 `/Applications/ChatGPT.app` 或 `~/Applications/ChatGPT.app`。Windows 依次使用 `CODEX_APP_PATH`（Codex.exe / ChatGPT.exe 的绝对路径）、正在运行的唯一 App 进程，以及 `%LOCALAPPDATA%\Programs\Codex`、`%LOCALAPPDATA%\Programs\ChatGPT` 等官网安装位置；Microsoft Store 版位于受保护的 `WindowsApps` 目录，无法带参数重启，Client 在退出 App 之前就报错并给出手动启动命令。两个平台都依赖当前安装版本的私有 App 消息桥。启用按钮仅为本次启动设置：
 
 - `CODEX_APP_SERVER_FORCE_CLI=1`、空 `CODEX_APP_SERVER_WS_URL`、`CODEX_APP_SERVER_USE_LOCAL_DAEMON=0`、空 `CODEX_CLI_PATH`、Client 的 `CODEX_HOME`。
 - `--remote-debugging-address=127.0.0.1 --remote-debugging-port=0`：随机选择本机端口。
 
 控制入口具有 App 调试权限，不能映射到公网或其他机器。发现时核对 `~/Library/Application Support/Codex/DevToolsActivePort` 的属主、文件及目录权限，并通过 lsof / 进程表核对当前用户的 App 进程、唯一监听者和回环地址。App 启动的辅助进程（如 Codex Computer Use）会继承同一个监听 socket，只有内核 socket 相同且进程属于该 App 进程树时才放行，其他监听者一律拒绝。只连接一个 `app://-/` 主窗口，排除浏览器网页和辅助窗口。多个主窗口时明确报错，请关闭多余窗口后重连。
+
+Windows 没有 POSIX 属主和权限位：`DevToolsActivePort` 从 `CODEX_APP_DATA_DIR`、`%APPDATA%\Codex`、`%APPDATA%\ChatGPT` 或 Store 包的 `LocalCache\Roaming` 中查找，只校验它是当前用户目录里的普通文件（非符号链接、不超过 1 KiB）。监听者通过 `netstat -ano` 和进程表核对：端口只能由一个 App 进程监听，且只在 `127.0.0.1` / `[::1]` 上。旧共享后台的 Unix socket 诊断不支持 Windows。
 
 App 完全退出后普通启动可能不带调试参数，需要再次启用。只开启远程授权不会启动 App。状态检查只读文件和进程，不进行模型后台初始化。旧调试端口未监听显示未启用；端口被其他程序占用、非回环监听或权限异常均拒绝连接。
 

@@ -2,7 +2,7 @@
 
 /** A random ID a browser keeps in localStorage; 128 bits as lowercase hex. */
 export const BROWSER_ID_PATTERN = /^[0-9a-f]{32}$/;
-/** Hash of stable browser traits; survives clearing site data, but identical phones can share it. */
+/** Hash of traits stable across private windows; survives clearing site data, but identical phones can share it. */
 export const FINGERPRINT_PATTERN = /^[0-9a-f]{16}$/;
 export const MAX_BLOCK_ENTRIES = 200;
 /** Longest temporary lockout after a kick: 30 days. */
@@ -34,7 +34,7 @@ export interface BlockRule { browserId: string; fingerprint: string | null; expi
 /** A blocked browser as the Client stores and shows it. */
 export interface BlockEntry {
   id: string; browserId: string;
-  /** Also matched when set, so clearing site data does not get around the block. */
+  /** Also matched when set, so a private window or cleared site data does not get around the block. */
   fingerprint: string | null;
   label: string; ip: string; createdAt: number;
   /** null blocks until removed; a time ends a temporary lockout after a kick. */

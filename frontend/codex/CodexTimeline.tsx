@@ -9,7 +9,8 @@ import { decodeFileHref, isLocalFile } from '../renderers/file-links.ts';
 import { citationOpen } from './file-citation.ts';
 import {
   buildTurns, explorationLines, groupIcon, groupSummary, isExploration, isGroupable, liveHeader,
-  rowKind, splitMentionedFiles, thoughtLabel, workedForLabel, type ActivityIcon, type Entry, type LiveHeader, type TurnView,
+  rowKind, splitMentionedFiles, thoughtLabel, workedForLabel, type ActivityIcon, type Entry, type LiveHeader,
+  type TurnFileEdit, type TurnView,
 } from './timeline-model.ts';
 
 export type OpenFile = (path: string, view?: 'file' | 'diff' | 'preview') => void;
@@ -400,13 +401,131 @@ function UserMessage({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: Open
   );
 }
 
-function AssistantMessage({ row, final, onOpenFile }: { row: CodexMessage; final: boolean; onOpenFile?: OpenFile }) {
+const COLLAPSED_EDIT_FILES = 3;
+
+function TurnEditsCard({ edits, onOpenFile }: { edits: TurnFileEdit[]; onOpenFile?: OpenFile }) {
+  const [showAllFiles, setShowAllFiles] = useState(false);
+  const [openPaths, setOpenPaths] = useState<Set<string>>(() => new Set());
+
+  const totalAdd = edits.reduce((sum, e) => sum + e.additions, 0);
+  const totalDel = edits.reduce((sum, e) => sum + e.deletions, 0);
+  const canCollapse = edits.length > COLLAPSED_EDIT_FILES;
+  const visible = canCollapse && !showAllFiles ? edits.slice(0, COLLAPSED_EDIT_FILES) : edits;
+  const allExpanded = edits.length > 0 && edits.every(e => openPaths.has(e.path));
+
+  const toggleViewAll = () => {
+    if (allExpanded) {
+      setOpenPaths(new Set());
+    } else {
+      setShowAllFiles(true);
+      setOpenPaths(new Set(edits.map(e => e.path)));
+    }
+  };
+
+  const togglePath = (path: string) => {
+    setOpenPaths(previous => {
+      const next = new Set(previous);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  return (
+    <section className="cx-edits-card" aria-label={`已编辑 ${edits.length} 个文件`}>
+      <div className="cx-edits-head">
+        <div className="cx-edits-lead">
+          <span className="cx-edits-icon" aria-hidden="true">
+            <Icon name="diff" size={16} />
+          </span>
+          <div className="cx-edits-meta">
+            <div className="cx-edits-title">已编辑 {edits.length} 个文件</div>
+            <div className="cx-edits-stats">
+              <span className="cx-stat-add">+{totalAdd}</span>
+              <span className="cx-stat-del">-{totalDel}</span>
+            </div>
+          </div>
+        </div>
+        <div className="cx-edits-actions">
+          <button type="button" className="cx-edits-btn" aria-expanded={allExpanded} onClick={toggleViewAll}>
+            {allExpanded ? '收起变更' : '查看变更'}
+          </button>
+        </div>
+      </div>
+
+      <ul className="cx-edits-list">
+        {visible.map(file => {
+          const isOpen = openPaths.has(file.path);
+          return (
+            <li key={file.path} className="cx-edits-item">
+              <button
+                type="button"
+                className={`cx-edits-row${isOpen ? ' open' : ''}`}
+                aria-expanded={isOpen}
+                title={file.path}
+                onClick={() => togglePath(file.path)}
+              >
+                <span className="cx-edits-path">
+                  {file.dir && <span className="cx-edits-dir">{file.dir}</span>}
+                  <span className="cx-edits-base">{file.name}</span>
+                </span>
+                <span className="cx-diff-stats">
+                  <span className="cx-stat-add">+{file.additions}</span>
+                  <span className="cx-stat-del">-{file.deletions}</span>
+                </span>
+              </button>
+              {isOpen && (
+                <div className="cx-edits-diff">
+                  <div className="cx-diff-head">
+                    <span className="cx-diff-path" title={file.path}>{file.path}</span>
+                    {onOpenFile && (
+                      <div className="cx-edits-diff-actions">
+                        <button type="button" className="cx-diff-open-btn" onClick={() => onOpenFile(file.path, 'file')}>
+                          打开文件
+                        </button>
+                        <button type="button" className="cx-diff-open-btn" onClick={() => onOpenFile(file.path, 'diff')}>
+                          查看完整 Diff
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {!file.diff ? (
+                    <p className="cx-diff-empty">无文本差异内容</p>
+                  ) : file.diff.length > MAX_DIFF_PREVIEW ? (
+                    <p className="cx-diff-empty">Diff 过大，无法预览</p>
+                  ) : (
+                    <div className="cx-diff-body"><DiffLines diff={file.diff} /></div>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      {canCollapse && (
+        <button
+          type="button"
+          className="cx-edits-toggle"
+          aria-expanded={showAllFiles}
+          onClick={() => setShowAllFiles(v => !v)}
+        >
+          <span>{showAllFiles ? '收起文件' : `展开全部 ${edits.length} 个文件`}</span>
+          <Icon name="chevron" size={12} className={`cx-edits-chevron${showAllFiles ? ' open' : ''}`} />
+        </button>
+      )}
+    </section>
+  );
+}
+
+function AssistantMessage({ row, final, onOpenFile, after }: { row: CodexMessage; final: boolean; onOpenFile?: OpenFile; after?: ReactNode }) {
   const streaming = running(row);
   const text = useSmoothText(row.text, streaming);
   return (
     <article className={`cx-msg cx-msg-assistant${final ? ' final' : ''}${streaming ? ' streaming' : ''}`}>
       <strong className="sr-only">Codex</strong>
       <Markdown text={text} onOpenFile={onOpenFile} />
+      {after}
       {final && !streaming && <div className="cx-msg-actions"><CopyButton text={row.text} /></div>}
     </article>
   );
@@ -469,6 +588,8 @@ function TurnBlock({ turn, now, onOpenFile }: { turn: TurnView; now: number; onO
   ));
   // Without an activity group to carry it, the live status sits below the work.
   const status = turn.running && !turn.final && !owner ? turn.thinking || '正在思考' : null;
+  const showEdits = !turn.running && turn.edits.length > 0 && ((Boolean(turn.final) && !running(turn.final!)) || turn.stopped);
+  const editsCard = showEdits ? <TurnEditsCard edits={turn.edits} onOpenFile={onOpenFile} /> : undefined;
   return (
     <section className="cx-turn" data-running={turn.running || undefined}>
       {turn.lead.map(row => <UserMessage key={row.id} row={row} onOpenFile={onOpenFile} />)}
@@ -480,7 +601,7 @@ function TurnBlock({ turn, now, onOpenFile }: { turn: TurnView; now: number; onO
         work.length > 0 && <div className="cx-work">{work}</div>
       )}
       {status && <div className={`cx-live-status${turn.thinking ? ' now' : ''}`} role="status"><Shimmer>{status}</Shimmer></div>}
-      {turn.final && <AssistantMessage row={turn.final} final onOpenFile={onOpenFile} />}
+      {turn.final ? <AssistantMessage row={turn.final} final onOpenFile={onOpenFile} after={editsCard} /> : editsCard}
     </section>
   );
 }

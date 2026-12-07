@@ -7,13 +7,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const sidecarId = 'remote-ssh-sessions';
-const script = fileURLToPath(new URL('./sidecar/main.ts', import.meta.url));
+declare const __CLIENT_BUILD__: boolean | undefined;
+const packaged = typeof __CLIENT_BUILD__ !== 'undefined' && __CLIENT_BUILD__;
+// The external supervisor needs a real JS file, outside app.asar, with no TS loader.
+const script = packaged ? join(process.resourcesPath, 'agy-sidecar.mjs') : fileURLToPath(new URL('./sidecar/main.ts', import.meta.url));
 const revisionKey = 'REMOTE_SSH_SESSIONS_REVISION';
 
 async function sidecarRevision() {
   const files = ['./sidecar/main.ts', './sidecar/message.ts', './sidecar/queue.ts', './sidecar/ipc.ts', './sidecar/media.ts',
     './trajectory.ts', './transcript.ts', '../../shared/agy.ts', '../../shared/agent-policy.ts', '../../shared/attachments.ts', '../../shared/file-types.ts', '../../shared/protocol.ts', '../../shared/errors.ts', './types.ts'];
-  const sources = await Promise.all(files.map(file => readFile(new URL(file, import.meta.url))));
+  const sources = packaged ? [await readFile(script)] : await Promise.all(files.map(file => readFile(new URL(file, import.meta.url))));
   const hash = createHash('sha256');
   for (const source of sources) hash.update(source).update('\0');
   return hash.digest('hex');
@@ -51,6 +54,17 @@ export async function sessionsEnabled(dir: string) {
   return (await settings(dir)).enabled;
 }
 
+/** Windows refuses to replace a file another process (Antigravity's watcher, an antivirus scan) has open; that clears within moments. */
+export async function replaceFile(source: string, target: string, platform = process.platform, move = rename, attempts = 5) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await move(source, target); }
+    catch (error) {
+      if (platform !== 'win32' || attempt >= attempts || !['EPERM', 'EBUSY', 'EACCES'].includes(errorCode(error) || '')) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50 * attempt));
+    }
+  }
+}
+
 async function replaceJson(file: string, previous: string | null, value: unknown) {
   // Follow an existing configuration symlink; publish complete documents on the same filesystem.
   const target = previous === null ? file : await realpath(file);
@@ -61,7 +75,7 @@ async function replaceJson(file: string, previous: string | null, value: unknown
     if (previous === null) await link(temporary, target);
     else {
       if (await contents(target) !== previous) throw new Error('Antigravity 配置已被修改，请重试');
-      await rename(temporary, target);
+      await replaceFile(temporary, target);
     }
   } finally { await rm(temporary, { force: true }); }
 }
@@ -70,14 +84,14 @@ export async function installSidecar(dir: string) {
   const file = join(dir, 'sidecars', sidecarId, 'sidecar.json');
   const manifest: { display_name: string; description: string; command: string; args: string[]; restart_policy: string; env?: Record<string, string> } = {
     display_name: 'Remote SSH Sessions', description: '从手机新建或继续本机项目会话',
-    command: process.execPath, args: ['--import', import.meta.resolve('tsx'), script], restart_policy: 'always',
+    command: process.execPath, args: packaged ? [script] : ['--import', import.meta.resolve('tsx'), script], restart_policy: 'always',
     // Antigravity watches the manifest, while source edits alone leave the old
     // process alive. A content revision lets its supervisor reload enabled code.
     env: { [revisionKey]: await sidecarRevision() },
   };
   // A direct Electron launch must run this entry as Node, without opening another Client window.
   if (process.versions.electron) {
-    if (process.env.REMOTE_SSH_NODE) manifest.command = process.env.REMOTE_SSH_NODE;
+    if (!packaged && process.env.REMOTE_SSH_NODE) manifest.command = process.env.REMOTE_SSH_NODE;
     else manifest.env!.ELECTRON_RUN_AS_NODE = '1';
   }
   const source = await contents(file);

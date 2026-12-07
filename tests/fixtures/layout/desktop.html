@@ -44,7 +44,7 @@
             <rect x="3" y="4" width="18" height="16" rx="3"></rect>
             <path d="m7.5 10 3 2.5-3 2.5M12.5 15h4"></path>
           </svg>
-          <span class="nav-label">iTerm2</span>
+          <span id="nav-terminal-label" class="nav-label">iTerm2</span>
           <span id="session-count" class="tab-chip">0</span>
         </button>
         <button type="button" id="tab-access" class="channel-tab" role="tab" data-tab="access" aria-selected="false" aria-controls="panel-access"><svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6Z"></path><path d="m9 12 2 2 4-4"></path></svg><span class="nav-label">远程访问</span><span id="access-tab-count" class="tab-chip">0</span></button>
@@ -108,7 +108,7 @@
               <div class="pipe-sources">
                 <div id="node-iterm" class="pipe-node pipe-source">
                   <span class="pipe-dot"></span>
-                  <span class="pipe-title">iTerm2</span>
+                  <span id="pipe-terminal-title" class="pipe-title">iTerm2</span>
                 </div>
                 <div id="node-agent" class="pipe-node pipe-source">
                   <span class="pipe-dot"></span>
@@ -175,8 +175,8 @@
                     </svg>
                   </span>
                   <div>
-                    <h3>iTerm2</h3>
-                    <small>窗口、标签页与分屏</small>
+                    <h3 id="overview-term-title">iTerm2</h3>
+                    <small id="overview-term-subtitle">窗口、标签页与分屏</small>
                   </div>
                 </div>
                 <span id="overview-term-pill" class="status-pill">未连接</span>
@@ -221,7 +221,7 @@
                 Antigravity Agent
                 <em>已接入</em>
               </span>
-              <span class="adapter-pill is-ready">
+              <span id="adapter-terminal" class="adapter-pill is-ready">
                 <i class="adapter-dot" aria-hidden="true"></i>
                 iTerm2
                 <em>已接入</em>
@@ -415,7 +415,7 @@
             </div>
           </div>
         </section>
-        <section id="panel-access" class="workspace-panel" role="tabpanel" aria-labelledby="tab-access" hidden=""><div class="panel-card"><div class="panel-card-head"><div class="panel-card-title"><h3>正在远程访问的浏览器</h3><span id="access-web-count" class="count-chip">0</span></div></div><p class="panel-card-note">同一浏览器的多个标签页合并为一项。浏览器、系统和屏幕由对方页面上报，仅用于识别；IP 由中转服务记录。</p><div id="access-webs" class="web-list" aria-live="polite"><div class="empty-panel"><h3>暂无远程访问</h3><p>有浏览器用本机设备 ID 和访问密码进入工作区后，会显示在这里。</p></div></div></div><div class="panel-card"><div class="panel-card-head"><div class="panel-card-title"><h3>黑名单与禁止重连</h3><span id="access-block-count" class="count-chip">0</span></div></div><p class="panel-card-note">列表中的浏览器即使知道访问密码也无法连接本机。对方换用其他浏览器、无痕窗口或清除浏览器数据后可能识别不到，必要时请同时修改访问密码。</p><div id="access-blocklist" class="web-list"><p class="web-list-empty">黑名单为空</p></div></div><p id="access-status" class="panel-card-note" role="status"></p></section>
+        <section id="panel-access" class="workspace-panel" role="tabpanel" aria-labelledby="tab-access" hidden=""><div class="panel-card"><div class="panel-card-head"><div class="panel-card-title"><h3>正在远程访问的浏览器</h3><span id="access-web-count" class="count-chip">0</span></div></div><p class="panel-card-note">同一浏览器的多个标签页合并为一项。浏览器、系统和屏幕由对方页面上报，仅用于识别；IP 由中转服务记录。</p><div id="access-webs" class="web-list" aria-live="polite"><div class="empty-panel"><h3>暂无远程访问</h3><p>有浏览器用本机设备 ID 和访问密码进入工作区后，会显示在这里。</p></div></div></div><div class="panel-card"><div class="panel-card-head"><div class="panel-card-title"><h3>黑名单与禁止重连</h3><span id="access-block-count" class="count-chip">0</span></div></div><p class="panel-card-note">列表中的浏览器即使知道访问密码也无法连接本机。拉黑默认同时按浏览器指纹拦截，无痕窗口和清除数据后仍能识别；对方换用其他浏览器后识别不到，必要时请同时修改访问密码。</p><div id="access-blocklist" class="web-list"><p class="web-list-empty">黑名单为空</p></div></div><p id="access-status" class="panel-card-note" role="status"></p></section>
         <section id="panel-connection" class="workspace-panel" role="tabpanel" aria-labelledby="tab-connection" hidden="">
           <form id="connect-form" class="connect-card">
             <div class="card-title-row">
@@ -471,10 +471,10 @@
           <details class="help-card" open="">
             <summary>快速上手与快捷键</summary>
             <ol>
-              <li><strong>iTerm2 同步</strong>：打开 iTerm2 → Settings → General → Magic，启用 Python API。</li>
+              <li id="tip-terminal"><strong>iTerm2 同步</strong>：打开 iTerm2 → Settings → General → Magic，启用 Python API。</li>
               <li><strong>Agent 协作</strong>：在左侧「Agent」页签勾选共享项目或插件，并按需开启手机端新建/续聊。</li>
               <li><strong>远程接入</strong>：手机或浏览器访问中转服务地址，点「添加客户端」，填写「总览」中的设备 ID 和访问密码。</li>
-              <li>快捷键：<kbd class="kbd">⌘/Ctrl+B</kbd> 收起侧边栏、<kbd class="kbd">⌘/Ctrl+1~5</kbd> 切页、<kbd class="kbd">⌘/Ctrl+↵</kbd> 连接、<kbd class="kbd">⌘/Ctrl+K</kbd> 搜 iTerm2、<kbd class="kbd">⌘/Ctrl+⇧+R</kbd> 重连 iTerm2。</li>
+              <li>快捷键：<kbd class="kbd">⌘/Ctrl+B</kbd> 收起侧边栏、<kbd class="kbd">⌘/Ctrl+1~5</kbd> 切页、<kbd class="kbd">⌘/Ctrl+↵</kbd> 连接、<kbd class="kbd">⌘/Ctrl+K</kbd> 搜会话、<kbd class="kbd">⌘/Ctrl+⇧+R</kbd> 重连终端。</li>
             </ol>
           </details>
         </section>

@@ -1,20 +1,38 @@
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { relative, isAbsolute, sep, resolve } from 'node:path';
-export interface HistoryRow { offset: number; role: string; text: string; at?: number }
+import type { CodexFileChangeSummary } from '../../shared/codex.ts';
+export interface HistoryRow {
+  offset: number;
+  role: string;
+  text: string;
+  at?: number;
+  kind?: string;
+  turnId?: string;
+  phase?: 'commentary' | 'final_answer';
+  changes?: CodexFileChangeSummary[];
+}
 const PAGE_BYTES = 96 * 1024;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
+
+/** Windows paths compare without case: realpath returns the stored case, the caller may use another. */
+export function samePath(a: string, b: string, platform = process.platform) {
+  return platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 
 /** Cursor units are bytes, so older pages remain stable as a live log grows. */
 export async function readJsonlPage<Row extends { offset: number | string; role: string }>(root: string, file: string, args: { before?: number; version?: string }, row: (value: unknown, offset: number) => Row | null | undefined | '' | 0, validate?: (metadata: unknown) => void) {
   const base = await realpath(root), target = await realpath(file);
   const rel = relative(resolve(root), resolve(file));
-  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || target !== resolve(base, rel)) throw new Error('会话记录路径异常：超出允许目录或包含符号链接');
+  // path.relative treats a leading `/` as absolute on Windows, so a junction to a
+  // UNC path would pass the relative check; the prefix check rejects it.
+  const rootPrefix = base.endsWith(sep) ? base : base + sep;
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || !samePath(target, resolve(base, rel)) || !samePath(target.slice(0, rootPrefix.length), rootPrefix)) throw new Error('会话记录路径异常：超出允许目录或包含符号链接');
   const fd = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = await fd.stat();
     if (!stat.isFile()) throw new Error('会话记录不是普通文件');
-    if (await realpath(file) !== target) throw new Error('会话记录路径在读取时发生变化');
+    if (!samePath(await realpath(file), target)) throw new Error('会话记录路径在读取时发生变化');
     if (validate) {
       let size = Math.min(stat.size, 64 * 1024);
       for (;;) {

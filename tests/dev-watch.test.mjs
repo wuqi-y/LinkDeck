@@ -24,7 +24,7 @@ for (const [command, entry, source] of [
     }
     await mkdir(join(cwd, 'scripts'), { recursive: true });
     await symlink(new URL('../node_modules', import.meta.url), join(cwd, 'node_modules'));
-    for (const dir of ['client/agy', 'client/agents', 'client/codex', 'client/files', 'client/storage']) await mkdir(join(cwd, dir), { recursive: true });
+    for (const dir of ['client/agy', 'client/agents', 'client/codex', 'client/files', 'client/storage', 'client/terminal']) await mkdir(join(cwd, dir), { recursive: true });
     await copyFile(new URL('../scripts/dev-env.ts', import.meta.url), join(cwd, 'scripts/dev-env.ts'));
     await copyFile(new URL('../scripts/dev-watch.ts', import.meta.url), join(cwd, 'scripts/dev-watch.ts'));
     await copyFile(new URL('../shared/errors.ts', import.meta.url), join(cwd, 'shared/errors.ts'));

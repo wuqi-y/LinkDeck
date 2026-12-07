@@ -78,7 +78,7 @@ function launchOptions(plugin: Plugin, config: ServerConfig, dir: string, data: 
   if (command === 'node') {
     command = process.execPath;
     if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
-  } else if (command.includes('/') && !isAbsolute(command)) command = resolve(cwd, command);
+  } else if (/[\\/]/.test(command) && !isAbsolute(command)) command = resolve(cwd, command);
   return { cwd, command, args: (config.args || []).map(expand), env, stderr: 'ignore' };
 }
 

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm, symlink, rename, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexProjects, codexThreads, codexHistory, codexProjectId } from '../client/codex/store.ts';
+import { codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, CODEX_ROLLOUT_STALE_MS } from '../client/codex/store.ts';
 import { codexRow } from '../client/codex/transcript.ts';
 import { CodexHost } from '../client/codex/host.ts';
 const a = '12345678-1234-1234-1234-123456789abc', b = '22345678-1234-1234-1234-123456789abc';
@@ -414,4 +414,157 @@ test('thread titles follow the App: its own name first, else the request without
   assert.equal(await title(), '修复截图里的报错');
   f.change('UPDATE threads SET name = ?, title = ? WHERE id = ?', '  ', '# Files mentioned by the user:\n\n## shot.png: /tmp/shot.png\n\n## My request:\n', a);
   assert.equal(await title(), 'shot.png');
+});
+
+test('read-only host detects active rollout turns across large tails, ignores false message markers, and clears on completion or abort', async t => {
+  const f = await fixture(t), events = [];
+  await appendFile(f.path(a), JSON.stringify({ type: 'event_msg', timestamp: '2026-12-07T04:14:13.147Z', payload: { type: 'task_started', turn_id: 'turn-1' } }) + '\n');
+  // Pad > 16 KB after task_started and include literal "task_complete" inside a response_item to verify JSON event_msg parsing.
+  const pad = Array.from({ length: 80 }, (_, i) => JSON.stringify({
+    type: 'response_item',
+    payload: { type: 'message', role: 'assistant', content: `output ${i} task_complete ${'x'.repeat(250)}` },
+  })).join('\n') + '\n';
+  await appendFile(f.path(a), pad);
+
+  const host = new CodexHost([f.id], e => events.push(e), () => {}, f.home);
+  t.after(() => host.close());
+  await host.start();
+  const latestItem = () => events.filter(e => e.type === 'agent-catalog').at(-1).items.find(i => i.id === a);
+  assert.equal(latestItem().runStatus, 'active');
+
+  await appendFile(f.path(a), JSON.stringify({ type: 'event_msg', timestamp: '2026-12-07T04:15:00.000Z', payload: { type: 'task_complete', turn_id: 'turn-1' } }) + '\n');
+  await host.poll();
+  assert.equal(latestItem().runStatus, undefined);
+
+  await appendFile(f.path(a), JSON.stringify({ type: 'event_msg', timestamp: '2026-12-07T04:16:00.000Z', payload: { type: 'task_started', turn_id: 'turn-2' } }) + '\n');
+  await host.poll();
+  assert.equal(latestItem().runStatus, 'active');
+
+  await appendFile(f.path(a), JSON.stringify({ type: 'event_msg', timestamp: '2026-12-07T04:16:10.000Z', payload: { type: 'turn_aborted', turn_id: 'turn-2' } }) + '\n');
+  await host.poll();
+  assert.equal(latestItem().runStatus, undefined);
+
+  // Stale unclosed task_started and symlinked rollout files must safely return false.
+  await appendFile(f.path(a), JSON.stringify({ type: 'event_msg', timestamp: '2026-12-07T04:17:00.000Z', payload: { type: 'task_started', turn_id: 'turn-3' } }) + '\n');
+  const cache = new Map();
+  assert.equal(await codexRolloutActive(f.home, { id: a, rollout: f.path(a) }, cache), true);
+  assert.equal(await codexRolloutActive(f.home, { id: a, rollout: f.path(a) }, cache, { now: Date.now() + CODEX_ROLLOUT_STALE_MS + 1000 }), false);
+
+  await rm(f.path(a));
+  await symlink(f.path(b), f.path(a));
+  await host.poll();
+  assert.equal(latestItem().runStatus, undefined);
+});
+
+test('writable host updates catalog runStatus immediately on turn/started, turn/completed, and turn/start', async t => {
+  const f = await fixture(t), root = await realpath(f.root), sharedId = codexProjectId(root), events = [];
+  f.change('UPDATE threads SET cwd = ? WHERE id = ?', root, a);
+  const metadata = new Map([[a, { id: a, cwd: root, projectId: 'app-one', name: 'Live', status: { type: 'idle' }, canAcceptDirectInput: true }]]);
+  let callbacks;
+  const host = new CodexHost([sharedId], e => events.push(e), () => {}, f.home, { codexWriteEnabled: true }, cb => {
+    callbacks = cb;
+    return {
+      connect: async () => ({ codexHome: f.home }),
+      close() {},
+      respond() {},
+      reject() {},
+      request: async method => {
+        if (method === 'thread/loaded/list') return { data: [a], nextCursor: null };
+        if (method === 'thread/read' || method === 'thread/resume') return { thread: metadata.get(a) };
+        if (method === 'thread/turns/list' || method === 'thread/items/list') return { data: [], nextCursor: null };
+        if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress' } };
+        throw new Error('unexpected ' + method);
+      },
+    };
+  });
+  t.after(() => host.close());
+  await host.start();
+  const item = () => events.filter(e => e.type === 'agent-catalog').at(-1).items.find(i => i.id === a);
+  assert.equal(item().runStatus, 'idle');
+
+  const countBefore = events.filter(e => e.type === 'agent-catalog').length;
+  callbacks.notification('turn/started', { threadId: a, turn: { id: 'turn-0', status: 'inProgress' } });
+  assert.equal(events.filter(e => e.type === 'agent-catalog').length, countBefore + 1);
+  assert.equal(item().runStatus, 'active');
+
+  callbacks.notification('turn/completed', { threadId: a, turn: { id: 'turn-0', status: 'completed' } });
+  assert.equal(item().runStatus, 'idle');
+
+  await host.handle({ requestId: 'msg', sessionId: a, op: 'message', args: { text: 'run task' } });
+  assert.equal(item().runStatus, 'active');
+});
+
+test('codexRow and codexHistory parse FileChange add, update, and delete entries with relative paths and accurate counts', async t => {
+  const f = await fixture(t);
+  const [thread] = await codexThreads(f.home, [f.id]);
+  const addedContent = Array.from({ length: 49 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
+  const deletedContent = 'old1\nold2\n';
+  const updatedDiff = '@@ -10,3 +10,4 @@\n context\n-removed\n+added 1\n+added 2\n';
+  const turnId = 'turn-fc-1';
+
+  await appendFile(f.path(a), [
+    {
+      type: 'event_msg',
+      timestamp: '2026-12-07T04:20:00Z',
+      payload: {
+        type: 'item_completed',
+        turn_id: turnId,
+        item: {
+          type: 'FileChange',
+          status: 'completed',
+          changes: {
+            [join(f.root, '.github/workflows/build-client.yml')]: { type: 'add', content: addedContent },
+            [join(f.root, 'README.md')]: { type: 'update', unified_diff: updatedDiff, move_path: null },
+            [join(f.root, 'docs/old.md')]: { type: 'delete', content: deletedContent },
+          },
+        },
+      },
+    },
+    {
+      type: 'event_msg',
+      timestamp: '2026-12-07T04:20:01Z',
+      payload: {
+        type: 'item_completed',
+        turn_id: turnId,
+        item: {
+          type: 'FileChange',
+          status: 'declined',
+          changes: { [join(f.root, 'ignored.txt')]: { type: 'add', content: 'x\n' } },
+        },
+      },
+    },
+    {
+      type: 'event_msg',
+      timestamp: '2026-12-07T04:20:02Z',
+      payload: {
+        type: 'item_completed',
+        turn_id: turnId,
+        item: { type: 'AgentMessage', phase: 'final_answer', content: [{ type: 'Text', text: '已更新文件' }] },
+      },
+    },
+  ].map(JSON.stringify).join('\n') + '\n');
+
+  const page = await codexHistory(f.home, thread, {});
+  const fc = page.messages.find(m => m.kind === 'fileChange');
+  assert.ok(fc);
+  assert.equal(fc.turnId, turnId);
+  assert.deepEqual(
+    fc.changes.map(c => ({ path: c.path, kind: c.kind, additions: c.additions, deletions: c.deletions })),
+    [
+      { path: '.github/workflows/build-client.yml', kind: 'add', additions: 49, deletions: 0 },
+      { path: 'README.md', kind: 'update', additions: 2, deletions: 1 },
+      { path: 'docs/old.md', kind: 'delete', additions: 0, deletions: 2 },
+    ],
+  );
+  assert.match(fc.changes[0].diff, /^@@ -0,0 \+1,49 @@/);
+  assert.equal(page.messages.some(m => m.text.includes('ignored.txt')), false);
+  const answer = page.messages.at(-1);
+  assert.equal(answer.turnId, turnId);
+  assert.equal(answer.phase, 'final_answer');
+
+  // Legacy mode ignores FileChange events.
+  assert.equal(codexRow({
+    type: 'event_msg',
+    payload: { type: 'item_completed', item: { type: 'FileChange', changes: { 'a.txt': { type: 'add', content: 'hi\n' } } } },
+  }, 0, 'legacy', f.root), null);
 });

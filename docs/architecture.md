@@ -1,6 +1,6 @@
 # 多 Agent 架构与维护边界
 
-应用运行时代码统一使用严格 TypeScript。Web 的终端、Antigravity、多 Agent 工作台，以及 Electron 配置页面，统一由 React + React Router + Zustand 管理。Python iTerm2 桥接保留其原生实现；Electron 的极小 ESM 引导文件、PM2/ESLint 配置和 Node 测试仍使用 JavaScript。
+应用运行时代码统一使用严格 TypeScript。Web 的终端、Antigravity、多 Agent 工作台，以及 Electron 配置页面，统一由 React + React Router + Zustand 管理。Python iTerm2 桥接（仅 macOS）保留其原生实现；Electron 的极小 ESM 引导文件、PM2/ESLint 配置和 Node 测试仍使用 JavaScript。
 
 ## 页面、状态与渲染
 
@@ -26,7 +26,7 @@ Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 H
 - Web 升级只校验同源，页面初始没有任何设备权限。页面发送 `{type:'auth', devices:[{deviceId,password}]}` 替换自己的整套凭据，Server 对每台设备回复 `auth-result`（`ok` / `offline` / `denied` / `locked`）。目录按页面过滤，只含已验证的设备；`attach` 和后续操作要求设备在该页面的授权集合中。验证期间收到的消息排在验证之后处理。
 - 页面持有的密码只在 socket 生命周期内存于 Server 内存，用于设备重新上线或修改密码后复核。`server/auth.ts` 的 `AttemptGuard` 按 IP 限制验证次数，并按 IP 和设备分别计算错误次数；曾验证通过、因所有者改密而失效的密码不计入错误。
 - 每次 `auth` 必须带 `browser: {id, fingerprint, info}`（`frontend/state/browser.ts`：localStorage 中的随机 128 位 ID，加稳定特征的 64 位哈希）。带 `probe: true` 的连接（首页与添加设备时的验证）只得到 `auth-result`，不进入授权集合、不收目录，也不出现在设备所有者的列表中。
-- Server 按设备汇总已授权、非 probe 的页面（同一 Web ID 合并），在变化时向 Client 发送 `{type:'webs'}`，含浏览器信息、Server 记录的 IP、连接时间与正在查看的会话。Client 发送 `kick`（断开该 Web ID 的所有页面，状态 `kicked`）或 `blocklist`（整表替换，条目为 Web ID、可选指纹和 `expiresIn`；匹配的页面状态 `blocked`）。两者都删除页面持有的该设备密码，之后须重新验证；不计入错误次数。黑名单也随 `hello` 发送，设备重新上线时不会先放行被拉黑的页面。Client 把黑名单保存在 `config.json` 的 `webBlocklist`，临时条目按到期时间清理。
+- Server 按设备汇总已授权、非 probe 的页面（同一 Web ID 合并），在变化时向 Client 发送 `{type:'webs'}`，含浏览器信息、Server 记录的 IP、连接时间与正在查看的会话。Client 发送 `kick`（断开该 Web ID 的所有页面，状态 `kicked`）或 `blocklist`（整表替换，条目为 Web ID、可选指纹和 `expiresIn`；匹配的页面状态 `blocked`）。两者都删除页面持有的该设备密码，之后须重新验证；不计入错误次数。黑名单也随 `hello` 发送，设备重新上线时不会先放行被拉黑的页面。Client 把黑名单保存在 `config.json` 的 `webBlocklist`，临时条目按到期时间清理。指纹由 Web 端 `browserFingerprint` 计算：只取在普通窗口与无痕窗口中都稳定的特征（按浏览器引擎取舍，Safari 的屏幕尺寸、Firefox 隐私窗口的 CPU 核数等会被改写的特征不计入），所以按指纹拦截时无痕窗口同样命中。
 - `TRUST_PROXY=1` 时 Server 使用 `X-Forwarded-For` 最后一项作为来源 IP，用于展示和按 IP 限流。
 - `frontend/state/devices.ts` 在 localStorage（`linkdeck-devices`）保存设备 ID、密码和名称；首页用一条连接验证所有已保存设备，工作区只发送当前设备的凭据。切换设备调用 `channel.restart()` 换新连接。
 
@@ -38,6 +38,8 @@ Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 H
 - `client/codex/restart.ts` 经受信 IPC 提供实际状态读取和幂等的接入操作。已连接直接返回；首次接入预检 Codex Home 下的 socket、权限和实际持有者 PID，正常退出 App、等待私有 CLI 结束，再通过 `ws+unix://localhost…:/rpc` 启动地址连接已有 daemon，连续验证 App 主进程或其 bundle 内 helper 的实际连接。状态读取和地址发现只检查进程/socket，不发送会修改 daemon 身份的 RPC initialize；实际写连接仍校验服务返回的 Codex Home。启动参数仅对本次启动有效，不安装或启动 daemon；没有服务、取消退出、启动失败或版本不兼容均明确报错。前端启动、窗口焦点与刷新时读取状态，失败显示未知。连接状态不能证明模型网关已接受请求。
 - `codexRemoteEnabled` 是独立的持久授权，switch 即时保存并调用 `Connection.configureCodex`，不重启 App、不重连终端或其他 Agent、不保存其他草稿。AgentManager 先撤下 Codex 目录和旧 host，再关闭连接；每次配置有独立 revision，丢弃旧目录、结果和状态。前端分别展示保存授权与 App 实际连接。授权更新与接入、配置保存由主进程串行化；写入权限仍单独保存。
 - 中转按 `(deviceId, provider, sessionId)` 隔离目录、控制租约、请求与结果。能力声明和可写权限分别检查；宿主每次执行前重新检查项目授权。
+- 终端宿主按平台二选一：macOS 由 `Connection` 启动 `client/bridge/iterm_bridge.py`，Windows 由 `client/terminal/powershell.ts` 的 `PowerShellHost` 在 Client 进程内托管 PowerShell（node-pty/ConPTY 运行 Shell，`@xterm/headless` 维护屏幕，`client/terminal/screen.ts` 生成与 Python 桥接相同的 `screen` / `scrollback-result` 结构）。两者对 Server 说同一套 JSONL 消息；`status` 的 `terminal: 'iterm2' | 'powershell'` 进入设备目录，Web 据此显示文案和「新建」入口。
+- PowerShell 会话只在 Client 进程内存活：Server 断线或重连只停止转发，不结束 Shell，`will-quit` 时统一结束。`terminal-create` 按设备授权，只发给 `powershell` 设备；`terminal-close` 需要该会话的输入租约。iTerm2 设备收到这两种请求会返回错误。Shell 环境去掉 `ELECTRON_*`、`REMOTE_SSH_*`、`NODE_OPTIONS` 和令牌变量；提示符钩子用 OSC 9;9 上报 cwd。
 - `shared/legacy-agy.ts` 保留既有 Antigravity 消息协议兼容，旧目录字段由统一目录投影，不维护第二份状态。
 - 文件读取、Diff、分块预览与路径授权只有一份实现，位于 `client/files/`；任何 Agent 失败都不应清空其他 Agent 或终端。
 
@@ -80,8 +82,8 @@ Client 固定使用 AppBridgeRpc（`app://`）：本机调试连接加载固定�
 
 ## 回归方式与限制
 
-`npm run check` 包含 strict TypeScript、ESLint、Node 测试和 Python unittest，不构建、不监听端口、不启动应用。`tests/fixtures/layout/` 保存迁移前 HTML，结构测试比较完整元素树、类名、控件属性和文案；React 挂载测试覆盖路由切换、连接清理、终端快捷键/IME、模型/队列与桌面保存。状态与协议测试覆盖权限、背压、异步竞态、确认超时、文件边界和桥接行为。
+`npm run check` 包含 strict TypeScript、ESLint、Node 测试和 Python unittest（`scripts/test-bridge.ts` 仅在 macOS 且存在 `.venv` 时运行），不构建、不监听端口、不启动应用。`tests/fixtures/layout/` 保存迁移前 HTML，结构测试比较完整元素树、类名、控件属性和文案；React 挂载测试覆盖路由切换、连接清理、终端快捷键/IME、模型/队列与桌面保存。状态与协议测试覆盖权限、背压、异步竞态、确认超时、文件边界和桥接行为。
 
 Node 测试限制为 4 个文件并发，避免 PDF/TS 加载、多进程 MCP 与文件监听测试争抢资源。监听测试使用临时目录和测试子进程，不启动项目服务；重启等待预算包含 supervisor 的 5 秒优雅退出时间。
 
-开发测试在不监听端口的 Vite 中间件实例上验证真实 HTML/TSX 转换与 Fast Refresh 注入；用替身验证 preload 编译、开发服务就绪、失败清理顺序。显式 `npm run build` 后可运行 `npm run test:release`，检查搬离源码目录的部署产物，通过原生 Node 加载真实服务端入口并执行内存 HTTP 请求，禁止实际监听。结构和模拟 DOM 交互通过不等于真实像素、浏览器布局或系统桥接验收；实际 HMR 连接、Electron sandbox、iTerm2 授权、移动软键盘、实际 Antigravity 数据与跨网络连接需另行验证。Codex 已验收真实 App 发送与远程事件接收、远程消息在 App 无需刷新显示；完整更新后的 Client/Web 流程、公网访问与 App 升级兼容性仍待验收，见 Codex 接入文档。
+开发测试在不监听端口的 Vite 中间件实例上验证真实 HTML/TSX 转换与 Fast Refresh 注入；用替身验证 preload 编译、开发服务就绪、失败清理顺序。显式 `npm run build` 后可运行 `npm run test:release`，检查搬离源码目录的部署产物，通过原生 Node 加载真实服务端入口并执行内存 HTTP 请求，禁止实际监听。结构和模拟 DOM 交互通过不等于真实像素、浏览器布局或系统桥接验收；实际 HMR 连接、Electron sandbox、iTerm2 授权、真实 Windows 上的 ConPTY / PowerShell、移动软键盘、实际 Antigravity 数据与跨网络连接需另行验证。Codex 已验收真实 App 发送与远程事件接收、远程消息在 App 无需刷新显示；完整更新后的 Client/Web 流程、公网访问与 App 升级兼容性仍待验收，见 Codex 接入文档。

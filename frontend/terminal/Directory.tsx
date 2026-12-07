@@ -1,5 +1,5 @@
 import { memo, useRef, useState } from 'react';
-import type { TerminalDevice, TerminalSelection } from './store.ts';
+import { terminalName, type TerminalDevice, type TerminalSelection } from './store.ts';
 import type { TerminalSession } from '../../shared/terminal.ts';
 import { relativeTime } from '../renderers/agy-tree.ts';
 
@@ -41,8 +41,9 @@ export function directoryRows(devices: TerminalDevice[], query: string) {
   return devices.flatMap(device => directoryGroups(device, query).flatMap(group => group.panes.map(({ session }) => ({ device, session }))));
 }
 
-function shortPath(cwd?: string) {
-  return cwd ? cwd.replace(/^\/Users\/[^/]+(?=\/|$)/, '~') : '目录未上报';
+/** Home folders on macOS (/Users/name) and Windows (C:\\Users\\name) shown as ~. */
+export function shortPath(cwd?: string) {
+  return cwd ? cwd.replace(/^\/Users\/[^/]+(?=\/|$)/, '~').replace(/^[a-z]:\\Users\\[^\\]+(?=\\|$)/i, '~') : '目录未上报';
 }
 
 function Activity({ at, now }: { at?: number; now: number }) {
@@ -55,11 +56,11 @@ function Activity({ at, now }: { at?: number; now: number }) {
   );
 }
 
-export const TerminalDirectory = memo(function TerminalDirectory({ devices, query, selected, select }: { devices: TerminalDevice[]; query: string; selected: TerminalSelection | null; select(device: TerminalDevice, session: TerminalSession): void }) {
+export const TerminalDirectory = memo(function TerminalDirectory({ devices, query, selected, select, create }: { devices: TerminalDevice[]; query: string; selected: TerminalSelection | null; select(device: TerminalDevice, session: TerminalSession): void; create?(device: TerminalDevice): void }) {
   // Keep rows still while the pointer is over the list so a click never lands on a row that just moved.
   const [holding, setHolding] = useState(false);
   const order = useRef(new Map<string, string[]>());
-  if (!devices.length) return <p className="device-note">暂无在线设备。请在 Mac 上打开 LinkDeck 客户端并连接到当前服务。</p>;
+  if (!devices.length) return <p className="device-note">暂无在线设备。请在电脑上打开 LinkDeck 客户端并连接到当前服务。</p>;
   const rows = directoryRows(devices, query);
   if (query && !rows.length) return <p className="device-note">没有匹配的终端会话，请换个关键词试试。</p>;
   const available = rows.filter(row => row.device.status === 'ready');
@@ -100,8 +101,11 @@ export const TerminalDirectory = memo(function TerminalDirectory({ devices, quer
         };
         return (
           <section className="device" key={device.id}>
-            <div className={`device-heading ${ready ? '' : 'unavailable'}`}>{device.name}<span className="device-session-total">{device.sessions.length}</span></div>
-            {(!device.sessions.length || !ready) && <p className="device-note">{ready ? '暂无会话，请在 iTerm2 中打开终端。' : device.detail || '正在连接 iTerm2…'}</p>}
+            <div className={`device-heading ${ready ? '' : 'unavailable'}`}>{device.name}<span className="device-session-total">{device.sessions.length}</span>
+              {device.terminal === 'powershell' && create && <button type="button" className="device-create" disabled={!ready} title="在这台 Windows 电脑上新建 PowerShell 会话" onClick={() => create(device)}>+ 新建</button>}
+            </div>
+            {(!device.sessions.length || !ready) && <p className="device-note">{!ready ? device.detail || `正在连接 ${terminalName(device)}…`
+              : device.terminal === 'powershell' ? '暂无会话，点击「+ 新建」打开 PowerShell。' : '暂无会话，请在 iTerm2 中打开终端。'}</p>}
             {groups.map(group => group.panes.length === 1 && device.sessions.filter(s => s.window === group.window && s.tab === group.tab).length === 1
               ? <div className="tab-group single" key={group.key}>{item(group.panes[0], group, true)}</div>
               : (

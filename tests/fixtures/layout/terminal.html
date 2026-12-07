@@ -72,14 +72,14 @@
           </button>
         </div>
       </div>
-      <nav id="device-list" class="device-list" aria-label="iTerm2 会话"></nav>
+      <nav id="device-list" class="device-list" aria-label="终端会话"></nav>
     </aside>
 
     <main class="main-panel">
       <div class="terminal-header">
         <div class="session-summary">
           <div class="session-location-row">
-            <p id="session-location">iTerm2</p>
+            <p id="session-location">终端</p>
             <span id="screen-meta" class="dimension-chip" hidden></span>
           </div>
           <h1 id="session-title">选择终端</h1>
@@ -89,6 +89,7 @@
           <button type="button" id="copy-screen" class="btn-ghost btn-icon" aria-label="复制终端屏幕" title="复制当前屏幕文本" disabled>
             <svg class="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
+          <button type="button" id="close-session" class="btn-ghost" hidden>关闭会话</button>
           <button type="button" id="control" class="primary" disabled>接管输入</button>
         </div>
       </div>
@@ -106,7 +107,7 @@
             <div class="empty-card">
               <span class="brand-mark empty-emblem" aria-hidden="true"></span>
               <h2 id="empty-title">请选择一个终端会话</h2>
-              <p id="empty-subtitle">在左侧设备列表中选择一个 iTerm2 分屏，即可实时查看屏幕输出。</p>
+              <p id="empty-subtitle">在左侧设备列表中选择一个终端会话，即可实时查看屏幕输出。</p>
               <div class="empty-actions">
                 <button type="button" id="browse-sessions" class="primary">浏览终端会话</button>
               </div>

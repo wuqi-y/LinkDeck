@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { reactDom } from './helpers/react-dom.mjs';
 import { createVerifier } from '../shared/device-crypto.ts';
 import { blockRules, describeBrowser, formatBrowserId, validateBlockEntries, validateBlockRules, validateBrowser } from '../shared/web-access.ts';
-import { browserId, hash64, BROWSER_ID_KEY } from '../frontend/state/browser.ts';
+import { browserId, fingerprintTraits, hash64, BROWSER_ID_KEY } from '../frontend/state/browser.ts';
 import { remoteWebs } from '../client/connection.ts';
 import { savedConfig } from '../client/config.ts';
 import { Relay } from '../server/relay.ts';
@@ -57,6 +57,21 @@ test('each browser keeps one random ID across reloads and falls back when storag
   assert.notEqual(hash64('traits a'), hash64('traits b'));
   assert.match(hash64(''), /^[0-9a-f]{16}$/);
 });
+
+test('the fingerprint stays the same in a private window and after a browser update', () => {
+  const source = (over = {}) => ({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36', platform: 'MacIntel', language: 'zh-CN', timezone: 'Asia/Shanghai', screen: { width: 1792, height: 1120, colorDepth: 24 }, cores: 8, memory: 32, touchPoints: 0, brave: false, webgl: 'Google Inc. (Intel)|ANGLE (Intel, ANGLE Metal Renderer: Intel(R) UHD Graphics 630, Unspecified Version)', canvas: 'same-render', ...over });
+  const traits = input => JSON.stringify(fingerprintTraits(input));
+  assert.equal(traits(source()), traits(source({ userAgent: source().userAgent.replace('158.0.0.0', '160.0.0.0') })), 'a version bump does not change it');
+  assert.equal(traits(source()), traits(source({ screen: { width: 1120, height: 1792, colorDepth: 24 } })), 'turning the device does not change it');
+  assert.notEqual(traits(source()), traits(source({ canvas: 'other-render' })), 'a different machine renders the canvas differently');
+  const safari = source({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15', canvas: '' });
+  assert.equal(traits(safari), traits({ ...safari, screen: { width: 1200, height: 900, colorDepth: 24 }, cores: 4 }), 'Safari private windows replace the screen size and cap CPU cores');
+  const firefox = source({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:145.0) Gecko/20100101 Firefox/145.0', canvas: '' });
+  assert.equal(traits(firefox), traits({ ...firefox, cores: 4 }), 'Firefox private windows round the core count');
+  const brave = source({ brave: true });
+  assert.equal(traits(brave), traits({ ...brave, webgl: 'randomized', cores: 2, canvas: 'nope' }), 'Brave randomizes hardware values per session');
+});
+
 
 const raw = message => JSON.stringify(message);
 class Socket {
@@ -135,12 +150,12 @@ test('blocks refuse the right password, survive device reconnects and expire on 
   const f = await fixture(t, { guard: new AttemptGuard({ failures: 2 }) });
   const phone = f.page(browser(1)), list = f.page(browser(1), { probe: true }), twin = f.page(browser(9, iphone, String(1).padStart(16, 'f')));
   await phone.enter(); await list.enter(); await twin.enter();
-  // A lockout after a kick: Web ID only.
-  f.relay.handleDevice(f.device, raw({ type: 'blocklist', entries: [{ browserId: browser(1).id, fingerprint: null, expiresIn: 120 }] }));
+  // A lockout after a kick matches the fingerprint too, so a private window opened during it stays out.
+  f.relay.handleDevice(f.device, raw({ type: 'blocklist', entries: [{ browserId: browser(1).id, fingerprint: browser(1).fingerprint, expiresIn: 120 }] }));
   assert.equal(phone.socket.last('auth-result').status, 'blocked');
   assert.match(phone.socket.last('auth-result').reason, /约 1 分钟后可重新连接/);
   assert.equal(list.socket.last('auth-result').status, 'blocked', 'the device list shows it too');
-  assert.equal(twin.socket.last('auth-result').status, 'ok', 'a same-model phone is not affected');
+  assert.equal(twin.socket.last('auth-result').status, 'blocked', 'a private window of the same browser shares the fingerprint');
   for (let i = 0; i < 3; i++) await phone.enter();
   assert.equal(phone.socket.last('auth-result').status, 'blocked');
   assert.equal(f.relay.guard.blocked('203.0.113.9', id), false, 'refusals by the owner are not counted as guesses');
@@ -216,13 +231,10 @@ test('the Client page lists remote browsers and drives disconnect, block and unb
   assert.deepEqual(calls.at(-1), ['kick', browser(1).id, 15]);
   assert.equal(rows()[0].querySelector('.web-action'), null, 'the confirm step closes');
 
-  // Block, also matching the fingerprint.
+  // Block. Fingerprint matching is on by default, so a private window is caught too.
   await dom.act(async () => rows()[1].querySelectorAll('.web-row-actions button')[1].click());
-  assert.match(rows()[1].querySelector('.web-action').textContent, /同型号/);
-  await dom.act(async () => {
-    const box = rows()[1].querySelector('.web-action input[type=checkbox]');
-    box.checked = true; box.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
-  });
+  assert.match(rows()[1].querySelector('.web-action').textContent, /无痕窗口/);
+  assert.equal(rows()[1].querySelector('.web-action input[type=checkbox]').checked, true);
   await dom.act(async () => { rows()[1].querySelector('.web-action').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); });
   assert.deepEqual(calls.at(-1), ['block', browser(2).id, true]);
   assert.equal(rows().length, 1);

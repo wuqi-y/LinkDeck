@@ -10,8 +10,8 @@ export function codexPath(device: string, session?: string) {
   return `/codex/${[device, session].map(encodeURIComponent).join('/')}`;
 }
 
-function isCodexRunning(item: AgentItem) {
-  return item.runStatus === 'active' || item.runStatus === 'waitingOnApproval' || item.runStatus === 'waitingOnUserInput';
+export function isCodexRunning(item?: Pick<AgentItem, 'runStatus'>) {
+  return item?.runStatus === 'active' || item?.runStatus === 'waitingOnApproval' || item?.runStatus === 'waitingOnUserInput';
 }
 
 function compareCodexChats(a: AgentItem, b: AgentItem) {
@@ -49,11 +49,12 @@ function groupProjects(items: AgentItem[]) {
 
 function SessionRow({ device, item }: { device: string; item: AgentItem }) {
   const active = isCodexRunning(item);
+  const statusLabel = item.runStatus === 'waitingOnApproval' ? '等待审批' : item.runStatus === 'waitingOnUserInput' ? '等待回答' : '正在执行';
   return (
     <NavLink to={codexPath(device, item.id)} title={item.title} className={({ isActive }) => `cx-thread-link${isActive ? ' active' : ''}`}>
       <span className="cx-thread-title">{item.title}</span>
       {active ? (
-        <span className="cx-thread-spinner" aria-label="正在执行" title="正在执行">
+        <span className="cx-thread-spinner" aria-label={statusLabel} title={statusLabel}>
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
             <circle cx="8" cy="8" r="6" className="cx-spinner-track" />
             <path d="M8 2a6 6 0 0 1 6 6" className="cx-spinner-arc" />
@@ -307,7 +308,7 @@ export function CodexWelcome() {
           ))}
         </div>
       ) : (
-        <p className="cx-welcome-muted">从左侧项目栏选择聊天，或在 Mac Client 勾选要共享的 Codex 项目。</p>
+        <p className="cx-welcome-muted">从左侧项目栏选择聊天，或在电脑上的 LinkDeck 客户端勾选要共享的 Codex 项目。</p>
       )}
     </section>
   );

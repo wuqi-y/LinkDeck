@@ -38,7 +38,7 @@ export function displayCall(tool: ToolCall, args = tool.args): DisplayCall {
   const focus = name === 'update_focus' ? argument(args, 'focus') : '';
   return {
     name,
-    title: excerpt(argument(args, 'toolSummary') || path.split('/').pop() || name, 220),
+    title: excerpt(argument(args, 'toolSummary') || path.split(/[\\/]/).pop() || name, 220),
     ...(command && { command: excerpt(command, 16384) }),
     ...(path && { path: excerpt(path, 4096) }),
     ...(plan && { plan }),

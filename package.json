@@ -14,18 +14,25 @@
     "client": "node --import=tsx --env-file=.env scripts/start-client.ts",
     "dev": "concurrently --kill-others --names server,client \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "node --import=tsx scripts/dev-watch.ts --watch server --watch shared --watch scripts/dev-web.ts --watch vite.config.ts -- --import=tsx --import=./scripts/dev-env.ts server/index.ts --dev",
-    "dev:client": "node --import=tsx scripts/dev-watch.ts --watch client/main.mjs --watch client/main.ts --watch client/config.ts --watch client/preload.ts --watch client/connection.ts --watch client/agy --watch client/agents --watch client/codex --watch client/files --watch client/storage --watch client/bridge/iterm_bridge.py --watch shared --watch scripts/start-client.ts --watch scripts/dev-desktop.ts --watch scripts/preload.ts --watch vite.config.ts -- --import=tsx --import=./scripts/dev-env.ts scripts/start-client.ts --dev",
+    "dev:client": "node --import=tsx scripts/dev-watch.ts --watch client/main.mjs --watch client/main.ts --watch client/config.ts --watch client/preload.ts --watch client/connection.ts --watch client/agy --watch client/agents --watch client/codex --watch client/files --watch client/storage --watch client/terminal --watch client/bridge/iterm_bridge.py --watch shared --watch scripts/start-client.ts --watch scripts/dev-desktop.ts --watch scripts/preload.ts --watch vite.config.ts -- --import=tsx --import=./scripts/dev-env.ts scripts/start-client.ts --dev",
     "test": "node --import=tsx --test --test-concurrency=4 tests/*.test.mjs",
-    "test:bridge": ".venv/bin/python -m unittest discover -s tests -p '*_test.py'",
+    "test:bridge": "node --import=tsx scripts/test-bridge.ts",
     "lint": "eslint .",
     "check": "npm run typecheck && npm run lint && npm test && npm run test:bridge",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && node --import=tsx scripts/build.ts",
     "build:client": "npm run typecheck && node --import=tsx scripts/build.ts --client",
-    "test:release": "node --test tests/release/*.test.mjs"
+    "dist:mac": "node --import=tsx scripts/package-client.ts --mac",
+    "dist:mac:x64": "node --import=tsx scripts/package-client.ts --mac --x64",
+    "dist:mac:arm64": "node --import=tsx scripts/package-client.ts --mac --arm64",
+    "dist:win": "node --import=tsx scripts/package-client.ts --win --x64",
+    "dist:win:x64": "npm run dist:win",
+    "test:release": "node --test tests/release/*.test.mjs",
+    "test:release:client": "node --test tests/client-release/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@xterm/headless": "6.0.0",
     "markdown-it": "15.0.3",
     "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
@@ -45,6 +52,7 @@
     "@vitejs/plugin-react": "6.3.1",
     "concurrently": "^9.2.5",
     "electron": "45.5.0",
+    "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "globals": "17.14.0",
@@ -53,5 +61,8 @@
     "typescript-eslint": "8.74.0",
     "vite": "8.4.1"
   },
-  "type": "module"
+  "type": "module",
+  "optionalDependencies": {
+    "node-pty": "1.1.0"
+  }
 }

@@ -205,7 +205,7 @@ export async function createConversation({ projectId, text, model, attachments }
   const response = await service(conversations + 'CreateConversation', { projectId, model: choice?.modelId, prompt: [{ text }] }, env, request);
   const { conversation } = await response.json();
   if (!UUID.test(conversation?.id) || conversation.metadata?.projectId !== projectId) {
-    throw new Error('未确认新会话所属项目，请在 Mac 查看结果');
+    throw new Error('未确认新会话所属项目，请在本机查看结果');
   }
   return { id: conversation.id };
 }

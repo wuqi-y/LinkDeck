@@ -21,6 +21,7 @@ export interface TerminalViewBindings {
 "session-title"?: ComponentProps<'h1'>;
 "session-path"?: ComponentProps<'p'>;
 "copy-screen"?: ComponentProps<'button'>;
+"close-session"?: ComponentProps<'button'>;
 "control"?: ComponentProps<'button'>;
 "notice"?: ComponentProps<'div'>;
 "notice-text"?: ComponentProps<'span'>;
@@ -120,9 +121,9 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 </>}</button>
 </div>
 </div>
-<nav id={"device-list"} className={"device-list"} aria-label={"iTerm2 会话"} {...bindings["device-list"]}>{content["device-list"] ?? <></>}</nav>
+<nav id={"device-list"} className={"device-list"} aria-label={"终端会话"} {...bindings["device-list"]}>{content["device-list"] ?? <></>}</nav>
 </>}</aside>
-<main className={"main-panel"}><div className={"terminal-header"}><div className={"session-summary"}><div className={"session-location-row"}><p id={"session-location"} {...bindings["session-location"]}>{content["session-location"] ?? <>{"iTerm2"}</>}</p>
+<main className={"main-panel"}><div className={"terminal-header"}><div className={"session-summary"}><div className={"session-location-row"}><p id={"session-location"} {...bindings["session-location"]}>{content["session-location"] ?? <>{"终端"}</>}</p>
 <span id={"screen-meta"} className={"dimension-chip"} hidden {...bindings["screen-meta"]}>{content["screen-meta"] ?? <></>}</span>
 </div>
 <h1 id={"session-title"} {...bindings["session-title"]}>{content["session-title"] ?? <>{"选择终端"}</>}</h1>
@@ -132,6 +133,7 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 <path d={"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"}></path>
 </svg>
 </>}</button>
+<button type={"button"} id={"close-session"} className={"btn-ghost"} hidden {...bindings["close-session"]}>{content["close-session"] ?? <>{"关闭会话"}</>}</button>
 <button type={"button"} id={"control"} className={"primary"} disabled {...bindings["control"]}>{content["control"] ?? <>{"接管输入"}</>}</button>
 </div>
 </div>
@@ -143,7 +145,7 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 </>}</div>
 <div className={"terminal-stage"}><section id={"terminal"} className={"terminal"} tabIndex={0} role={"region"} aria-label={"终端屏幕，取得控制权后可使用键盘输入"} {...bindings["terminal"]}>{content["terminal"] ?? <><div id={"empty-screen"} className={"empty-screen"} {...bindings["empty-screen"]}>{content["empty-screen"] ?? <><div className={"empty-card"}><span className={"brand-mark empty-emblem"} aria-hidden={"true"}></span>
 <h2 id={"empty-title"} {...bindings["empty-title"]}>{content["empty-title"] ?? <>{"请选择一个终端会话"}</>}</h2>
-<p id={"empty-subtitle"} {...bindings["empty-subtitle"]}>{content["empty-subtitle"] ?? <>{"在左侧设备列表中选择一个 iTerm2 分屏，即可实时查看屏幕输出。"}</>}</p>
+<p id={"empty-subtitle"} {...bindings["empty-subtitle"]}>{content["empty-subtitle"] ?? <>{"在左侧设备列表中选择一个终端会话，即可实时查看屏幕输出。"}</>}</p>
 <div className={"empty-actions"}><button type={"button"} id={"browse-sessions"} className={"primary"} {...bindings["browse-sessions"]}>{content["browse-sessions"] ?? <>{"浏览终端会话"}</>}</button>
 </div>
 </div>

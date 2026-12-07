@@ -12,19 +12,33 @@ import { BlockList, WebList } from './AccessPanel.tsx';
 const BUILTIN_AGENTS = ['antigravity', 'codex'] as const;
 type AgentProviderId = (typeof BUILTIN_AGENTS)[number];
 const names: Record<string, string> = { offline: '未连接', connecting: '连接中', online: '已连接', ready: '已连接', error: '连接失败' };
-const workspaceMeta: Record<string, [string, string]> = {
-  overview: ['总览', '统一桥接 iTerm2、Agent 与远程插件'],
+// Windows has no iTerm2; the Client hosts PowerShell sessions there instead.
+const workspaceMeta = (term: string, win: boolean): Record<string, [string, string]> => ({
+  overview: ['总览', `统一桥接 ${term}、Agent 与远程插件`],
   agent: ['AI Agent', '管理 Antigravity、Codex 与 MCP 插件共享权限'],
-  terminal: ['iTerm2 会话', '实时同步本机终端窗口、标签页与分屏'],
+  terminal: [`${term} 会话`, win ? '由客户端托管的 PowerShell，可在本机或网页新建与关闭' : '实时同步本机终端窗口、标签页与分屏'],
   access: ['远程访问', '查看正在使用本机的浏览器，断开或禁止访问'],
   connection: ['连接设置', '配置中转服务地址、本机名称与客户端密钥'],
-};
+});
 const pill = (value: string) => ['ready', 'online'].includes(value) ? 'online' : ['connecting', 'error'].includes(value) ? value : '';
 function hostPlatform() {
   const reported = typeof window !== 'undefined' ? window.remoteClient?.platform : undefined;
   if (reported) return reported;
   const guess = typeof navigator !== 'undefined' ? navigator.platform || '' : '';
   return /^Mac/i.test(guess) ? 'darwin' : /^Win/i.test(guess) ? 'win32' : 'linux';
+}
+const shortCwd = (cwd?: string) => cwd ? cwd.replace(/^[a-z]:\\Users\\[^\\]+(?=\\|$)/i, '~') : '目录未上报';
+/** Windows: the Client's own PowerShell sessions, each one a row that can be closed here. */
+function PowerShellList({ sessions, total, copied, onCopy, onCreate, onClose }: { sessions: TerminalSession[]; total: number; copied: string; onCopy(cwd: string, id: string): void; onCreate(): void; onClose(id: string): void }) {
+  return <>
+    <div className="session-actions"><button type="button" className="primary" onClick={onCreate}>新建 PowerShell</button></div>
+    {!sessions.length ? <div className="empty-panel"><h3>{total ? '没有匹配的会话' : '暂无 PowerShell 会话'}</h3><p>{total ? '请调整筛选关键词或点击清除按钮查看全部会话。' : '点击「新建 PowerShell」打开一个会话，手机或浏览器连接后即可查看和输入；网页端也可以新建。'}</p></div>
+      : sessions.map(session => <section className="tab-group" key={session.id}><div className="session-row powershell-row">
+        <strong>{session.tabTitle || session.title}</strong><small title={session.cwd || ''}>{shortCwd(session.cwd)}</small>
+        <button type="button" className={'btn-icon btn-ghost copy-path-btn' + (copied === session.id ? ' btn-copied' : '')} aria-label="复制工作目录路径" title={session.cwd ? `复制路径：${session.cwd}` : '无目录可复制'} disabled={!session.cwd} onClick={() => onCopy(session.cwd || '', session.id)}>{copied === session.id ? checkIcon : copyIcon}</button>
+        <button type="button" className="btn-danger-subtle close-session-btn" onClick={() => onClose(session.id)}>关闭</button>
+      </div></section>)}
+  </>;
 }
 const copyIcon = <svg className="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>;
 const checkIcon = <svg className="icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12" /></svg>;
@@ -42,7 +56,8 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const [leaving, setLeaving] = useState(false), search = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
   const [platform] = useState(hostPlatform), mac = platform === 'darwin';
-  const platformName = mac ? 'Mac' : platform === 'win32' ? 'Windows' : 'Linux', mod = mac ? '⌘' : 'Ctrl+';
+  const win = platform === 'win32', term = win ? 'PowerShell' : 'iTerm2';
+  const platformName = mac ? 'Mac' : win ? 'Windows' : 'Linux', mod = mac ? '⌘' : 'Ctrl+';
   useEffect(() => { document.documentElement.dataset.platform = platform; document.title = `LinkDeck · ${platformName} 桥接端`; }, [platform, platformName]);
   useLayoutEffect(() => { if (tab === 'terminal' && focusSearch.current) { focusSearch.current = false; search.current?.focus(); search.current?.select(); } }, [tab]);
   useEffect(() => {
@@ -85,7 +100,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const reports = host?.pluginReports || [], active = online ? reports.filter(r => shared.has(r.id)) : [];
   const panels = active.reduce((count, r) => count + r.panelCount, 0), failed = active.filter(r => ['error', 'partial'].includes(r.status)).length, pending = online ? shared.size - active.length : 0;
   const summary = online ? [`当前可共享 ${panels} 个面板`, ...(pending ? [`${pending} 个插件检测中`] : []), ...(failed ? [`${failed} 个插件检测失败`] : [])].join(' · ') : '连接后检测面板能力';
-  const overall = online && bridge === 'ready' ? ['桥接在线', 'online'] : online && total ? ['Agent 在线', 'agent'] : relay === 'connecting' || bridge === 'connecting' || host?.reconnecting ? ['正在连接', 'connecting'] : bridge === 'error' ? ['iTerm2 异常', 'error'] : ['等待连接', ''];
+  const overall = online && bridge === 'ready' ? ['桥接在线', 'online'] : online && total ? ['Agent 在线', 'agent'] : relay === 'connecting' || bridge === 'connecting' || host?.reconnecting ? ['正在连接', 'connecting'] : bridge === 'error' ? [`${term} 异常`, 'error'] : ['等待连接', ''];
   const remoteEnabled = Boolean(host && host.config.codexRemoteEnabled !== false);
   const codexAuthorized = Boolean(remoteEnabled && host?.config.codexWriteEnabled && host.config.codexProjectIds?.length);
   const mode = s.codexSharedMode, switching = s.codexModeTarget !== null;
@@ -99,7 +114,8 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     : !online ? '远程授权已开启；连接中转服务后生效。'
     : codexAuthorized ? '已授权远程查看、新建和续聊；后台连接状态见下方。' : '已授权远程查看；新建和续聊尚未授权。');
   const agentPill = online && s.selected.project.length && s.sessions ? ['读写就绪', 'agent'] : online && codexAuthorized ? ['Codex 已授权', 'agent'] : online && total ? ['仅查看', 'online'] : total ? ['待连接', ''] : ['未共享', ''];
-  const agentCount = new Set<string>([...BUILTIN_AGENTS, ...Object.keys(host?.agents || {})]).size;
+  // The Client reports Antigravity as `agy`; it is the same Agent as the built-in `antigravity` card.
+  const agentCount = new Set<string>([...BUILTIN_AGENTS, ...Object.keys(host?.agents || {}).map(id => id === 'agy' ? 'antigravity' : id)]).size;
   const agyTotal = s.selected.project.length + s.selected.plugin.length;
   const agyStatus: [string, string] = online && s.selected.project.length && s.sessions ? ['读写就绪', 'online'] : online && agyTotal ? ['仅查看', 'agent'] : agyTotal ? ['待连接', ''] : ['未共享', ''];
   const codexStatus: [string, string] = !remoteEnabled ? ['已关闭', ''] : online && codexAuthorized ? ['读写就绪', 'online'] : online && s.selected.codex.length ? ['仅查看', 'agent'] : mode?.status === 'enabled' ? ['App 已接入', 'online'] : mode?.status === 'stopped' ? ['App 未运行', ''] : s.selected.codex.length ? ['待连接', ''] : ['未共享', ''];
@@ -121,7 +137,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   });
   const formDirty = Boolean(host && (s.serverUrl.trim() !== host.config.serverUrl || s.name.trim() !== host.config.name || s.token.trim()));
   const serverHost = (s.serverUrl.trim() || host?.config.serverUrl || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '') || '尚未配置服务';
-  const [heading, subtitle] = workspaceMeta[tab] || workspaceMeta.overview;
+  const meta = workspaceMeta(term, win), [heading, subtitle] = meta[tab] || meta.overview;
   const navDotState = online ? ' online' : relayConnecting ? ' connecting' : relay === 'error' || s.error ? ' error' : formDirty ? ' dirty' : '';
   const activeSidebarWidth = sidebarCollapsed ? DESKTOP_SIDEBAR_RAIL : sidebarWidth ?? DESKTOP_SIDEBAR_DEFAULT;
   const currentSidebarWidth = () => {
@@ -181,7 +197,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'jump-overview': { hidden: true, onClick: () => navigate('/overview') },
     'jump-connection': { hidden: tab === 'connection', onClick: () => navigate('/connection') },
     'pipeline-diagram': { 'data-phase': phase } as DesktopViewBindings['pipeline-diagram'],
-    'session-filter': { ref: search, value: query, placeholder: `筛选窗口、标签或目录 (${mod}K)`, onChange: e => setQuery(e.target.value) },
+    'session-filter': { ref: search, value: query, placeholder: win ? `筛选会话或目录 (${mod}K)` : `筛选窗口、标签或目录 (${mod}K)`, 'aria-label': `筛选 ${term} 会话`, onChange: e => setQuery(e.target.value) },
     'overall-pill': { className: 'status-pill ' + overall[1] }, 'theme-toggle': { title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式', onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); setTheme(theme === 'light' ? 'dark' : 'light'); client.toast(theme === 'light' ? '已切换为深色主题' : '已切换为浅色主题'); } },
     'bridge-status': { className: 'status-pill ' + pill(bridge) }, 'relay-status': { className: 'status-pill ' + pill(relay) },
     'node-iterm': { className: 'pipe-node pipe-source ' + pill(bridge) }, 'node-relay': { className: 'pipe-node ' + pill(relay) },
@@ -189,11 +205,11 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'link-left': { className: 'pipe-link' + (leftActive ? ' active' : bridge === 'connecting' || relayConnecting ? ' connecting' : '') },
     'link-right': { className: 'pipe-link' + (online ? ' active' : relayConnecting ? ' connecting' : '') },
     'connect-form': { onSubmit: e => { e.preventDefault(); void client.connect(); }, ...(formDirty ? { 'data-form-dirty': 'true' } : {}) } as DesktopViewBindings['connect-form'], 'token-saved-badge': { hidden: !host?.config.tokenConfigured },
-    'server-url': { value: s.serverUrl, onChange: e => client.store.setState({ serverUrl: e.target.value }) }, 'device-name': { value: s.name, onChange: e => client.store.setState({ name: e.target.value }) },
+    'server-url': { value: s.serverUrl, onChange: e => client.store.setState({ serverUrl: e.target.value }) }, 'device-name': { ...(win && { placeholder: '例如 My Windows PC' }), value: s.name, onChange: e => client.store.setState({ name: e.target.value }) },
     'client-token': { type: showToken ? 'text' : 'password', value: s.token, placeholder: host?.config.tokenConfigured ? '密钥已配置，留空继续使用' : '填写 .env 中的 CLIENT_TOKEN', onChange: e => client.store.setState({ token: e.target.value }) },
     'toggle-token': { 'aria-pressed': showToken, 'aria-label': showToken ? '隐藏客户端密钥' : '显示客户端密钥', onClick: () => setShowToken(!showToken) },
     connect: { disabled: !s.ready || configuring, 'aria-busy': s.connecting || relayConnecting }, 'apply-agent-changes': { disabled: !s.ready || configuring, onClick: () => void client.connect() },
-    retry: { disabled: !online, title: `重新连接 iTerm2 (${mac ? '⌘⇧R' : 'Ctrl+Shift+R'})`, onClick: () => void client.action('retry') }, disconnect: { disabled: relay === 'offline' && !host?.reconnecting, onClick: () => void client.action('disconnect') }, error: { hidden: !s.error, className: 'error shake' },
+    retry: { disabled: !online, title: `重新连接 ${term} (${mac ? '⌘⇧R' : 'Ctrl+Shift+R'})`, onClick: () => void client.action('retry') }, disconnect: { disabled: relay === 'offline' && !host?.reconnecting, onClick: () => void client.action('disconnect') }, error: { hidden: !s.error, className: 'error shake' },
     'jump-agent': { onClick: () => navigate('/agent') }, 'jump-terminal': { onClick: () => navigate('/terminal') }, 'agent-dirty-bar': { hidden: !isDirty(s) },
     'select-agent-antigravity': { 'aria-selected': activeAgent === 'antigravity', onClick: () => setActiveAgent('antigravity') },
     'select-agent-codex': { 'aria-selected': activeAgent === 'codex', onClick: () => setActiveAgent('codex') },
@@ -242,7 +258,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const tabTitles = {
     overview: `总览 (${mod}1)`,
     agent: `Agent · ${agentCount} 个已接入 (${mod}2)`,
-    terminal: `iTerm2 · ${sessions.length} 个会话 (${mod}3)`,
+    terminal: `${term} · ${sessions.length} 个会话 (${mod}3)`,
     access: `远程访问 · ${webs.length} 个在线设备`,
     connection: `连接设置 (${mod}4)`,
   };
@@ -256,7 +272,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-status': remoteStatus,
     'codex-mode-label': modeLabel,
     'codex-mode-status': switching ? '正在启用 App 直连并验证状态；如 App 显示退出提示，请在本机处理。' : s.codexModeReading ? '正在读取 App 实际后台连接…' : [s.codexModeError, mode?.detail].filter(Boolean).join(' '),
-    'overall-pill': overall[0], 'bridge-status': 'iTerm2 ' + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: host?.detail || '尚未连接',
+    'overall-pill': overall[0], 'bridge-status': `${term} ` + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: host?.detail || '尚未连接',
     'connect-label': online || relayConnecting ? '保存并重连' : '连接服务', 'connect-kbd': `${mod}↵`, 'surface-badge': `${platformName} 桥接端`, error: s.error, 'overview-url': s.serverUrl.trim() || host?.config.serverUrl || '',
     'copy-url': copied === 'copy-url' ? checkIcon : copyIcon,
     'overview-copy-url': <>{copied === 'overview-copy-url' ? checkIcon : copyIcon}<span>{copied === 'overview-copy-url' ? '已复制' : '复制地址'}</span></>,
@@ -302,10 +318,20 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'toggle-all-projects': s.choices.project.length && s.choices.project.every(c => s.selected.project.includes(c.id)) ? '清空' : '全选',
     'agy-projects': choices('project', '未发现本地 Antigravity 项目'), 'agy-plugins': choices('plugin', '未发现声明 MCP 服务的本地插件'),
     'codex-projects': s.codexError ? '已保存的 Codex 共享选择保持不变，修复后可刷新。' : choices('codex', '未发现 Codex App 项目，请先在 App 中添加项目'),
-    'overview-term-pill': names[bridge] || bridge, 'overview-term-meta': sessions.length ? `已发现 ${sessions.length} 个活跃会话分屏` : bridge === 'ready' ? 'iTerm2 暂无打开的会话' : '等待发现 iTerm2 会话',
-    'overview-term-preview': sessions.length ? sessions.slice(0, 3).map(session => <div className="preview-item" key={session.id} role="button" tabIndex={0} title="点击查看全部 iTerm2 会话" onClick={() => navigate('/terminal')} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/terminal'); } }}><strong>{session.tabTitle || session.title}</strong><span>W{session.window}·T{session.tab}</span></div>) : <span className="preview-empty">{bridge === 'ready' ? '在 iTerm2 新建标签页后会自动同步到此处。' : '连接服务并授权 iTerm2 后，此处展示活跃标签页摘要。'}</span>,
-    'session-count': query ? `${filtered.length}/${sessions.length}` : String(sessions.length), 'terminal-filter-summary': sessions.length ? query ? `匹配 ${filtered.length} / ${sessions.length} 个会话` : `共 ${sessions.length} 个本地会话` : bridge === 'ready' ? '暂无活跃会话' : '等待 iTerm2 同步',
-    'session-list': !filtered.length ? <div className="empty-panel"><h3>{query ? '没有匹配的会话' : bridge === 'ready' ? 'iTerm2 暂无打开的会话' : '尚未发现 iTerm2 会话'}</h3><p>{query ? '请调整筛选关键词或点击清除按钮查看全部会话。' : bridge === 'ready' ? '请在 iTerm2 中新建一个终端标签页，列表会在 2 秒内自动刷新。' : '保存连接配置后，客户端每次启动都会自动连接；允许 iTerm2 授权后将自动列出窗口、标签与分屏。'}</p></div> : [...groups].map(([key, items]) => <section className="tab-group" key={key}><div className="tab-group-header"><h3 className="tab-group-title">{items[0].tabTitle || '未命名标签'}</h3><span className="tab-group-loc">窗口 {items[0].window} / 标签 {items[0].tab}</span></div>{items.map((session, index) => <div className="session-row" key={session.id}><span className="pane-badge">{index + 1}</span><strong>{session.title}</strong><small title={session.cwd || ''}>{session.cwd || '目录未上报'}</small><button type="button" className={'btn-icon btn-ghost copy-path-btn' + (copied === session.id ? ' btn-copied' : '')} aria-label="复制工作目录路径" title={session.cwd ? `复制路径：${session.cwd}` : '无目录可复制'} disabled={!session.cwd} onClick={() => void copy(session.cwd || '', session.id, '已复制会话工作目录')}>{copied === session.id ? checkIcon : copyIcon}</button></div>)}</section>),
+    'nav-terminal-label': term, 'pipe-terminal-title': term, 'overview-term-title': term, 'retry': `重连 ${term}`,
+    ...(win && {
+      'overview-term-subtitle': '客户端托管的 PowerShell 会话',
+      'adapter-terminal': <><i className="adapter-dot" aria-hidden="true"></i>PowerShell<em>已接入</em></>,
+      'tip-terminal': <><strong>PowerShell 会话</strong>：在「PowerShell」页签点击「新建 PowerShell」，网页端也可新建；会话随客户端运行，退出客户端后结束。</>,
+      'overview-access-note': '在手机或任意浏览器打开下方地址，用本机设备 ID 和访问密码添加后，即可访问本机的 PowerShell 会话与已授权的 Agent。',
+    }),
+    'overview-term-pill': names[bridge] || bridge, 'overview-term-meta': sessions.length ? win ? `已打开 ${sessions.length} 个 PowerShell 会话` : `已发现 ${sessions.length} 个活跃会话分屏` : bridge === 'ready' ? `${term} 暂无打开的会话` : `等待发现 ${term} 会话`,
+    'overview-term-preview': sessions.length ? sessions.slice(0, 3).map(session => <div className="preview-item" key={session.id} role="button" tabIndex={0} title={`点击查看全部 ${term} 会话`} onClick={() => navigate('/terminal')} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/terminal'); } }}><strong>{session.tabTitle || session.title}</strong><span>{win ? shortCwd(session.cwd) : `W${session.window}·T${session.tab}`}</span></div>)
+      : <span className="preview-empty">{win ? '在「PowerShell」页签新建会话后会显示在此处。' : bridge === 'ready' ? '在 iTerm2 新建标签页后会自动同步到此处。' : '连接服务并授权 iTerm2 后，此处展示活跃标签页摘要。'}</span>,
+    'session-count': query ? `${filtered.length}/${sessions.length}` : String(sessions.length), 'terminal-filter-summary': sessions.length ? query ? `匹配 ${filtered.length} / ${sessions.length} 个会话` : `共 ${sessions.length} 个本地会话` : bridge === 'ready' ? '暂无活跃会话' : `等待 ${term} 同步`,
+    'session-list': win ? <PowerShellList sessions={filtered} total={sessions.length} copied={copied} onCopy={(cwd, id) => void copy(cwd, id, '已复制会话工作目录')}
+        onCreate={() => void client.createTerminal()} onClose={id => { if (ask('确定关闭这个 PowerShell 会话？其中正在运行的命令会被终止。')) void client.closeTerminal(id); }} />
+      : !filtered.length ? <div className="empty-panel"><h3>{query ? '没有匹配的会话' : bridge === 'ready' ? 'iTerm2 暂无打开的会话' : '尚未发现 iTerm2 会话'}</h3><p>{query ? '请调整筛选关键词或点击清除按钮查看全部会话。' : bridge === 'ready' ? '请在 iTerm2 中新建一个终端标签页，列表会在 2 秒内自动刷新。' : '保存连接配置后，客户端每次启动都会自动连接；允许 iTerm2 授权后将自动列出窗口、标签与分屏。'}</p></div> : [...groups].map(([key, items]) => <section className="tab-group" key={key}><div className="tab-group-header"><h3 className="tab-group-title">{items[0].tabTitle || '未命名标签'}</h3><span className="tab-group-loc">窗口 {items[0].window} / 标签 {items[0].tab}</span></div>{items.map((session, index) => <div className="session-row" key={session.id}><span className="pane-badge">{index + 1}</span><strong>{session.title}</strong><small title={session.cwd || ''}>{session.cwd || '目录未上报'}</small><button type="button" className={'btn-icon btn-ghost copy-path-btn' + (copied === session.id ? ' btn-copied' : '')} aria-label="复制工作目录路径" title={session.cwd ? `复制路径：${session.cwd}` : '无目录可复制'} disabled={!session.cwd} onClick={() => void copy(session.cwd || '', session.id, '已复制会话工作目录')}>{copied === session.id ? checkIcon : copyIcon}</button></div>)}</section>),
     'device-id': host?.deviceId ? formatDeviceId(host.deviceId) : '读取中…',
     'device-password': s.passwordVisible && s.password ? s.password : '••••••••',
     'copy-device-id': copied === 'device-id' ? checkIcon : copyIcon,

@@ -33,3 +33,12 @@ test('a lone pane is shown as its tab; split tabs get a heading with their panes
   assert.equal(items[2].querySelector('.path').textContent, '-zsh · ~/code/p1');
   assert.deepEqual(items.map(i => i.querySelector('.session-hotkey')?.textContent), ['⌥1', '⌥2', '⌥3', '⌥4']);
 });
+
+test('home folders are shortened on macOS and Windows', async () => {
+  const { shortPath } = await import('../frontend/terminal/Directory.tsx');
+  assert.equal(shortPath('/Users/me/code'), '~/code');
+  assert.equal(shortPath('C:\\Users\\me\\code'), '~\\code');
+  assert.equal(shortPath('c:\\Users\\me'), '~');
+  assert.equal(shortPath('D:\\Work'), 'D:\\Work');
+  assert.equal(shortPath(''), '目录未上报');
+});

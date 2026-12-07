@@ -11,9 +11,9 @@ import { useMedia } from '../ui/preferences.ts';
 import { useClipboard } from '../ui/clipboard.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Popover } from '../components/Popover.tsx';
-import { codexPath } from './CodexSidebar.tsx';
+import { codexPath, isCodexRunning } from './CodexSidebar.tsx';
 import { CodexTranscript } from './CodexTimeline.tsx';
-import type { CodexMessage } from '../../shared/codex.ts';
+import type { CodexFileChangeSummary, CodexMessage } from '../../shared/codex.ts';
 import { CodexSession } from './CodexSession.tsx';
 import { CodexInspector, type CodexInspectorData } from './CodexInspector.tsx';
 
@@ -87,9 +87,40 @@ export function CodexConversation() {
   const snapshot = useRef(emptyHistory);
   const { messages, before } = history;
   const historyRows = useMemo<CodexMessage[]>(
-    () => messages.map(row => ({ id: String(row.offset), role: row.role, text: row.text, ...(typeof row.at === 'number' && Number.isFinite(row.at) && { completedAt: row.at }) })),
+    () => messages.map(row => ({
+      id: String(row.offset),
+      role: row.role,
+      text: row.text,
+      ...(row.kind && { kind: row.kind as CodexMessage['kind'] }),
+      ...(row.turnId && { turnId: row.turnId }),
+      ...(row.phase && { phase: row.phase }),
+      ...(row.changes && { changes: row.changes }),
+      ...(typeof row.at === 'number' && Number.isFinite(row.at) && { completedAt: row.at }),
+    })),
     [messages],
   );
+  const effectiveInspectorData = useMemo<CodexInspectorData>(() => {
+    if (inspectorData.turnChanges.length > 0 || inspectorData.sources.length > 0 || inspectorData.git) return inspectorData;
+    const changeMap = new Map<string, CodexFileChangeSummary>();
+    const sources: string[] = [];
+    const seen = new Set<string>();
+    for (const row of historyRows) {
+      if (!row.changes) continue;
+      for (const ch of row.changes) {
+        if (!ch.path) continue;
+        if (!seen.has(ch.path)) { seen.add(ch.path); sources.push(ch.path); }
+        const prev = changeMap.get(ch.path);
+        changeMap.set(ch.path, prev ? {
+          ...prev,
+          ...ch,
+          additions: prev.additions + ch.additions,
+          deletions: prev.deletions + ch.deletions,
+        } : ch);
+      }
+    }
+    if (!sources.length && !changeMap.size) return inspectorData;
+    return { ...inspectorData, sources, turnChanges: [...changeMap.values()] };
+  }, [inspectorData, historyRows]);
   const requestRevision = useRef(0);
 
   const updateHistory = (value: unknown, older = false) => {
@@ -99,6 +130,9 @@ export function CodexConversation() {
 
   const [error, setError] = useState('');
   const [reading, setReading] = useState(false);
+  const historyRunning = Boolean(item?.operations.includes('history') && isCodexRunning(item));
+  const historyRunningRef = useRef(historyRunning);
+  historyRunningRef.current = historyRunning;
 
   useEffect(() => {
     if (deviceId && sessionId) workspace.select({ deviceId, provider: 'codex', sessionId });
@@ -128,7 +162,7 @@ export function CodexConversation() {
       } catch (err) {
         if (active) setError(errorMessage(err));
       } finally {
-        if (active) timer = setTimeout(() => void refresh(), 3000);
+        if (active) timer = setTimeout(() => void refresh(), historyRunningRef.current ? 1500 : 3000);
       }
     };
     void refresh();
@@ -159,12 +193,12 @@ export function CodexConversation() {
   };
 
   const title = item?.kind === 'project' ? '新聊天' : item?.title || '等待共享会话';
-  const totalAdd = inspectorData.git
-    ? inspectorData.git.additions
-    : inspectorData.turnChanges.reduce((sum, c) => sum + c.additions, 0);
-  const totalDel = inspectorData.git
-    ? inspectorData.git.deletions
-    : inspectorData.turnChanges.reduce((sum, c) => sum + c.deletions, 0);
+  const totalAdd = effectiveInspectorData.git
+    ? effectiveInspectorData.git.additions
+    : effectiveInspectorData.turnChanges.reduce((sum, c) => sum + c.additions, 0);
+  const totalDel = effectiveInspectorData.git
+    ? effectiveInspectorData.git.deletions
+    : effectiveInspectorData.turnChanges.reduce((sum, c) => sum + c.deletions, 0);
   const hasDiffBadge = totalAdd > 0 || totalDel > 0;
 
   return (
@@ -243,7 +277,7 @@ export function CodexConversation() {
               <ErrorNotice message={error} />
               {attached && before !== null && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
               {attached && item?.operations.includes('history') && (
-                <CodexTranscript rows={historyRows} onOpenFile={openFile} />
+                <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={openFile} />
               )}
               {attached && item?.operations.includes('history') && !messages.length && !error && (
                 <p className="cx-empty">此会话暂无可展示的记录。</p>
@@ -297,7 +331,7 @@ export function CodexConversation() {
           attached={attached}
           canReadFile={Boolean(attached && item?.operations.includes('file'))}
           detail={agent?.detail}
-          data={inspectorData}
+          data={effectiveInspectorData}
           onOpenFile={openFile}
         />
       </div>

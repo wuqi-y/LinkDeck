@@ -365,6 +365,80 @@ test('Codex sidebar sorts running and most recent projects and chats to the top'
   assert.deepEqual(runChats, ['Active Older', 'Idle Newer']);
 });
 
+test('Codex sidebar shows spinner without timestamp for running states and read-only conversation shows live thinking status', async t => {
+  const dom = await reactDom(t);
+  const socket = new Socket();
+  socket.handler = async op => (op === 'history' ? { messages: [{ offset: 0, role: '你', text: 'Hi' }], before: null, version: 'v1', end: 10 } : {});
+  const workspace = createWorkspace(environment(socket));
+  const now = Date.now();
+  await dom.render(
+    createElement(
+      WorkspaceContext.Provider,
+      { value: workspace },
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/codex/mac/c-active'] },
+        createElement(Routes, null, createElement(Route, { path: '/codex/*', element: createElement(CodexPage) })),
+      ),
+    ),
+  );
+  await dom.act(async () => {
+    socket.onopen();
+    socket.receive({
+      type: 'catalog',
+      devices: [{
+        id: 'mac',
+        name: 'Mac',
+        agents: [{
+          id: 'codex',
+          name: 'Codex',
+          detail: '',
+          items: [
+            { id: 'c-active', kind: 'chat', project: 'Proj', projectId: 'p1', title: 'Active Chat', writable: false, runStatus: 'active', operations: ['history'], updatedAt: now - 10_000 },
+            { id: 'c-approve', kind: 'chat', project: 'Proj', projectId: 'p1', title: 'Approval Chat', writable: true, runStatus: 'waitingOnApproval', operations: ['activity'], updatedAt: now - 20_000 },
+            { id: 'c-input', kind: 'chat', project: 'Proj', projectId: 'p1', title: 'Input Chat', writable: true, runStatus: 'waitingOnUserInput', operations: ['activity'], updatedAt: now - 30_000 },
+            { id: 'c-idle', kind: 'chat', project: 'Proj', projectId: 'p1', title: 'Idle Chat', writable: false, operations: ['history'], updatedAt: now - 40_000 },
+          ],
+        }],
+      }],
+    });
+  });
+  await dom.act(async () => {
+    socket.receive({ type: 'attached', deviceId: 'mac', provider: 'codex', sessionId: 'c-active' });
+  });
+
+  const rowFor = title => [...dom.document.querySelectorAll('.cx-thread-link')].find(el => el.querySelector('.cx-thread-title')?.textContent === title);
+  assert.equal(rowFor('Active Chat').querySelector('.cx-thread-spinner')?.getAttribute('aria-label'), '正在执行');
+  assert.equal(rowFor('Active Chat').querySelector('.cx-thread-time'), null);
+  assert.equal(rowFor('Approval Chat').querySelector('.cx-thread-spinner')?.getAttribute('aria-label'), '等待审批');
+  assert.equal(rowFor('Approval Chat').querySelector('.cx-thread-time'), null);
+  assert.equal(rowFor('Input Chat').querySelector('.cx-thread-spinner')?.getAttribute('aria-label'), '等待回答');
+  assert.equal(rowFor('Input Chat').querySelector('.cx-thread-time'), null);
+  assert.equal(rowFor('Idle Chat').querySelector('.cx-thread-spinner'), null);
+  assert.ok(rowFor('Idle Chat').querySelector('.cx-thread-time'));
+
+  // Read-only active conversation renders .cx-live-status; once idle, it disappears.
+  assert.ok(dom.document.querySelector('.cx-live-status'));
+  await dom.act(async () => {
+    socket.receive({
+      type: 'catalog',
+      devices: [{
+        id: 'mac',
+        name: 'Mac',
+        agents: [{
+          id: 'codex',
+          name: 'Codex',
+          detail: '',
+          items: [
+            { id: 'c-active', kind: 'chat', project: 'Proj', projectId: 'p1', title: 'Active Chat', writable: false, operations: ['history'], updatedAt: now - 10_000 },
+          ],
+        }],
+      }],
+    });
+  });
+  assert.equal(dom.document.querySelector('.cx-live-status'), null);
+});
+
 test('dragging the sidebar edge resizes within bounds, folds it past the threshold and pulls it back open', async t => {
   const dom = await reactDom(t);
   const socket = new Socket();

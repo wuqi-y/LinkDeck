@@ -5,7 +5,7 @@ import { reactDom } from './helpers/react-dom.mjs';
 import { CodexTranscript } from '../frontend/codex/CodexTimeline.tsx';
 import {
   buildTurns, explorationLines, formatElapsed, groupIcon, groupSummary, liveHeader, reasoningHeading, skillName,
-  splitMentionedFiles, thoughtLabel, workedForLabel,
+  splitMentionedFiles, summarizeTurnEdits, thoughtLabel, workedForLabel,
 } from '../frontend/codex/timeline-model.ts';
 
 const user = (turnId, id, text = '请修复') => ({ id: `${turnId}:${id}`, turnId, role: '你', kind: 'user', text });
@@ -150,4 +150,140 @@ test('local markdown links render as file citations that open the viewer instead
   await dom.act(async () => cites[0].click());
   await dom.act(async () => cites[2].click());
   assert.deepEqual(opened, [['/p/src/Routes.tsx#L22'], ['docs/My Notes.md#L1']]);
+});
+
+test('summarizeTurnEdits merges repeated paths, sums counts, splits dir/name, sorts, and skips declined', () => {
+  const edits = summarizeTurnEdits([
+    {
+      id: 't1:fc1',
+      turnId: 't1',
+      role: '文件修改',
+      kind: 'fileChange',
+      text: '',
+      status: 'completed',
+      changes: [
+        { path: 'docs/client-packaging.md', kind: 'update', diff: '@@ -1 +1 @@\n-a\n+b\n+c', additions: 2, deletions: 1 },
+        { path: 'README.md', kind: 'update', diff: '@@ -1 +1 @@\n-x\n+y', additions: 1, deletions: 1 },
+      ],
+    },
+    {
+      id: 't1:fc2',
+      turnId: 't1',
+      role: '文件修改',
+      kind: 'fileChange',
+      text: '',
+      status: 'completed',
+      changes: [
+        { path: '.github/workflows/build-client.yml', kind: 'add', diff: '@@ -0,0 +1,49 @@\n+name: build', additions: 49, deletions: 0 },
+        { path: 'docs/client-packaging.md', kind: 'update', diff: '@@ -5 +5 @@\n-d\n-e\n+f\n+g\n+h', additions: 3, deletions: 2 },
+      ],
+    },
+    {
+      id: 't1:fc3',
+      turnId: 't1',
+      role: '文件修改',
+      kind: 'fileChange',
+      text: '',
+      status: 'declined',
+      changes: [{ path: 'declined.ts', kind: 'update', diff: '+1', additions: 1, deletions: 0 }],
+    },
+  ]);
+
+  assert.deepEqual(
+    edits.map(e => ({ path: e.path, dir: e.dir, name: e.name, additions: e.additions, deletions: e.deletions })),
+    [
+      { path: '.github/workflows/build-client.yml', dir: '.github/workflows/', name: 'build-client.yml', additions: 49, deletions: 0 },
+      { path: 'README.md', dir: '', name: 'README.md', additions: 1, deletions: 1 },
+      { path: 'docs/client-packaging.md', dir: 'docs/', name: 'client-packaging.md', additions: 5, deletions: 3 },
+    ],
+  );
+});
+
+test('CodexTranscript renders turn edit summary card after completion with inline diffs and multi-file collapse', async t => {
+  const dom = await reactDom(t);
+  const opened = [];
+  const makeEdits = (turnId, paths) => ({
+    id: `${turnId}:fc`,
+    turnId,
+    role: '文件修改',
+    kind: 'fileChange',
+    text: '',
+    status: 'completed',
+    changes: paths.map(([path, additions, deletions]) => ({
+      path,
+      kind: 'update',
+      diff: `@@ -1,1 +1,1 @@\n-old ${path}\n+new ${path}`,
+      additions,
+      deletions,
+    })),
+  });
+
+  const threeFiles = [
+    ['.github/workflows/build-client.yml', 49, 0],
+    ['README.md', 1, 1],
+    ['docs/client-packaging.md', 5, 3],
+  ];
+  const runningRows = [
+    user('t1', 'u'),
+    makeEdits('t1', threeFiles),
+    say('t1', 'f', '已完成修复', { phase: 'final_answer', status: 'inProgress' }),
+  ];
+
+  // Hidden while turn is still running.
+  await dom.render(createElement(CodexTranscript, { rows: runningRows, activeTurnId: 't1', onOpenFile: (...args) => opened.push(args) }));
+  assert.equal(dom.document.querySelector('.cx-edits-card'), null);
+
+  // Rendered once turn completes.
+  const settledRows = [
+    user('t1', 'u'),
+    makeEdits('t1', threeFiles),
+    say('t1', 'f', '已完成修复', { phase: 'final_answer', status: 'completed' }),
+  ];
+  await dom.render(createElement(CodexTranscript, { rows: settledRows, activeTurnId: null, onOpenFile: (...args) => opened.push(args) }));
+  const card = dom.document.querySelector('.cx-edits-card');
+  assert.ok(card);
+  assert.equal(card.querySelector('.cx-edits-title').textContent, '已编辑 3 个文件');
+  assert.equal(card.querySelector('.cx-edits-stats .cx-stat-add').textContent, '+55');
+  assert.equal(card.querySelector('.cx-edits-stats .cx-stat-del').textContent, '-4');
+
+  const rows = [...card.querySelectorAll('.cx-edits-row')];
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].querySelector('.cx-edits-dir').textContent, '.github/workflows/');
+  assert.equal(rows[0].querySelector('.cx-edits-base').textContent, 'build-client.yml');
+  assert.equal(rows[1].querySelector('.cx-edits-dir'), null);
+  assert.equal(rows[1].querySelector('.cx-edits-base').textContent, 'README.md');
+
+  // Clicking a file row expands its inline diff and allows opening full diff.
+  await dom.act(async () => rows[0].click());
+  assert.equal(card.querySelectorAll('.cx-edits-diff').length, 1);
+  const fullDiffBtn = [...card.querySelectorAll('.cx-diff-open-btn')].find(b => b.textContent === '查看完整 Diff');
+  await dom.act(async () => fullDiffBtn.click());
+  assert.deepEqual(opened, [['.github/workflows/build-client.yml', 'diff']]);
+
+  // "查看变更" expands all files; clicking again collapses all.
+  const viewAllBtn = card.querySelector('.cx-edits-btn');
+  assert.equal(viewAllBtn.textContent, '查看变更');
+  await dom.act(async () => viewAllBtn.click());
+  assert.equal(card.querySelectorAll('.cx-edits-diff').length, 3);
+  assert.equal(viewAllBtn.textContent, '收起变更');
+  await dom.act(async () => viewAllBtn.click());
+  assert.equal(card.querySelectorAll('.cx-edits-diff').length, 0);
+  assert.equal(viewAllBtn.textContent, '查看变更');
+
+  // More than 3 files collapse to 3 initially with toggle footer.
+  const fiveFiles = [
+    ...threeFiles,
+    ['scripts/electron-config.ts', 1, 0],
+    ['scripts/package-client.ts', 1, 0],
+  ];
+  await dom.render(createElement(CodexTranscript, {
+    rows: [user('t2', 'u'), makeEdits('t2', fiveFiles), say('t2', 'f', 'ok', { phase: 'final_answer' })],
+  }));
+  const card5 = dom.document.querySelector('.cx-edits-card');
+  assert.equal(card5.querySelectorAll('.cx-edits-row').length, 3);
+  const toggleBtn = card5.querySelector('.cx-edits-toggle');
+  assert.match(toggleBtn.textContent, /展开全部 5 个文件/);
+  await dom.act(async () => toggleBtn.click());
+  assert.equal(card5.querySelectorAll('.cx-edits-row').length, 5);
+  assert.match(toggleBtn.textContent, /收起文件/);
 });

@@ -2,13 +2,15 @@ import type { Activity, ConversationRow, DisplayCall } from '../../shared/conver
 import type { RenderInfo, ToolCall, TrajectoryStep } from './types.ts';
 import { argument, displayCall, excerpt, parsePlan } from './transcript.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
+import { fileURLToPath } from 'node:url';
 
 const ACTIVITY_BYTES = MAX_FRAME_BYTES / 2 - 1024;
 
 function localPath(value: unknown) {
   if (typeof value !== 'string') return '';
   if (!value.startsWith('file://')) return value;
-  try { return decodeURIComponent(new URL(value).pathname); }
+  // fileURLToPath decodes the path and keeps a Windows drive letter (file:///C:/x is C:\x).
+  try { return fileURLToPath(value); }
   catch { return value; }
 }
 
@@ -34,7 +36,7 @@ function renderedTitle(rendered: RenderInfo | undefined) {
   const parts = (rendered?.titleParts || []).map(part => {
     if (typeof part.text === 'string') return part.text;
     const file = part.file || part.fileDiff;
-    if (file?.uri) return localPath(file.uri).split('/').pop();
+    if (file?.uri) return localPath(file.uri).split(/[\\/]/).pop();
     return typeof part.agent?.title === 'string' ? part.agent.title : '';
   }).filter(Boolean);
   return [rendered?.titlePrefix, parts.join(' ') || rendered?.title].filter(value => typeof value === 'string' && value).join(' ');
@@ -96,7 +98,7 @@ function toolResult(step: TrajectoryStep, base: Omit<ConversationRow, 'role'>): 
       row.output = excerpt(edit.diff.unifiedDiff.lines.map(line => (prefix[line.type || ''] || ' ') + (line.text || '')).join('\n'), 32768);
     }
   }
-  if (call.title === call.name && call.path) call.title = excerpt(call.path.split('/').pop()!, 220);
+  if (call.title === call.name && call.path) call.title = excerpt(call.path.split(/[\\/]/).pop()!, 220);
   const error = step.error?.userErrorMessage || step.error?.shortError;
   if (!rendered?.hidden && typeof error === 'string') row.output = excerpt([row.output, error].filter(Boolean).join('\n\n'), 32768);
   // A proposed plan/focus is not confirmed until the corresponding tool succeeds.

@@ -200,7 +200,7 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       if (delivery === 'queue') store.setState({ queue: [...store.getState().queue, { id: '', text, local: true }], toast: '已排队，当前执行结束后发送' });
       else if (delivery) store.setState({ toast: '已打断当前执行并发送' });
       if (draft) {
-        if (!value?.id) throw new Error('未收到新会话 ID，请先在 Mac 查看');
+        if (!value?.id) throw new Error('未收到新会话 ID，请先在电脑上查看');
         store.setState({ nextChat: value.id }); modelChoices.set(JSON.stringify([s.deviceId, value.id]), s.model);
         createTimer = setTimeout(() => { store.setState({ nextChat: '', error: 'Mac 已创建会话，目录仍在同步，请返回项目列表查看。' }); }, 30000);
         renderCatalog(store.getState().devices);

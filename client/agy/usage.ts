@@ -8,8 +8,10 @@ import WebSocket from 'ws';
 
 // Compile this isolated source with Node's type eraser: function.toString() from
 // a loader may capture injected helpers that do not exist in the remote renderer.
-const rendererSource = stripTypeScriptTypes(await readFile(new URL('./usage-renderer.ts', import.meta.url), 'utf8'), { mode: 'strip' })
-  .replace('export async function rendererUsage', 'async function rendererUsage').trim();
+declare const __AGY_RENDERER_SOURCE__: string | undefined;
+const rendererSource = typeof __AGY_RENDERER_SOURCE__ !== 'undefined' ? __AGY_RENDERER_SOURCE__
+  : stripTypeScriptTypes(await readFile(new URL('./usage-renderer.ts', import.meta.url), 'utf8'), { mode: 'strip' })
+    .replace('export async function rendererUsage', 'async function rendererUsage').trim();
 export function rendererUsageExpression(profile: string[], refresh: boolean) {
   return `(${rendererSource})(${JSON.stringify(profile)},${refresh === true})`;
 }
@@ -60,8 +62,16 @@ async function connect(file: string) {
   };
 }
 
-export async function localUsage(base: string, refresh = false, userData = process.env.AGY_USER_DATA_DIR || join(homedir(), 'Library/Application Support/Antigravity')) {
-  const profile = relative(homedir(), resolve(base)).split('/');
+/** Electron's userData directory of the Antigravity App, where it writes DevToolsActivePort. */
+export function antigravityUserData(platform = process.platform, env = process.env, home = homedir()) {
+  if (env.AGY_USER_DATA_DIR) return env.AGY_USER_DATA_DIR;
+  if (platform === 'darwin') return join(home, 'Library/Application Support/Antigravity');
+  if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Antigravity');
+  return join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Antigravity');
+}
+
+export async function localUsage(base: string, refresh = false, userData = antigravityUserData()) {
+  const profile = relative(homedir(), resolve(base)).split(/[\\/]/);
   const client = await connect(join(userData, 'DevToolsActivePort'));
   try {
     const { targetInfos } = await client.call<{ targetInfos: { type: string; url: string; targetId: string }[] }>('Target.getTargets');

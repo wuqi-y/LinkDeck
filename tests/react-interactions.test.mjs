@@ -124,6 +124,9 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   await dom.click('#toggle-all-projects'); assert.equal(dom.document.getElementById('agent-dirty-bar').hidden, false);
   await dom.click('#apply-agent-changes'); assert.deepEqual(connected.projectIds, ['p']); assert.deepEqual(connected.codexProjectIds, ['codex-a', 'codex-b']); assert.equal('codexEndpoint' in connected, false); assert.equal(dom.document.getElementById('agent-dirty-bar').hidden, true);
   assert.equal(dom.document.querySelector('.toast').classList.contains('success'), true);
+  await dom.act(async () => listener({ ...host, agents: { agy: { detail: '', reports: [] }, codex: { detail: '', reports: [] } } }));
+  assert.equal(dom.document.getElementById('agent-tab-count').textContent, '2');
+  assert.equal(dom.document.getElementById('agent-roster-count').textContent, '2');
   await dom.act(async () => listener({ ...host, agents: { claude: { status: 'ready' } } }));
   assert.equal(dom.document.getElementById('agent-tab-count').textContent, '3');
   assert.equal(dom.document.getElementById('agent-roster-count').textContent, '3');

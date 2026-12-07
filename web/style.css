@@ -354,6 +354,27 @@
   font-variant-numeric: tabular-nums;
 }
 
+.device-create {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 11px var(--mono);
+  cursor: pointer;
+}
+
+.device-create:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--accent-bright);
+}
+
+.device-create:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
 .device-note {
   margin: 8px 6px;
   font-size: 12.5px;

@@ -201,8 +201,17 @@ export function createDesktop(api: DesktopApi) {
     },
     async action(name: 'disconnect' | 'retry') {
       const gen = generation; store.setState({ error: '' });
-      try { const host = unwrap(await api[name]()); if (gen === generation) { applyHost(host); toast(name === 'disconnect' ? '已断开中转服务连接' : '正在重新连接 iTerm2…'); } }
+      try { const host = unwrap(await api[name]()); if (gen === generation) { applyHost(host); toast(name === 'disconnect' ? '已断开中转服务连接' : `正在重新连接 ${api.platform === 'win32' ? 'PowerShell' : 'iTerm2'}…`); } }
       catch (error) { if (gen === generation) report(error); }
+    },
+    /** Windows: a new PowerShell session hosted by the Client; the state broadcast lists it. */
+    async createTerminal() {
+      try { unwrap(await api.createTerminal()); toast('已新建 PowerShell 会话', 'success'); }
+      catch (error) { report(error); }
+    },
+    async closeTerminal(sessionId: string) {
+      try { applyHost(unwrap(await api.closeTerminal(sessionId))); toast('已关闭 PowerShell 会话'); }
+      catch (error) { report(error); }
     },
     async setSessions(sessions: boolean) {
       if (!store.getState().sessionReady || store.getState().sessionSaving) return;

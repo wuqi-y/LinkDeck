@@ -19,6 +19,20 @@ function imageMagic(head: Buffer): string | null {
   return null;
 }
 
+/** The file name used on disk. Windows forbids some characters and device names that are
+ * valid elsewhere (a `:` would even open an NTFS stream); those are replaced there. */
+export function diskName(name: string, platform = process.platform) {
+  if (platform !== 'win32') return name;
+  let safe = [...name].map(char => char.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(char) ? '_' : char).join('').replace(/[. ]+$/, '');
+  if (/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(safe)) safe = '_' + safe;
+  // Keep the full path under the 260-character limit many Windows programs still have.
+  if (safe.length > 120) {
+    const ext = /\.[^.]{1,16}$/.exec(safe)?.[0] || '';
+    safe = safe.slice(0, 120 - ext.length) + ext;
+  }
+  return safe || 'attachment';
+}
+
 /** Attachments sent from the browser land in a private Client directory and
  * are referenced later by ID. The browser never chooses a host path. Files are
  * kept after sending: Codex history refers to them by path. The relay server
@@ -26,13 +40,15 @@ function imageMagic(head: Buffer): string | null {
 export class UploadStore {
   private entries = new Map<string, Entry>();
   private ready?: Promise<void>;
-  constructor(readonly root = defaultRoot) {}
+  constructor(readonly root = defaultRoot, private platform = process.platform) {}
 
   private prepare() {
     return this.ready ??= (async () => {
       await mkdir(this.root, { recursive: true, mode: 0o700 });
       const info = await lstat(this.root);
-      if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid?.() || (info.mode & 0o077)) {
+      // Windows has no POSIX owner or mode bits; the directory inherits the ACL of the user's checkout.
+      const shared = this.platform !== 'win32' && (info.uid !== process.getuid?.() || (info.mode & 0o077));
+      if (!info.isDirectory() || info.isSymbolicLink() || shared) {
         throw new Error('附件目录必须仅当前用户可访问');
       }
     })().catch(error => { this.ready = undefined; throw error; });
@@ -48,7 +64,7 @@ export class UploadStore {
       if (pending >= MAX_PENDING) throw new Error('正在上传的附件过多，请稍后再试');
       const dir = join(this.root, chunk.uploadId);
       await mkdir(dir, { mode: 0o700 });
-      entry = { uploadId: chunk.uploadId, name: chunk.name, mime: chunk.mime, size: chunk.size, path: join(dir, chunk.name),
+      entry = { uploadId: chunk.uploadId, name: chunk.name, mime: chunk.mime, size: chunk.size, path: join(dir, diskName(chunk.name, this.platform)),
         image: false, received: 0 };
       this.entries.set(chunk.uploadId, entry);
     }
@@ -85,4 +101,7 @@ export class UploadStore {
   }
 }
 
-export const uploads = new UploadStore();
+export let uploads = new UploadStore();
+
+/** Installed apps keep attachments in the writable, private Electron profile. */
+export function configureUploads(directory: string) { uploads = new UploadStore(directory); }

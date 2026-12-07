@@ -9,6 +9,14 @@ const SOURCE_FILE_RE = /\.(?:[cm]?[jt]s|tsx|py|json)$/;
 const IGNORED_DIRS = new Set(['node_modules', '__pycache__', '.git', '.client-data', '.venv']);
 const DEBOUNCE_MS = 200;
 
+/** Ends a child and everything it started. Windows has no SIGTERM, and kill() there
+ * ends only the direct child, which would leave its Electron process running. */
+function terminate(child: import('node:child_process').ChildProcess, signal: NodeJS.Signals) {
+  if (process.platform !== 'win32' || !child.pid) { child.kill(signal); return; }
+  const taskkill = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  taskkill.on('error', () => child.kill(signal));
+}
+
 function parseArgs(argv: string[]) {
   const separator = argv.indexOf('--');
   if (separator === -1) throw new Error('用法: node scripts/dev-watch.ts --watch <path> ... -- <nodeArgs...>');
@@ -154,14 +162,14 @@ async function main() {
     }
     return new Promise<void>(resolve => {
       const killTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) terminate(child, 'SIGKILL');
       }, 5000);
       killTimer.unref();
       child.once('exit', () => {
         clearTimeout(killTimer);
         resolve();
       });
-      child.kill('SIGTERM');
+      terminate(child, 'SIGTERM');
     });
   }
 

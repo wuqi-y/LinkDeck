@@ -14,6 +14,12 @@ export interface DesktopViewBindings {
 "relay-status"?: ComponentProps<'span'>;
 "pipeline-diagram"?: ComponentProps<'div'>;
 "node-iterm"?: ComponentProps<'div'>;
+"nav-terminal-label"?: ComponentProps<'span'>;
+"pipe-terminal-title"?: ComponentProps<'span'>;
+"overview-term-title"?: ComponentProps<'h3'>;
+"overview-term-subtitle"?: ComponentProps<'small'>;
+"adapter-terminal"?: ComponentProps<'span'>;
+"tip-terminal"?: ComponentProps<'li'>;
 "node-agent"?: ComponentProps<'div'>;
 "link-left"?: ComponentProps<'div'>;
 "link-right"?: ComponentProps<'div'>;
@@ -146,7 +152,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <button type={"button"} id={"tab-terminal"} className={"channel-tab"} role={"tab"} data-tab={"terminal"} aria-selected={"false"} aria-controls={"panel-terminal"} {...bindings["tab-terminal"]}>{content["tab-terminal"] ?? <><svg className={"icon nav-icon"} viewBox={"0 0 24 24"} aria-hidden={"true"}><rect x={"3"} y={"4"} width={"18"} height={"16"} rx={"3"}></rect>
 <path d={"m7.5 10 3 2.5-3 2.5M12.5 15h4"}></path>
 </svg>
-<span className={"nav-label"}>{"iTerm2"}</span>
+<span id={"nav-terminal-label"} className={"nav-label"} {...bindings["nav-terminal-label"]}>{content["nav-terminal-label"] ?? <>{"iTerm2"}</>}</span>
 <span id={"session-count"} className={"tab-chip"} {...bindings["session-count"]}>{content["session-count"] ?? <>{"0"}</>}</span>
 </>}</button>
 <button type={"button"} id={"tab-access"} className={"channel-tab"} role={"tab"} data-tab={"access"} aria-selected={"false"} aria-controls={"panel-access"} {...bindings["tab-access"]}>{content["tab-access"] ?? <><svg className={"icon nav-icon"} viewBox={"0 0 24 24"} aria-hidden={"true"}><path d={"M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6Z"}></path>
@@ -194,7 +200,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </div>
 </div>
 <div id={"pipeline-diagram"} className={"pipeline-diagram"} data-phase={"idle"} aria-hidden={"true"} {...bindings["pipeline-diagram"]}><div className={"pipe-sources"}><div id={"node-iterm"} className={"pipe-node pipe-source"} {...bindings["node-iterm"]}>{content["node-iterm"] ?? <><span className={"pipe-dot"}></span>
-<span className={"pipe-title"}>{"iTerm2"}</span>
+<span id={"pipe-terminal-title"} className={"pipe-title"} {...bindings["pipe-terminal-title"]}>{content["pipe-terminal-title"] ?? <>{"iTerm2"}</>}</span>
 </>}</div>
 <div id={"node-agent"} className={"pipe-node pipe-source"} {...bindings["node-agent"]}>{content["node-agent"] ?? <><span className={"pipe-dot"}></span>
 <span className={"pipe-title"}>{"Agent"}</span>
@@ -241,8 +247,8 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <path d={"m7.5 10 3 2.5-3 2.5M12.5 15h4"}></path>
 </svg>
 </span>
-<div><h3>{"iTerm2"}</h3>
-<small>{"窗口、标签页与分屏"}</small>
+<div><h3 id={"overview-term-title"} {...bindings["overview-term-title"]}>{content["overview-term-title"] ?? <>{"iTerm2"}</>}</h3>
+<small id={"overview-term-subtitle"} {...bindings["overview-term-subtitle"]}>{content["overview-term-subtitle"] ?? <>{"窗口、标签页与分屏"}</>}</small>
 </div>
 </div>
 <span id={"overview-term-pill"} className={"status-pill"} {...bindings["overview-term-pill"]}>{content["overview-term-pill"] ?? <>{"未连接"}</>}</span>
@@ -309,9 +315,9 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <div className={"adapter-pills"}><span className={"adapter-pill is-ready"}><i className={"adapter-dot"} aria-hidden={"true"}></i>
 {"Antigravity Agent"}<em>{"已接入"}</em>
 </span>
-<span className={"adapter-pill is-ready"}><i className={"adapter-dot"} aria-hidden={"true"}></i>
+<span id={"adapter-terminal"} className={"adapter-pill is-ready"} {...bindings["adapter-terminal"]}>{content["adapter-terminal"] ?? <><i className={"adapter-dot"} aria-hidden={"true"}></i>
 {"iTerm2"}<em>{"已接入"}</em>
-</span>
+</>}</span>
 <span className={"adapter-pill is-planned"}><i className={"adapter-dot"} aria-hidden={"true"}></i>
 {"SSH 远程主机"}<em>{"规划中"}</em>
 </span>
@@ -450,7 +456,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <span id={"access-block-count"} className={"count-chip"} {...bindings["access-block-count"]}>{content["access-block-count"] ?? <>{"0"}</>}</span>
 </div>
 </div>
-<p className={"panel-card-note"}>{"列表中的浏览器即使知道访问密码也无法连接本机。对方换用其他浏览器、无痕窗口或清除浏览器数据后可能识别不到，必要时请同时修改访问密码。"}</p>
+<p className={"panel-card-note"}>{"列表中的浏览器即使知道访问密码也无法连接本机。拉黑默认同时按浏览器指纹拦截，无痕窗口和清除数据后仍能识别；对方换用其他浏览器后识别不到，必要时请同时修改访问密码。"}</p>
 <div id={"access-blocklist"} className={"web-list"} {...bindings["access-blocklist"]}>{content["access-blocklist"] ?? <><p className={"web-list-empty"}>{"黑名单为空"}</p>
 </>}</div>
 </div>
@@ -490,8 +496,8 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <p id={"error"} className={"error"} role={"alert"} hidden {...bindings["error"]}>{content["error"] ?? <></>}</p>
 </>}</form>
 <details className={"help-card"} open><summary>{"快速上手与快捷键"}</summary>
-<ol><li><strong>{"iTerm2 同步"}</strong>
-{"：打开 iTerm2 → Settings → General → Magic，启用 Python API。"}</li>
+<ol><li id={"tip-terminal"} {...bindings["tip-terminal"]}>{content["tip-terminal"] ?? <><strong>{"iTerm2 同步"}</strong>
+{"：打开 iTerm2 → Settings → General → Magic，启用 Python API。"}</>}</li>
 <li><strong>{"Agent 协作"}</strong>
 {"：在左侧「Agent」页签勾选共享项目或插件，并按需开启手机端新建/续聊。"}</li>
 <li><strong>{"远程接入"}</strong>
@@ -500,8 +506,8 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 {" 收起侧边栏、"}<kbd className={"kbd"}>{"⌘/Ctrl+1~5"}</kbd>
 {" 切页、"}<kbd className={"kbd"}>{"⌘/Ctrl+↵"}</kbd>
 {" 连接、"}<kbd className={"kbd"}>{"⌘/Ctrl+K"}</kbd>
-{" 搜 iTerm2、"}<kbd className={"kbd"}>{"⌘/Ctrl+⇧+R"}</kbd>
-{" 重连 iTerm2。"}</li>
+{" 搜会话、"}<kbd className={"kbd"}>{"⌘/Ctrl+⇧+R"}</kbd>
+{" 重连终端。"}</li>
 </ol>
 </details>
 </>}</section>

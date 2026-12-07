@@ -55,7 +55,7 @@ export class AgyHost {
       if (await sessionsEnabled(configDir)) {
         await installSidecar(configDir);
         socket = await endpoint(dataDir);
-        if (!socket) this.chatDetail = '开关已开启，等待 Mac 上的 Antigravity 连接扩展';
+        if (!socket) this.chatDetail = '开关已开启，等待本机 Antigravity 连接扩展';
         else this.chatDetail = socket.userTurns ? '可新建和继续会话' : '开关已开启，正在等待 Antigravity 加载更新后的会话扩展';
       }
     } catch (error) {

@@ -1,7 +1,7 @@
 import { errorMessage } from '../../../shared/errors.ts';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { ipcDir, privateDirectory } from './ipc.ts';
+import { ipcDir, pipeName, privateDirectory, publishPipe } from './ipc.ts';
 import { cancelCascade, createConversation, deleteQueuedMessage, modelOptions, probeRuntime, queuedMessages, sendMessage, stepActivity } from './message.ts';
 
 await privateDirectory(true);
@@ -37,5 +37,11 @@ const server = createServer(socket => {
   socket.on('data', receive);
 });
 server.maxConnections = 16;
-server.listen(join(ipcDir, process.pid + '.sock'));
+if (process.platform === 'win32') {
+  // Named pipes live outside the file system; the Client finds this one through `<pid>.pipe`.
+  const pipe = pipeName();
+  server.listen(pipe, () => {
+    publishPipe(pipe).catch(error => { console.error('无法发布续聊扩展管道：' + errorMessage(error)); process.exit(1); });
+  });
+} else server.listen(join(ipcDir, process.pid + '.sock'));
 process.once('SIGTERM', () => server.close());

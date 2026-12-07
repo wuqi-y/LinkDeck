@@ -1,0 +1,24 @@
+import { build as viteBuild } from 'vite';
+import { build, transform } from 'esbuild';
+import { readFile, rm } from 'node:fs/promises';
+import { preloadOptions } from './preload.ts';
+
+/** Bundle the installed client independently of the checkout and its TS loader. */
+export async function buildClient() {
+  await viteBuild({ mode: 'desktop' });
+  await build(preloadOptions('dist/desktop/preload.cjs'));
+  await rm('dist/client', { recursive: true, force: true });
+  const renderer = await transform(await readFile('client/agy/usage-renderer.ts', 'utf8'), { loader: 'ts', target: 'es2022' });
+  await build({
+    entryPoints: { main: 'client/main.ts', 'agy-sidecar': 'client/agy/sidecar/main.ts' },
+    outdir: 'dist/client', outExtension: { '.js': '.mjs' }, bundle: true,
+    platform: 'node', format: 'esm', target: 'node22',
+    external: ['electron', 'node-pty'],
+    // CJS dependencies still require Node builtins inside the ESM bundle.
+    banner: { js: "import { createRequire as createBundleRequire } from 'node:module'; const require = createBundleRequire(import.meta.url);" },
+    define: {
+      __CLIENT_BUILD__: 'true',
+      __AGY_RENDERER_SOURCE__: JSON.stringify(renderer.code.replace('export async function rendererUsage', 'async function rendererUsage').trim()),
+    },
+  });
+}

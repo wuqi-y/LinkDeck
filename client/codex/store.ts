@@ -1,12 +1,13 @@
 import { errorCode } from '../../shared/errors.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { lstat, access, readdir, readFile } from 'node:fs/promises';
-import { join, basename, resolve, isAbsolute } from 'node:path';
+import { constants } from 'node:fs';
+import { lstat, access, readdir, readFile, open, realpath } from 'node:fs/promises';
+import { join, basename, resolve, isAbsolute, relative, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { UUID } from '../../shared/agy.ts';
-import { readJsonlPage } from '../storage/jsonl.ts';
+import { readJsonlPage, samePath } from '../storage/jsonl.ts';
 import { codexRow } from './transcript.ts';
 import { object } from '../../shared/agents.ts';
 import { codexThreadTitle } from '../../shared/codex.ts';
@@ -160,10 +161,139 @@ export async function codexHistory(home: string, thread: CodexThread, args: { be
   // arbitrary file outside sessions, even if it is manually modified locally.
   const sessions = join(home, 'sessions');
   if (!basename(thread.rollout).endsWith(thread.id + '.jsonl')) throw new Error('会话记录与会话 ID 不匹配');
-  return readJsonlPage(sessions, resolve(thread.rollout), args, (value, offset) => codexRow(value, offset, thread.historyMode), metadata => {
+  return readJsonlPage(sessions, resolve(thread.rollout), args, (value, offset) => codexRow(value, offset, thread.historyMode, thread.cwd), metadata => {
     const record = metadata as { type?: string; payload?: { id?: string; cwd?: string } } | null;
     if (record?.type !== 'session_meta' || record.payload?.id !== thread.id || record.payload?.cwd !== thread.cwd) throw new Error('会话记录与授权项目不匹配');
   });
+}
+
+export const CODEX_ROLLOUT_STALE_MS = 2 * 60 * 60 * 1000;
+export interface RolloutProbeEntry { sig: string; active: boolean; mtimeMs: number }
+
+const FIRST_PROBE_BYTES = 8 * 1024;
+const NEXT_PROBE_BYTES = 256 * 1024;
+const MAX_SCAN_BYTES = 16 * 1024 * 1024;
+const MAX_CARRY_BYTES = 8 * 1024 * 1024;
+const ROLLOUT_MARKERS = ['task_complete', 'turn_aborted', 'task_started', 'turn_completed', 'turn_started', 'shutdown_complete'] as const;
+const TERMINAL_EVENTS = new Set(['task_complete', 'turn_aborted', 'turn_completed', 'shutdown_complete']);
+const START_EVENTS = new Set(['task_started', 'turn_started']);
+
+function containsMarker(buf: Buffer | string) {
+  return ROLLOUT_MARKERS.some(marker => buf.includes(marker));
+}
+
+function scanChunkBackward(slice: Buffer): boolean | null {
+  let end = slice.length;
+  while (end > 0) {
+    const nl = slice.lastIndexOf(10, end - 1);
+    const start = nl < 0 ? 0 : nl + 1;
+    const lineBuf = slice.subarray(start, end);
+    end = nl;
+    if (!lineBuf.length || !containsMarker(lineBuf)) continue;
+    const text = lineBuf.toString('utf8').trim();
+    if (!text) continue;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const obj = parsed as Record<string, unknown>;
+      if (obj.type !== 'event_msg' || !obj.payload || typeof obj.payload !== 'object' || Array.isArray(obj.payload)) continue;
+      const pt = (obj.payload as Record<string, unknown>).type;
+      if (typeof pt !== 'string') continue;
+      if (TERMINAL_EVENTS.has(pt)) return false;
+      if (START_EVENTS.has(pt)) return true;
+    } catch {
+      // Ignore partial or malformed lines in an actively written rollout.
+    }
+  }
+  return null;
+}
+
+export async function codexRolloutActive(
+  home: string,
+  thread: Pick<CodexThread, 'id' | 'rollout'>,
+  cache?: Map<string, RolloutProbeEntry>,
+  options: { now?: number; staleMs?: number } = {},
+): Promise<boolean> {
+  try {
+    if (!UUID.test(thread.id) || !basename(thread.rollout).endsWith(thread.id + '.jsonl')) return false;
+    const file = resolve(thread.rollout);
+    const now = options.now ?? Date.now();
+    const staleMs = options.staleMs ?? CODEX_ROLLOUT_STALE_MS;
+    const info = await lstat(file);
+    if (!info.isFile() || info.isSymbolicLink()) return false;
+    const sig = `${info.ino}:${info.size}:${info.mtimeMs}`;
+    const cached = cache?.get(thread.id);
+    if (cached && cached.sig === sig) return cached.active && (now - cached.mtimeMs <= staleMs);
+    if (info.size === 0 || now - info.mtimeMs > staleMs) {
+      cache?.set(thread.id, { sig, active: false, mtimeMs: info.mtimeMs });
+      return false;
+    }
+    const sessions = join(home, 'sessions');
+    const base = await realpath(sessions);
+    const target = await realpath(file);
+    const rel = relative(resolve(sessions), file);
+    const rootPrefix = base.endsWith(sep) ? base : base + sep;
+    if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)
+      || !samePath(target, resolve(base, rel)) || !samePath(target.slice(0, rootPrefix.length), rootPrefix)) {
+      return false;
+    }
+    const fd = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const stat = await fd.stat();
+      if (!stat.isFile() || !samePath(await realpath(file), target)) return false;
+      const fdSig = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+      if (stat.size === 0 || now - stat.mtimeMs > staleMs) {
+        cache?.set(thread.id, { sig: fdSig, active: false, mtimeMs: stat.mtimeMs });
+        return false;
+      }
+      let pos = stat.size;
+      let scanned = 0;
+      let carry: Buffer = Buffer.alloc(0);
+      let active = false;
+      let chunkSize = FIRST_PROBE_BYTES;
+      while (pos > 0 && scanned < MAX_SCAN_BYTES) {
+        const len = Math.min(chunkSize, pos, MAX_SCAN_BYTES - scanned);
+        const readStart = pos - len;
+        const raw = Buffer.alloc(len);
+        const { bytesRead } = await fd.read(raw, 0, len, readStart);
+        if (bytesRead <= 0) break;
+        const piece = raw.subarray(0, bytesRead);
+        const combined = carry.length ? Buffer.concat([piece, carry]) : piece;
+        let slice: Buffer;
+        if (readStart > 0) {
+          const firstNl = combined.indexOf(10);
+          if (firstNl < 0) {
+            carry = combined.length > MAX_CARRY_BYTES ? Buffer.alloc(0) : combined;
+            pos = readStart;
+            scanned += bytesRead;
+            chunkSize = NEXT_PROBE_BYTES;
+            continue;
+          }
+          carry = firstNl > MAX_CARRY_BYTES ? Buffer.alloc(0) : combined.subarray(0, firstNl);
+          slice = combined.subarray(firstNl + 1);
+        } else {
+          carry = Buffer.alloc(0);
+          slice = combined;
+        }
+        if (slice.length && containsMarker(slice)) {
+          const verdict = scanChunkBackward(slice);
+          if (verdict !== null) {
+            active = verdict;
+            break;
+          }
+        }
+        pos = readStart;
+        scanned += bytesRead;
+        chunkSize = NEXT_PROBE_BYTES;
+      }
+      cache?.set(thread.id, { sig: fdSig, active, mtimeMs: stat.mtimeMs });
+      return active && (now - stat.mtimeMs <= staleMs);
+    } finally {
+      await fd.close();
+    }
+  } catch {
+    return false;
+  }
 }
 
 export const codexProjectId = projectId;

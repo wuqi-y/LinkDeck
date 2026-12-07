@@ -56,7 +56,7 @@ export function Directory({ onNavigate, onClose, visible = true, searchRequest =
     }} /></div>}
     <div className="directory-scroll">
       <h2 className="directory-label">项目</h2>
-      {!devices.length && <p className="empty-sidebar" role="status">等待 Mac Client 连接</p>}
+      {!devices.length && <p className="empty-sidebar" role="status">等待客户端连接</p>}
       {query.trim() && devices.length > 0 && !devices.some(device => device.agents.some(agent => agent.items.some(matchesQuery))) && <p className="empty-sidebar" role="status">没有匹配的项目或会话</p>}
       {devices.map(device => <section key={device.id} className="device">
         {devices.length > 1 && <h3 className="device-name">{device.name}</h3>}

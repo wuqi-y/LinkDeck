@@ -1,4 +1,4 @@
-import type { BrowserIdentity, BrowserInfo } from '../../shared/web-access.ts';
+import { describeBrowser, type BrowserIdentity, type BrowserInfo } from '../../shared/web-access.ts';
 
 export const BROWSER_ID_KEY = 'linkdeck-browser-id';
 type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
@@ -47,8 +47,8 @@ export function browserId(stores: Storage[] = storages()): string {
   return id;
 }
 
-/** Renders text and shapes; the pixels differ with GPU, driver, fonts and anti-aliasing. */
-function canvasTrait() {
+/** Pixels of one canvas render. Safari, Firefox private windows and Brave add noise to every read. */
+function canvasPixels() {
   try {
     const canvas = document.createElement('canvas');
     canvas.width = 240; canvas.height = 60;
@@ -56,8 +56,8 @@ function canvasTrait() {
     if (!context) return '';
     context.textBaseline = 'top'; context.font = '16px "Arial", "PingFang SC", sans-serif';
     context.fillStyle = '#f60'; context.fillRect(100, 1, 62, 20);
-    context.fillStyle = '#069'; context.fillText('LinkDeck 远程 🖥️ 0123', 2, 15);
-    context.fillStyle = 'rgba(102, 204, 0, 0.7)'; context.fillText('LinkDeck 远程 🖥️ 0123', 4, 17);
+    context.fillStyle = '#069'; context.fillText('LinkDeck \u8fdc\u7a0b \ud83d\udda5\ufe0f 0123', 2, 15);
+    context.fillStyle = 'rgba(102, 204, 0, 0.7)'; context.fillText('LinkDeck \u8fdc\u7a0b \ud83d\udda5\ufe0f 0123', 4, 17);
     return canvas.toDataURL();
   } catch { return ''; }
 }
@@ -86,17 +86,76 @@ export function browserInfo(): BrowserInfo {
   };
 }
 
+type Engine = 'chromium' | 'webkit' | 'gecko' | 'other';
+export interface FingerprintSource {
+  userAgent: string; platform: string; language: string; timezone: string;
+  screen: { width: number; height: number; colorDepth: number } | null;
+  cores: number | null; memory: number | null; touchPoints: number;
+  /** Brave randomizes most hardware values per session. */
+  brave: boolean;
+  webgl: string;
+  /** Hash of the canvas pixels when two renders are identical; empty otherwise. */
+  canvas: string;
+}
+
+/** The rendering engine decides which traits survive a private window. Every iOS browser is WebKit. */
+function engineOf(source: FingerprintSource): Engine {
+  const ua = source.userAgent;
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && source.touchPoints > 1)) return 'webkit';
+  if (/Firefox\//.test(ua)) return 'gecko';
+  if (/Chrome\/|Chromium\//.test(ua)) return 'chromium';
+  if (/AppleWebKit/.test(ua)) return 'webkit';
+  return 'other';
+}
+
 /**
- * Stable traits of this browser and machine, hashed. Unlike the ID it survives
- * clearing site data, but two phones of the same model and OS version can match.
+ * Traits that stay the same in a normal and a private (incognito) window of the same browser
+ * on the same machine, and across browser updates. Left out on purpose:
+ * - Canvas pixels: Safari, Firefox private windows and Brave add random noise to every read.
+ * - Browser version and pixel ratio: change with updates and page zoom.
+ * - Full language list: reduced in some private modes; only the primary language is kept.
+ * - Safari: screen and window sizes are replaced in private windows, CPU cores are capped.
+ * - Firefox private windows: CPU cores are rounded to 4/8 and touch points collapsed.
+ * - Brave: hardware values and the GPU name are randomized per session.
  */
-export function browserFingerprint(info = browserInfo()) {
-  const nav = (typeof navigator === 'undefined' ? {} : navigator) as Partial<Navigator>;
+export function fingerprintTraits(source: FingerprintSource) {
+  const engine = source.brave ? 'brave' : engineOf(source);
+  const { browser, os, kind } = describeBrowser({ userAgent: source.userAgent, platform: source.platform, touch: source.touchPoints > 0 });
+  const unversioned = (text: string) => text.replace(/\s*[\d.]+$/, '');
+  const traits: Record<string, string | number | boolean | null> = {
+    engine, browser: unversioned(browser), os: unversioned(os), kind, platform: source.platform,
+    language: source.language.toLowerCase(), timezone: source.timezone, colorDepth: source.screen?.colorDepth ?? 0,
+    touch: source.touchPoints > 0,
+  };
+  if (engine !== 'brave') traits.gpu = source.webgl;
+  // Safari private windows replace screen and window sizes, so only Chromium and Firefox can use them.
+  // Sorted so turning a tablet does not change the fingerprint.
+  if (engine === 'chromium' || engine === 'gecko') {
+    traits.screen = source.screen ? [source.screen.width, source.screen.height].sort((a, b) => b - a).join('\u00d7') : '';
+  }
+  if (engine === 'chromium') { traits.cores = source.cores; traits.memory = source.memory; traits.touchPoints = source.touchPoints; traits.canvas = source.canvas; }
+  return traits;
+}
+
+function fingerprintSource(info: BrowserInfo): FingerprintSource {
+  const nav = (typeof navigator === 'undefined' ? {} : navigator) as Partial<Navigator> & { brave?: unknown };
   const screen = typeof window !== 'undefined' ? window.screen : undefined;
-  return hash64(JSON.stringify([
-    info.userAgent, info.platform, [...(nav.languages || [info.language])], info.timezone, info.screen,
-    screen?.colorDepth ?? 0, info.cores, info.memory, nav.maxTouchPoints ?? 0, canvasTrait(), webglTrait(),
-  ]));
+  return {
+    userAgent: info.userAgent, platform: info.platform, language: info.language, timezone: info.timezone,
+    screen: screen?.width ? { width: screen.width, height: screen.height, colorDepth: screen.colorDepth ?? 0 } : null,
+    cores: info.cores, memory: info.memory, touchPoints: nav.maxTouchPoints ?? 0, brave: Boolean(nav.brave), webgl: webglTrait(),
+    // Only Chromium renders the canvas identically twice, so only there it tells machines apart.
+    canvas: !nav.brave && engineOf({ userAgent: info.userAgent, platform: info.platform, touchPoints: nav.maxTouchPoints ?? 0 } as FingerprintSource) === 'chromium'
+      ? (() => { const first = canvasPixels(); return first && first === canvasPixels() ? hash64(first) : ''; })() : '',
+  };
+}
+
+/**
+ * Stable traits of this browser and machine, hashed. Unlike the ID it is the same in private
+ * windows and after clearing site data, but two machines of the same model can match.
+ */
+export function browserFingerprint(info = browserInfo(), source = fingerprintSource(info)) {
+  return hash64(JSON.stringify(fingerprintTraits(source)));
 }
 
 let cached: BrowserIdentity | null = null;

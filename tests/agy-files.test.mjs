@@ -64,7 +64,9 @@ test('preview requests enforce shared roots and validate chunk cursors', async t
   const { readLocalFile } = await import('../client/files/read.ts');
   await writeFile(join(dir, 'secret.png'), 'private');
   await symlink(join(dir, 'secret.png'), join(root, 'escape.png'));
-  for (const path of ['../secret.png', 'escape.png']) {
+  // A path starting with `/` is absolute on Windows too (`path.relative` says so);
+  // it must never resolve inside a shared root.
+  for (const path of ['../secret.png', 'escape.png', '/secret.png']) {
     await assert.rejects(readLocalFile([root], { path, view: 'preview' }), /共享/);
   }
   for (const args of [{ offset: -1 }, { offset: 0.5 }, { offset: 1 }, { offset: 0, version: 'invalid' }, { view: 'diff', offset: 0 }]) {

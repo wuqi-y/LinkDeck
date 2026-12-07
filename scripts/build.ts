@@ -1,6 +1,6 @@
 import { build as viteBuild } from 'vite';
 import { build as bundle } from 'esbuild';
-import { preloadOptions } from './preload.ts';
+import { buildClient } from './client-build.ts';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { loadStaticAssets } from '../server/assets.ts';
@@ -10,8 +10,7 @@ const args = process.argv.slice(2);
 if (args.some(arg => arg !== '--client') || args.length > 1) throw new Error('用法: npm run build 或 npm run build:client');
 
 if (args.includes('--client')) {
-  await viteBuild({ mode: 'desktop' });
-  await bundle(preloadOptions('dist/desktop/preload.cjs'));
+  await buildClient();
 } else {
   await viteBuild();
   await rm('dist/public', { recursive: true, force: true });
