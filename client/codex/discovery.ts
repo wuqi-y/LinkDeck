@@ -13,25 +13,37 @@ export const runCommand: Run = (file, args, timeout = 3000) => execute(file, arg
 
 /** Windows system tools by absolute path, so a PATH entry cannot stand in for them. */
 export const windowsTool = (...parts: string[]) => win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', ...parts);
-// One "pid ppid path" line per process, like `ps -axo pid=,ppid=,comm=`. Processes of
-// other users report no ExecutablePath and fall back to the bare name, which never
-// matches an App or CLI path.
-const WINDOWS_PROCESSES = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.ExecutablePath) { $_.ExecutablePath } else { $_.Name }) }";
+export async function windowsPowerShell(run: Run, script: string) {
+  const command = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; " + script;
+  return (await run(windowsTool('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', command], 15_000)).stdout;
+}
+
+// The optional timestamp distinguishes a process from another one reusing its PID.
+export const WINDOWS_PROCESS_TIME = 'yyyyMMddHHmmssffffff';
+const WINDOWS_PROCESSES = `Get-CimInstance Win32_Process | ForEach-Object {
+  $path = if ($_.ExecutablePath) { $_.ExecutablePath } else { $_.Name }
+  $started = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('${WINDOWS_PROCESS_TIME}', [Globalization.CultureInfo]::InvariantCulture) }
+  '{0} {1} {2}{3}{4}' -f $_.ProcessId, $_.ParentProcessId, $path, [char]9, $started
+}`;
 
 export async function processTable(run: Run = runCommand, platform: string = process.platform) {
-  if (platform === 'win32') {
-    return (await run(windowsTool('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESSES], 15_000)).stdout;
-  }
+  if (platform === 'win32') return windowsPowerShell(run, WINDOWS_PROCESSES);
   return (await run('/bin/ps', ['-axo', 'pid=,ppid=,comm='])).stdout;
 }
 
 const fileName = (command: string) => command.split(/[\\/]/).pop() || '';
+export function windowsAppPackage(command: string) {
+  return win32.normalize(command).match(/\\WindowsApps\\(OpenAI\.(?:Codex|ChatGPT(?:-Desktop)?))_[^\\]+__2p2nqsd0c76g0\\/i)?.[1].toLowerCase();
+}
+
 /** The App's main executable. On Windows its Electron helpers share the path. The App
  * is `Codex.exe` / `ChatGPT.exe`; the bundled CLI (`codex.exe` under `resources`) and an
  * npm-installed CLI (under `node_modules`) are never the App. */
 export function appExecutable(command: string) {
   if (/\/(?:ChatGPT|Codex)\.app\/Contents\/MacOS\/(?:ChatGPT|Codex)$/.test(command)) return true;
-  return /[\\/](?:ChatGPT|Codex)\.exe$/i.test(command) && /^(?:ChatGPT|Codex)\./.test(fileName(command))
+  return /[\\/](?:ChatGPT|Codex)\.exe$/i.test(command)
+    && (/^(?:ChatGPT|Codex)\./.test(fileName(command)) || Boolean(windowsAppPackage(command)))
+    && !/[\\/]OpenAI[\\/]Codex[\\/]bin[\\/]/i.test(command)
     && !command.split(/[\\/]/).slice(0, -1).some(part => ['resources', 'node_modules'].includes(part.toLowerCase()));
 }
 /** The Codex CLI binary (`codex`, or `codex.exe` on Windows in any letter case). */
@@ -41,10 +53,10 @@ export function codexCli(command: string) {
 }
 
 export function parseProcessTable(table: string) {
-  const processes = new Map<number, { parent: number; command: string }>();
+  const processes = new Map<number, { parent: number; command: string; started?: string }>();
   for (const line of table.split('\n')) {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
-    if (match) processes.set(Number(match[1]), { parent: Number(match[2]), command: match[3] });
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+?)(?:\t(\d{20}))?$/);
+    if (match) processes.set(Number(match[1]), { parent: Number(match[2]), command: match[3], started: match[4] });
   }
   return processes;
 }

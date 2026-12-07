@@ -67,8 +67,11 @@ test('Codex defaults still select all when the initial project discovery is retr
 });
 
 test('shared mode waits for the restart verification, blocks concurrent saves and retains drafts', async t => {
-  let finish, restarts = 0;
-  const f = fixture(t, { connectCodexBackend: () => { restarts++; return new Promise(resolve => { finish = resolve; }); } });
+  let finish, progress, restarts = 0;
+  const f = fixture(t, {
+    connectCodexBackend: () => { restarts++; return new Promise(resolve => { finish = resolve; }); },
+    onCodexSetupProgress: callback => { progress = callback; return () => { progress = undefined; }; },
+  });
   await f.client.start();
   f.client.store.setState({ token: 'draft-token', name: 'Draft Mac' });
   f.client.select('codex', 'codex', true);
@@ -77,11 +80,14 @@ test('shared mode waits for the restart verification, blocks concurrent saves an
   await f.client.connectCodexBackend(); await f.client.connect();
   assert.equal(restarts, 1); assert.equal(f.calls.length, 0);
   assert.equal(f.client.store.getState().codexModeTarget, true);
+  progress('正在强制退出 Codex，随后会自动重启…');
+  assert.match(f.client.store.getState().codexModeProgress, /强制退出.*自动重启/);
   assert.equal(f.client.store.getState().codexWriteEnabled, false);
   finish({ ok: true, value: { status: 'enabled', detail: 'ChatGPT 已重启，共享连接已验证' } });
   await restarting;
   const state = f.client.store.getState();
   assert.equal(state.codexModeTarget, null); assert.equal(state.codexWriteEnabled, false);
+  assert.equal(state.codexModeProgress, ''); assert.equal(progress, undefined);
   assert.equal(state.codexReconnectRequired, true); assert.match(state.codexSharedMode.detail, /已验证/);
   assert.equal(state.token, 'draft-token'); assert.equal(state.name, 'Draft Mac');
   assert.deepEqual(state.selected.codex, ['codex']); assert.equal(isDirty(state), true);

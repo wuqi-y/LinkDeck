@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import type { WindowsWindowAction } from '../shared/desktop.ts';
 import { codexAccess } from '../shared/codex.ts';
 import { connectInput, savedConfig, trustedPage, desktopDevelopmentUrl, type SavedConfig } from './config.ts';
 import { errorMessage, errorCode } from '../shared/errors.ts';
@@ -193,6 +194,7 @@ async function bootstrap() {
       title: `LinkDeck · ${platformName} 桥接端`, backgroundColor: '#0c1112',
       icon: iconPath, show: false,
       ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 19 } } : { autoHideMenuBar: true }),
+      ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' } : {}),
       webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false },
     });
     window = created;
@@ -276,6 +278,21 @@ async function bootstrap() {
       catch (error) { return { ok: false, error: errorMessage(error) }; }
     });
   }
+  if (process.platform === 'win32') {
+    handle<WindowsWindowAction>('client:window-action', action => {
+      if (!window) throw new Error('找不到 LinkDeck 窗口');
+      switch (action) {
+        case 'minimize': window.minimize(); return;
+        case 'toggle-maximize':
+          if (window.isMaximized()) window.unmaximize();
+          else window.maximize();
+          return;
+        // Use the regular close event so the existing tray behavior still applies.
+        case 'close': window.close(); return;
+        default: throw new Error('无效的窗口操作');
+      }
+    });
+  }
   const showUpdateDialog = (options: Electron.MessageBoxOptions) => window && !window.isDestroyed()
     ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
   const updater = new ClientUpdater({
@@ -322,7 +339,10 @@ async function bootstrap() {
   handle('client:codex-shared-mode', () => codexSharedMode.read());
   handle('client:connect-codex-backend', async () => {
     if (savingConnection) throw new Error('连接配置正在保存，请稍后重启 App');
-    return codexSharedMode.connect();
+    const target = window?.webContents;
+    return codexSharedMode.connect(detail => {
+      if (target && !target.isDestroyed()) target.send('client:codex-setup-progress', detail);
+    });
   });
   handle<unknown>('client:set-codex-remote-enabled', async enabled => {
     if (typeof enabled !== 'boolean') throw new Error('Codex 远程访问开关格式无效');

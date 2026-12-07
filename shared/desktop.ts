@@ -14,6 +14,7 @@ export interface ConnectInput extends CodexAccess { serverUrl: string; name: str
 export interface Choice { id: string; name: string; root?: string }
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 export interface CodexSharedMode { status: 'enabled' | 'disabled' | 'stopped' | 'unknown'; detail: string }
+export type WindowsWindowAction = 'close' | 'minimize' | 'toggle-maximize';
 export interface DesktopApi {
   about(): Promise<Result<AboutInfo>>;
   updateState(): Promise<Result<UpdateState>>;
@@ -27,6 +28,7 @@ export interface DesktopApi {
   onUpdateState(callback: (state: UpdateState) => void): () => void;
   /** Host OS from the sandboxed preload; absent in tests and plain browsers. */
   platform?: string;
+  windowAction?(action: WindowsWindowAction): Promise<Result<void>>;
   getState(): Promise<Result<ClientState>>;
   sessionsEnabled(): Promise<Result<boolean>>;
   setSessionsEnabled(value: boolean): Promise<Result<boolean>>;
@@ -35,6 +37,7 @@ export interface DesktopApi {
   codexProjects(): Promise<Result<Choice[]>>;
   codexSharedMode(): Promise<Result<CodexSharedMode>>;
   connectCodexBackend(): Promise<Result<CodexSharedMode>>;
+  onCodexSetupProgress?(callback: (detail: string) => void): () => void;
   setCodexRemoteEnabled(enabled: boolean): Promise<Result<ClientState>>;
   connect(value: ConnectInput): Promise<Result<ClientState>>;
   disconnect(): Promise<Result<ClientState>>;

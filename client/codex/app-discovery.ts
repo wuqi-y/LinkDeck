@@ -19,12 +19,20 @@ export async function appDebugCandidates(platform: string = process.platform, en
   if (platform !== 'win32') return [appDebugFile];
   if (env.CODEX_APP_DATA_DIR) return [win32.join(env.CODEX_APP_DATA_DIR, DEBUG_FILE)];
   const names = ['Codex', 'ChatGPT'], candidates: string[] = [];
-  if (env.APPDATA) for (const name of names) candidates.push(win32.join(env.APPDATA, name, DEBUG_FILE));
+  function addRoaming(dir: string) {
+    for (const name of names) candidates.push(win32.join(dir, name, DEBUG_FILE));
+    // Recent Windows builds write the port into the Chromium profile. The
+    // Store execution alias can select the chatgpt-desktop profile name.
+    for (const profile of ['Codex', 'chatgpt-desktop']) {
+      candidates.push(win32.join(dir, 'Codex', 'web', profile, DEBUG_FILE));
+    }
+  }
+  if (env.APPDATA) addRoaming(env.APPDATA);
   if (env.LOCALAPPDATA) {
     const packages = win32.join(env.LOCALAPPDATA, 'Packages');
     const entries = await list(packages).catch(error => { if (['ENOENT', 'ENOTDIR'].includes(errorCode(error) || '')) return []; throw error; });
     for (const entry of entries.filter(entry => /openai|codex|chatgpt/i.test(entry)).sort()) {
-      for (const name of names) candidates.push(win32.join(packages, entry, 'LocalCache', 'Roaming', name, DEBUG_FILE));
+      addRoaming(win32.join(packages, entry, 'LocalCache', 'Roaming'));
     }
   }
   return candidates;

@@ -140,6 +140,27 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   await dom.act(async () => dom.root.render(null)); assert.equal(listener, null);
 });
 
+test('only Windows renders custom window buttons and each invokes its own window action', async t => {
+  const dom = await reactDom(t);
+  const actions = [];
+  const ok = value => Promise.resolve({ ok: true, value });
+  const host = { deviceId: 'desktop', relay: 'offline', bridge: 'offline', agents: {},
+    config: { name: 'Desktop', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: [] } };
+  const api = {
+    getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]), codexProjects: () => ok([]),
+    codexSharedMode: () => ok({ status: 'disabled', detail: '' }), sessionsEnabled: () => ok(false), onState: () => () => {},
+    windowAction: action => { actions.push(action); return ok(); },
+  };
+  const render = platform => dom.render(routed(createElement(DesktopPage, { key: platform, client: createDesktop({ ...api, platform }) })));
+  await render('darwin');
+  assert.equal(dom.document.querySelector('.windows-window-controls'), null);
+  await render('win32');
+  const buttons = dom.document.querySelectorAll('.sidebar-brand .windows-window-controls button');
+  assert.equal(buttons.length, 3);
+  await dom.act(async () => { for (const button of buttons) button.click(); });
+  assert.deepEqual(actions, ['close', 'minimize', 'toggle-maximize']);
+});
+
 test('desktop sidebar starts as an icon rail and toggles or resizes to full width', async t => {
   const { DESKTOP_SIDEBAR_DEFAULT, DESKTOP_SIDEBAR_MAX, DESKTOP_SIDEBAR_MIN, DESKTOP_SIDEBAR_RAIL, desktopSidebarMax, resolveDesktopSidebarDrag } = await import('../frontend/desktop/sidebar.ts');
   assert.deepEqual(resolveDesktopSidebarDrag(260.4, 340), { collapsed: false, width: 260 });
@@ -281,7 +302,7 @@ test('React Router switches all Web surfaces and releases inactive connections a
 test('overview surfaces Codex direct-connect notice, reflects accurate status, and jumps to enable or reconnect', async t => {
   const dom = await reactDom(t);
   let mode = { status: 'disabled', detail: 'App 直连尚未启用；首次启用需要重启 App。' };
-  let connected = 0;
+  let connected = 0, finishRestart, onProgress;
   const host = {
     deviceId: 'mac', relay: 'online', bridge: 'offline', detail: '',
     agents: { codex: { detail: 'Codex 续聊不可用：App 调试端口未监听；请在 Client 检查 App 直连状态后保存并重连' } },
@@ -295,10 +316,8 @@ test('overview surfaces Codex direct-connect notice, reflects accurate status, a
     plugins: () => ok([]),
     codexProjects: () => ok([{ id: 'p', name: 'Project' }]),
     codexSharedMode: () => ok(mode),
-    connectCodexBackend: () => {
-      mode = { status: 'enabled', detail: 'App 本机入口已验证；保存并重连后检查消息桥、Codex Home 与后台进程。' };
-      return ok(mode);
-    },
+    connectCodexBackend: () => new Promise(resolve => { finishRestart = resolve; }),
+    onCodexSetupProgress: callback => { onProgress = callback; return () => { onProgress = undefined; }; },
     connect: value => {
       connected++;
       host.config = { ...host.config, ...value };
@@ -332,7 +351,14 @@ test('overview surfaces Codex direct-connect notice, reflects accurate status, a
   assert.equal(dom.document.activeElement, dom.document.getElementById('codex-connect-backend'));
 
   await dom.click('#codex-connect-backend');
+  await dom.act(async () => { onProgress('正在强制退出 Codex，随后会自动重启…'); });
+  assert.match(dom.document.getElementById('codex-mode-status').textContent, /强制退出.*自动重启/);
   await dom.click('#tab-overview');
+  assert.match(dom.document.getElementById('overview-codex-notice-desc').textContent, /强制退出.*自动重启/);
+  await dom.act(async () => {
+    mode = { status: 'enabled', detail: 'App 本机入口已验证；保存并重连后检查消息桥、Codex Home 与后台进程。' };
+    finishRestart({ ok: true, value: mode });
+  });
   assert.equal(notice.hidden, false);
   assert.match(dom.document.getElementById('overview-codex-notice-title').textContent, /待保存并重连/);
   assert.equal(action.textContent, '保存并重连');

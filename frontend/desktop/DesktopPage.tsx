@@ -7,6 +7,8 @@ import { pluginPresentation } from './presentation.ts';
 import { DESKTOP_SIDEBAR_COLLAPSED_KEY, DESKTOP_SIDEBAR_DEFAULT, DESKTOP_SIDEBAR_MAX, DESKTOP_SIDEBAR_MIN, DESKTOP_SIDEBAR_RAIL, DESKTOP_SIDEBAR_WIDTH_KEY, desktopSidebarMax, readDesktopSidebarCollapsed, readDesktopSidebarWidth, resolveDesktopSidebarDrag } from './sidebar.ts';
 import { readPreference, replayAnimation, writePreference } from '../ui/preferences.ts';
 import type { TerminalSession } from '../../shared/terminal.ts';
+import type { WindowsWindowAction } from '../../shared/desktop.ts';
+import { errorMessage } from '../../shared/errors.ts';
 import { formatDeviceId } from '../../shared/device-auth.ts';
 import { BlockList, WebList } from './AccessPanel.tsx';
 import { AboutPanel } from './AboutPanel.tsx';
@@ -23,8 +25,7 @@ const workspaceMeta = (term: string, win: boolean): Record<string, [string, stri
   about: ['关于 LinkDeck', '版本信息与软件更新'],
 });
 const pill = (value: string) => ['ready', 'online'].includes(value) ? 'online' : ['connecting', 'error'].includes(value) ? value : '';
-function hostPlatform() {
-  const reported = typeof window !== 'undefined' ? window.remoteClient?.platform : undefined;
+function hostPlatform(reported?: string) {
   if (reported) return reported;
   const guess = typeof navigator !== 'undefined' ? navigator.platform || '' : '';
   return /^Mac/i.test(guess) ? 'darwin' : /^Win/i.test(guess) ? 'win32' : 'linux';
@@ -44,6 +45,11 @@ function PowerShellList({ sessions, total, copied, onCopy, onCreate, onClose }: 
 }
 const copyIcon = <svg className="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>;
 const checkIcon = <svg className="icon" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12" /></svg>;
+const windowButtons = [
+  { action: 'close', label: '关闭窗口', icon: '×' },
+  { action: 'minimize', label: '最小化窗口', icon: '−' },
+  { action: 'toggle-maximize', label: '最大化或还原窗口', icon: '+' },
+] as const;
 export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const [client] = useState(() => supplied || createDesktop(window.remoteClient));
   const s = useStore(client.store), navigate = useNavigate(), location = useLocation();
@@ -59,7 +65,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const focusSearch = useRef(false);
   const focusCodexDirect = useRef(false);
   const prevCodexBroken = useRef(false);
-  const [platform] = useState(hostPlatform), mac = platform === 'darwin';
+  const [platform] = useState(() => hostPlatform(client.api.platform)), mac = platform === 'darwin';
   const win = platform === 'win32', term = win ? 'PowerShell' : 'iTerm2';
   const platformName = mac ? 'Mac' : win ? 'Windows' : 'Linux', mod = mac ? '⌘' : 'Ctrl+';
   useEffect(() => { document.documentElement.dataset.platform = platform; document.title = `LinkDeck · ${platformName} 桥接端`; }, [platform, platformName]);
@@ -116,6 +122,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const remoteEnabled = Boolean(host && host.config.codexRemoteEnabled !== false);
   const codexAuthorized = Boolean(remoteEnabled && host?.config.codexWriteEnabled && host.config.codexProjectIds?.length);
   const mode = s.codexSharedMode, switching = s.codexModeTarget !== null;
+  const codexProgress = s.codexModeProgress || '正在检查 Codex App 和本机启动入口…';
   const configuring = s.connecting || switching || s.codexRemoteSaving;
   const codexWriteWanted = Boolean(s.codexWriteEnabled || host?.config.codexWriteEnabled);
   const codexRelevant = Boolean(remoteEnabled && (s.selected.codex.length > 0 || (host?.config.codexProjectIds?.length ?? 0) > 0 || codexWriteWanted));
@@ -163,7 +170,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const openAgent = (agent: AgentProviderId) => { setActiveAgent(agent); navigate('/agent'); };
   const openCodexDirect = () => { focusCodexDirect.current = true; setActiveAgent('codex'); navigate('/agent'); };
   const codexNotice: { tone: 'warning' | 'error' | 'connecting'; title: string; desc: string; action: string; onAction: () => void; disabled?: boolean } | null = !host ? null
-    : switching ? { tone: 'connecting', title: '正在启用 Codex App 直连…', desc: '正在重启 App 并验证本机调试入口；如 App 显示退出提示，请在本机处理。', action: '查看进度', onAction: () => openAgent('codex') }
+    : switching ? { tone: 'connecting', title: '正在启用 Codex App 直连…', desc: codexProgress, action: '查看进度', onAction: () => openAgent('codex') }
     : codexNeedsReconnect ? { tone: 'warning', title: 'Codex App 直连已就绪，待保存并重连', desc: 'App 直连入口已验证，点击「保存并重连」后远程新建与续聊立即生效。', action: '保存并重连', onAction: () => { void client.connect(); }, disabled: !s.ready || configuring }
     : !codexRelevant || s.codexModeReading || !mode ? null
     : mode.status === 'disabled' ? { tone: 'warning', title: 'Codex App 直连未启用', desc: codexWriteWanted ? '当前远程仅可查看历史，新建与续聊不可用；前往开启 App 直连（首次会重启 App）后即可恢复。' : '当前仅可查看 Codex 本地历史；如需远程新建和续聊，请前往开启 App 直连。', action: '去开启', onAction: openCodexDirect }
@@ -325,7 +332,8 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-label': s.codexRemoteSaving ? '保存中…' : !host ? '读取中…' : remoteEnabled ? '已开启' : '已关闭',
     'codex-remote-status': remoteStatus,
     'codex-mode-label': modeLabel,
-    'codex-mode-status': switching ? '正在启用 App 直连并验证状态；如 App 显示退出提示，请在本机处理。' : s.codexModeReading ? '正在读取 App 实际后台连接…' : [s.codexModeError, mode?.detail].filter(Boolean).join(' '),
+    'codex-mode-note': win ? '首次启用会自动重启 App，必要时强制退出并中断运行中的任务。启用后请保存并重连。App 普通启动后可能需要再次启用。' : undefined,
+    'codex-mode-status': switching ? codexProgress : s.codexModeReading ? '正在读取 App 实际后台连接…' : [s.codexModeError, mode?.detail].filter(Boolean).join(' '),
     'overall-pill': overall[0], 'bridge-status': `${term} ` + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: host?.detail || '尚未连接',
     'connect-label': online || relayConnecting ? '保存并重连' : '连接服务', 'connect-kbd': `${mod}↵`, 'surface-badge': `${platformName} 桥接端`, error: s.error, 'overview-url': s.serverUrl.trim() || host?.config.serverUrl || '',
     'copy-url': copied === 'copy-url' ? checkIcon : copyIcon,
@@ -406,5 +414,15 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'access-status': s.accessError || undefined,
     'toast-region': s.toast ? <div key={s.toastRevision} className={`toast ${s.toastTone}${leaving ? ' leaving' : ''}`}>{s.toast}</div> : null,
   };
-  return <DesktopView bindings={bindings} content={content} />;
+  async function controlWindow(action: WindowsWindowAction) {
+    try {
+      const result = await client.api.windowAction?.(action);
+      if (result && !result.ok) client.toast(result.error);
+    } catch (error) { client.toast(errorMessage(error)); }
+  }
+  const windowControls = win && client.api.windowAction ? <div className="windows-window-controls" role="group" aria-label="窗口控制">
+    {windowButtons.map(({ action, label, icon }) => <button key={action} type="button" data-window-action={action}
+      aria-label={label} title={label} onClick={() => void controlWindow(action)}><span aria-hidden="true">{icon}</span></button>)}
+  </div> : undefined;
+  return <DesktopView bindings={bindings} content={content} windowControls={windowControls} />;
 }

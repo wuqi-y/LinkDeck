@@ -50,12 +50,12 @@ Client 从插件安装目录的 `mcp_config.json` 连接本地 stdio MCP 服务�
 - **Codex 默认只读，可在 Client 单独开启远程操作**：固定使用 App 直连（`app://`），由本机 App 自己的连接发送消息，Client 不再初始化共享模型后台，也不提供连接方式配置。当前 App 的切换步骤见 [Codex 接入](docs/codex-integration.md)。
 - Web `/agents` 支持查看原会话、新建、继续会话、分叉、补充当前任务、停止、公开输出和审批。加入已有会话保留其本机设置；空闲时「断开网页会话」只解除本连接订阅，桌面订阅保留。
 - Client 提供「允许远程访问 Codex」switch，显示已保存授权，开关立即生效且无需重启 App。关闭会撤销 Codex 的历史、文件和写入入口，本地任务继续；保留项目、写权限及其他草稿，不影响终端或其他 Agent。项目与写权限变更仍需保存连接配置。
-- 「启用 App 直连」是独立按钮，首次启用会正常重启 App，并开启仅限本机的调试入口；入口已验证时复用。保存并重连后校验消息桥和后台进程。启动参数仅本次有效，App 完全退出后普通重开可能需要再次启用。
+- 「启用 App 直连」首次启用会重启 App，并打开本机调试入口。Windows 关窗后若仍留在托盘，Client 会结束 App 进程后自动重开。入口已验证时直接复用，保存并重连后校验消息桥和后台进程。App 普通启动后可能需要再次启用。
 - 新建会话使用 App 当前账户明确选择的权限；选择最高权限时无需审批。已有会话与分叉保留原权限。App 本地用户目录和 App projectId 共同提供会话归属，避免共享 daemon 的 originator 变化导致漏掉会话。
 - 本次 App 直连已补充注入脚本及模拟 CDP/App 消息回归，尚未重启真实 App 或验收模型发送，不能声称 403 已消失。连接核对本机端口属主、Codex Home 和 App 私有后台进程；App 私有消息协议升级可能需要适配。
 - 配置与验证边界见 [Codex 接入](docs/codex-integration.md)。`node --import=tsx scripts/probe-codex.ts` 默认只检查 Unix socket 与进程，不进行 RPC initialize；`--rpc` 会影响共享后台身份，仅用于隔离诊断。
 - Codex 的范围是当前用户 Codex 数据目录中所选工作目录的本地历史；不是 ChatGPT 云端聊天列表，也不代替按账户隔离。`CODEX_HOME` 可指定数据目录，默认 `~/.codex`（Windows 为 `%USERPROFILE%\.codex`）。不要把不希望公开的目录加入共享。
-- Windows 同样支持 App 直连：Client 依次从 `CODEX_APP_PATH`、正在运行的 Codex/ChatGPT 进程、`%LOCALAPPDATA%\Programs\Codex` 等官网安装位置找到 App。Microsoft Store 版安装在受保护的 WindowsApps 目录，无法由 Client 带参数重启，会给出手动启动步骤；也可设置 `CODEX_APP_PATH`。调试入口文件默认在 `%APPDATA%\Codex`（或 `%APPDATA%\ChatGPT`、Store 版的包目录），找不到时可用 `CODEX_APP_DATA_DIR` 指定。旧共享后台诊断（Unix socket）不支持 Windows。
+- Windows 会从正在运行的进程、常见用户安装目录和当前用户的 Microsoft Store 安装记录自动识别 Codex App，无需配置环境变量。Store 版通过它注册的应用执行别名带参数启动，调试入口从用户配置目录读取。Windows 使用 App 直连，旧的 Unix socket 诊断仅适用于 macOS / Linux。
 - 新增 Agent 只需实现 `AgentHost` 并注册在 `client/agents/registry.ts`；中转按设备、Provider、会话隔离权限、请求和结果。详见 [架构](docs/architecture.md)、[Codex 接入研究与限制](docs/codex-integration.md)。
 
 开发模式直接读取源码：`pnpm run dev` 同时启动 Web、Server 和 Electron，不需要手动 build。线上统一执行 `pnpm run build`，一次生成 `dist/server/`（服务端 JS）、`dist/workspace/`（三个 Web 入口）和 `dist/public/`（样式、图片、沙箱及 PDF 资源）。Electron 单独用 `pnpm run build:client` 生成 `dist/desktop/`（页面和 preload）和 `dist/client/`（主进程与独立 Sidecar）。可安装的 DMG / EXE 见「[客户端安装包](docs/client-packaging.md)」。

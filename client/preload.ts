@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { IpcRendererEvent } from 'electron';
-import type { ClientState, DesktopApi } from '../shared/desktop.ts';
+import type { ClientState, DesktopApi, WindowsWindowAction } from '../shared/desktop.ts';
 import type { UpdateState } from '../shared/updates.ts';
 
 // Expose only the client actions; renderer code never receives Node or the saved
@@ -21,6 +21,9 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener('client:update-state', listener);
   },
   platform: process.platform,
+  ...(process.platform === 'win32' ? {
+    windowAction: (action: WindowsWindowAction) => ipcRenderer.invoke('client:window-action', action),
+  } : {}),
   getState: () => ipcRenderer.invoke('client:state'),
   sessionsEnabled: () => ipcRenderer.invoke('client:sessions-enabled'),
   setSessionsEnabled: enabled => ipcRenderer.invoke('client:set-sessions-enabled', enabled),
@@ -28,6 +31,11 @@ const api: DesktopApi = {
   codexProjects: () => ipcRenderer.invoke('client:codex-projects'),
   codexSharedMode: () => ipcRenderer.invoke('client:codex-shared-mode'),
   connectCodexBackend: () => ipcRenderer.invoke('client:connect-codex-backend'),
+  onCodexSetupProgress: callback => {
+    const listener = (_event: IpcRendererEvent, detail: string) => callback(detail);
+    ipcRenderer.on('client:codex-setup-progress', listener);
+    return () => ipcRenderer.removeListener('client:codex-setup-progress', listener);
+  },
   setCodexRemoteEnabled: enabled => ipcRenderer.invoke('client:set-codex-remote-enabled', enabled),
   projects: () => ipcRenderer.invoke('client:projects'),
   connect: config => ipcRenderer.invoke('client:connect', config),

@@ -8,6 +8,7 @@ export interface DesktopViewBindings {
 "codex-remote-status"?: ComponentProps<'p'>;
 "codex-connect-backend"?: ComponentProps<'button'>;
 "codex-mode-label"?: ComponentProps<'span'>;
+"codex-mode-note"?: ComponentProps<'p'>;
 "codex-mode-status"?: ComponentProps<'p'>;
 "surface-badge"?: ComponentProps<'span'>;
 "overall-pill"?: ComponentProps<'span'>;
@@ -135,8 +136,8 @@ export interface DesktopViewBindings {
 "toast-region"?: ComponentProps<'div'>;
 }
 // Preserve the established element order, IDs and classes; behavior is supplied by the page.
-export function DesktopView({ bindings = {}, content = {} }: { bindings?: DesktopViewBindings; content?: Partial<Record<keyof DesktopViewBindings, ReactNode>> }) {
-return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bindings["client-shell"]}><aside id={"desktop-sidebar"} className={"sidebar-rail"} {...bindings["desktop-sidebar"]}><div className={"sidebar-brand"}><h1 className={"wordmark"}><span className={"brand-mark"} aria-hidden={"true"}></span>
+export function DesktopView({ bindings = {}, content = {}, windowControls }: { bindings?: DesktopViewBindings; content?: Partial<Record<keyof DesktopViewBindings, ReactNode>>; windowControls?: ReactNode }) {
+return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bindings["client-shell"]}><aside id={"desktop-sidebar"} className={"sidebar-rail"} {...bindings["desktop-sidebar"]}><div className={"sidebar-brand"}>{windowControls}<h1 className={"wordmark"}><span className={"brand-mark"} aria-hidden={"true"}></span>
 <span className={"brand-copy"}><span className={"brand-name"}>{"LinkDeck"}</span>
 <span id={"surface-badge"} className={"surface-badge"} {...bindings["surface-badge"]}>{content["surface-badge"] ?? <>{"Mac 桥接端"}</>}</span>
 </span>
@@ -424,7 +425,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <div className={"setting-block"}><div className={"session-permission codex-mode-control"}><span>{"App 直连入口"}</span>
 <span id={"codex-mode-label"} className={"status-pill"} role={"status"} {...bindings["codex-mode-label"]}>{content["codex-mode-label"] ?? "检测中…"}</span>
 <button id={"codex-connect-backend"} type={"button"} className={"btn-ghost mini-btn"} aria-describedby={"codex-mode-note codex-mode-status"} disabled {...bindings["codex-connect-backend"]}>{content["codex-connect-backend"] ?? "启用 App 直连"}</button></div>
-<p id={"codex-mode-note"} className={"panel-card-note"}>{"首次启用会重启 App，中断运行中的任务，并打开仅限本机的控制入口。App 普通启动后可能需要再次启用；启用后请保存连接配置。"}</p>
+<p id={"codex-mode-note"} className={"panel-card-note"}>{content["codex-mode-note"] ?? "首次启用会重启 App，中断运行中的任务，并打开仅限本机的控制入口。App 普通启动后可能需要再次启用；启用后请保存连接配置。"}</p>
 <p id={"codex-mode-status"} className={"panel-card-note"} role={"status"} {...bindings["codex-mode-status"]}>{content["codex-mode-status"] ?? <></>}</p>
 </div>
 <div className={"setting-block"}><label className={"switch-row"}><input id={"codex-write"} type={"checkbox"} {...bindings["codex-write"]} />{"允许远程新建、续聊和修改会话（保存后生效）"}</label>

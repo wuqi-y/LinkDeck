@@ -329,6 +329,58 @@ textarea,
   padding-top: 48px;
 }
 
+.sidebar-brand:has(.windows-window-controls) {
+  position: relative;
+  width: 100%;
+  padding-top: 48px;
+}
+
+.windows-window-controls {
+  position: absolute;
+  top: 15px;
+  left: 0;
+  display: flex;
+}
+
+.windows-window-controls button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.windows-window-controls button:hover {
+  background: transparent;
+}
+
+.windows-window-controls button:focus-visible {
+  outline: 1px solid var(--text-secondary);
+  outline-offset: -1px;
+}
+
+.windows-window-controls span {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  color: transparent;
+  font: 700 10px/1 var(--sans);
+}
+
+.windows-window-controls [data-window-action="close"] span { background: #ff5f57; }
+.windows-window-controls [data-window-action="minimize"] span { background: #febc2e; }
+.windows-window-controls [data-window-action="toggle-maximize"] span { background: #28c840; }
+.windows-window-controls:is(:hover, :focus-within) span { color: #251c16; }
+.windows-window-controls button:active span { filter: brightness(0.85); }
+
 .wordmark {
   display: inline-flex;
   align-items: center;
@@ -558,11 +610,12 @@ textarea,
   gap: 14px;
   min-height: 54px;
   padding: 11px 24px 9px;
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
 }
 
-:root:not([data-platform="darwin"]) .workspace-header {
-  -webkit-app-region: no-drag;
+:root[data-platform="darwin"] .workspace-header,
+.client-shell:has(.windows-window-controls) .workspace-header {
+  -webkit-app-region: drag;
 }
 
 .workspace-header button {

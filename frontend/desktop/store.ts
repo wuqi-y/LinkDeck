@@ -4,7 +4,7 @@ import { errorMessage } from '../../shared/errors.ts';
 export type ChoiceKind = 'project' | 'plugin' | 'codex';
 export interface DesktopState {
   codexWriteEnabled: boolean;
-  codexSharedMode: CodexSharedMode | null; codexModeReading: boolean; codexModeTarget: boolean | null; codexModeError: string; codexReconnectRequired: boolean;
+  codexSharedMode: CodexSharedMode | null; codexModeReading: boolean; codexModeTarget: boolean | null; codexModeProgress: string; codexModeError: string; codexReconnectRequired: boolean;
   codexRemoteSaving: boolean; codexRemoteError: string;
   host: ClientState | null; serverUrl: string; name: string; token: string; ready: boolean; connecting: boolean;
   choices: Record<ChoiceKind, Choice[]>; selected: Record<ChoiceKind, string[]>; saved: Record<ChoiceKind, string[]>;
@@ -22,7 +22,7 @@ function unwrap<T>(result: Result<T>) { if (!result.ok) throw new Error(result.e
 export function createDesktop(api: DesktopApi) {
   const empty = () => ({ project: [], plugin: [], codex: [] });
   const store = createStore<DesktopState>(() => ({ codexWriteEnabled: false, host: null, serverUrl: '', name: '', token: '', ready: false, connecting: false,
-    codexSharedMode: null, codexModeReading: false, codexModeTarget: null, codexModeError: '', codexReconnectRequired: false,
+    codexSharedMode: null, codexModeReading: false, codexModeTarget: null, codexModeProgress: '', codexModeError: '', codexReconnectRequired: false,
     codexRemoteSaving: false, codexRemoteError: '',
     choices: empty(), selected: empty(), saved: empty(), codexReady: false, codexError: '', error: '', toast: '', toastTone: 'info', toastRevision: 0,
     sessions: false, sessionReady: false, sessionSaving: false, sessionError: '',
@@ -125,7 +125,7 @@ export function createDesktop(api: DesktopApi) {
       const gen = ++generation;
       unsubscribe?.(); unsubscribe = api.onState(host => { if (gen === generation) applyHost(host); });
       void readSessions();
-      store.setState({ ready: false, codexModeTarget: null, codexSharedMode: null, codexRemoteSaving: false, codexRemoteError: '' });
+      store.setState({ ready: false, codexModeTarget: null, codexModeProgress: '', codexSharedMode: null, codexRemoteSaving: false, codexRemoteError: '' });
       void readCodexSharedMode();
       try {
         const host = unwrap(await api.getState()); if (gen !== generation) return;
@@ -145,7 +145,10 @@ export function createDesktop(api: DesktopApi) {
       if (!s.ready || s.connecting || s.codexRemoteSaving || s.codexModeTarget !== null || !s.codexSharedMode || s.codexSharedMode.status === 'unknown') return;
       const gen = generation;
       modeRead++;
-      store.setState({ codexModeTarget: true, codexModeReading: false, codexModeError: '' });
+      store.setState({ codexModeTarget: true, codexModeReading: false, codexModeProgress: '', codexModeError: '' });
+      const unsubscribeProgress = api.onCodexSetupProgress?.(detail => {
+        if (gen === generation && store.getState().codexModeTarget) store.setState({ codexModeProgress: detail });
+      });
       try {
         const result = unwrap(await api.connectCodexBackend());
         if (result.status !== 'enabled') throw new Error('App 直连入口未确认，请刷新后重试');
@@ -160,7 +163,8 @@ export function createDesktop(api: DesktopApi) {
         await readCodexSharedMode();
         if (gen === generation) store.setState({ codexModeError: errorMessage(error) });
       } finally {
-        if (gen === generation) store.setState({ codexModeTarget: null });
+        unsubscribeProgress?.();
+        if (gen === generation) store.setState({ codexModeTarget: null, codexModeProgress: '' });
       }
     },
     async setCodexRemoteEnabled(enabled: boolean) {
