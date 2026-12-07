@@ -1,6 +1,26 @@
 #root { display: contents; }
-/* Page stylesheets load after the script starts. Until they arrive, show a
-   plain canvas instead of unstyled markup (an unsized SVG renders 300×150). */
 html { background: #0b0e13; color-scheme: dark; }
 html[data-theme="light"] { background: #eef2f6; color-scheme: light; }
-html[data-styling="pending"] #root { visibility: hidden; }
+
+.ld-loading-status {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.55em;
+  max-inline-size: 100%;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ld-loading-spinner {
+  display: inline-block;
+  inline-size: 1em;
+  block-size: 1em;
+  flex: none;
+  margin-block-start: 0.25em;
+  border: 1.5px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: ld-spin 0.9s linear infinite;
+}
+.ld-loading-slow { display: block; font-size: 0.9em; opacity: 0.8; }
+@keyframes ld-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ld-loading-spinner { animation: none; } }

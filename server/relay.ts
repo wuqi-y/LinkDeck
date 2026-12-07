@@ -31,7 +31,7 @@ interface Device {
   reported: string;
 }
 interface Viewer {
-  socket: Socket; ip: string; deviceId: string | null; sessionId: string | null; provider: string | null;
+  socket: Socket; ip: string; ipLocation: string; deviceId: string | null; sessionId: string | null; provider: string | null;
   /** Passwords this page submitted, kept only for the socket's lifetime so an offline device can be verified when it returns. */
   credentials: Map<string, { password: string; proven: boolean }>;
   /** Devices whose password this page proved; the catalog and every attach are limited to them. */
@@ -49,6 +49,7 @@ interface RelayOptions {
   registry?: DeviceRegistry | null;
   guard?: AttemptGuard;
   verify?: (password: string, verifier: Verifier) => Promise<boolean>;
+  locateIp?: (ip: string) => string;
 }
 interface Pending {
   viewer: Viewer; device: Device; requestId: string; sessionId: string;
@@ -70,9 +71,10 @@ export class Relay {
   readonly registry: DeviceRegistry | null;
   readonly guard: AttemptGuard;
   private verify: (password: string, verifier: Verifier) => Promise<boolean>;
+  private locateIp: (ip: string) => string;
 
-  constructor({ registry = null, guard = new AttemptGuard(), verify = verifyPassword }: RelayOptions = {}) {
-    this.registry = registry; this.guard = guard; this.verify = verify;
+  constructor({ registry = null, guard = new AttemptGuard(), verify = verifyPassword, locateIp = () => '' }: RelayOptions = {}) {
+    this.registry = registry; this.guard = guard; this.verify = verify; this.locateIp = locateIp;
   }
 
   send(socket: Socket, message: unknown): boolean {
@@ -126,21 +128,33 @@ export class Relay {
 
   /** Browsers currently using the device, grouped so several tabs of one browser are one entry. */
   remoteWebs(device: Device): RemoteWeb[] {
-    const webs = new Map<string, RemoteWeb>();
+    const webs = new Map<string, { web: RemoteWeb; latest: number }>();
     for (const viewer of this.viewers) {
       if (viewer.probe || !viewer.browser || !viewer.authorized.has(device.id)) continue;
       const { id, fingerprint, info } = viewer.browser;
-      const web = webs.get(id) ?? { browserId: id, fingerprint, info, ip: viewer.ip, connections: 0, since: viewer.since, sessions: [] };
+      const existing = webs.get(id);
+      const web: RemoteWeb = existing?.web ?? {
+        browserId: id, fingerprint, info, ip: viewer.ip,
+        ...(viewer.ipLocation ? { ipLocation: viewer.ipLocation } : {}),
+        connections: 0, since: viewer.since, sessions: [],
+      };
+      let latest = existing?.latest ?? viewer.since;
       web.connections++;
       if (viewer.since < web.since) web.since = viewer.since;
+      if (viewer.since >= latest) {
+        latest = viewer.since;
+        web.ip = viewer.ip;
+        if (viewer.ipLocation) web.ipLocation = viewer.ipLocation;
+        else delete web.ipLocation;
+      }
       if (viewer.deviceId === device.id && viewer.provider && viewer.sessionId && !web.sessions.some(s => s.provider === viewer.provider && s.sessionId === viewer.sessionId)) {
         const terminal = viewer.provider === 'terminal' ? device.sessions.find(s => s.id === viewer.sessionId) : undefined;
         const item = terminal ? undefined : device.agents.get(viewer.provider)?.items.find(s => s.id === viewer.sessionId);
         web.sessions.push({ provider: viewer.provider, sessionId: viewer.sessionId, title: String(terminal?.tabTitle || terminal?.title || item?.title || viewer.sessionId).slice(0, 200) });
       }
-      webs.set(id, web);
+      webs.set(id, { web, latest });
     }
-    return [...webs.values()].sort((a, b) => a.since - b.since);
+    return [...webs.values()].map(entry => entry.web).sort((a, b) => a.since - b.since);
   }
 
   /** Tells the device owner which browsers are using the device; sent only when the list changed. */
@@ -268,7 +282,8 @@ export class Relay {
   /** A page starts with no device access; it sends `auth` with the IDs and passwords it holds. */
   addViewer(socket: Socket, ip = 'unknown'): Viewer {
     if (this.viewers.size >= 32) throw new Error('Web 连接数已达上限');
-    const viewer: Viewer = { socket, ip, deviceId: null, sessionId: null, provider: null, credentials: new Map(), authorized: new Set(), authenticating: null, browser: null, probe: false, since: Date.now() };
+    const ipLocation = this.locateIp(ip).trim().slice(0, 120);
+    const viewer: Viewer = { socket, ip, ipLocation, deviceId: null, sessionId: null, provider: null, credentials: new Map(), authorized: new Set(), authenticating: null, browser: null, probe: false, since: Date.now() };
     this.viewers.add(viewer);
     this.send(socket, this.catalogFor(viewer));
     return viewer;

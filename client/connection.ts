@@ -23,9 +23,10 @@ export function remoteWebs(input: unknown): RemoteWeb[] {
   return input.map(entry => {
     const value = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
     if (!Array.isArray(value.sessions) || value.sessions.length > 32) throw new Error('远程 Web 会话格式无效');
+    const ipLocation = typeof value.ipLocation === 'string' ? value.ipLocation.trim().slice(0, 120) : '';
     return {
       browserId: validateBrowserId(value.browserId), fingerprint: validateFingerprint(value.fingerprint), info: validateBrowserInfo(value.info),
-      ip: requireString(value.ip, '远程地址', 64), since: Number.isSafeInteger(value.since) ? value.since as number : 0,
+      ip: requireString(value.ip, '远程地址', 64), ...(ipLocation ? { ipLocation } : {}), since: Number.isSafeInteger(value.since) ? value.since as number : 0,
       connections: Number.isSafeInteger(value.connections) && (value.connections as number) > 0 ? value.connections as number : 1,
       sessions: value.sessions.map((session: Record<string, unknown>) => ({
         provider: requireString(session?.provider, '会话类型', 40), sessionId: requireString(session?.sessionId, '会话 ID', 256), title: requireString(session?.title ?? '', '会话标题', 200, 0),

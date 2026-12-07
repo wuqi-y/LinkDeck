@@ -445,6 +445,7 @@ button:disabled { opacity: 0.42; cursor: default; }
 }
 
 #active { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.agy-session-wait { align-self: center; padding: 16px 12px 0; color: var(--muted); font-size: 13px; }
 #chat { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 #messages {
   flex: 1;
@@ -1196,6 +1197,9 @@ footer p:empty { display: none; }
 /* Mobile / narrow layout */
 @media (max-width: 799px) {
   .shell {
+    position: fixed;
+    inset: var(--vvo, 0px) 0 auto;
+    height: var(--vvh, 100dvh);
     display: flex;
     flex-direction: column;
     padding-top: env(safe-area-inset-top);
@@ -1229,6 +1233,7 @@ footer p:empty { display: none; }
   .heading small { font-size: 10.5px; display: block; max-width: 100%; }
   .crumb-sep { display: none; }
   .row { min-height: 38px; font-size: 13.5px; }
+  .row .name { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
   .turn-rail { display: none !important; }
   #messages { padding: 14px max(12px, env(safe-area-inset-right)) 16px max(12px, env(safe-area-inset-left)); }
   #timeline { padding: 0 2px; }
@@ -1254,7 +1259,17 @@ footer p:empty { display: none; }
 }
 
 @media (max-width: 520px) {
-  .mode-switcher { display: none; }
+  .topbar { height: auto; min-height: 46px; flex-wrap: wrap; gap: 2px 6px; padding-block: 4px; }
+  .topbar-main { flex: 1 1 100%; flex-wrap: wrap; gap: 2px 6px; }
+  .heading h1, .heading small { white-space: normal; overflow-wrap: anywhere; max-block-size: 2.8em; overflow: auto; }
+  .topbar-actions { flex: 1 0 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+  .mode-switcher { margin-inline-end: auto; }
+  .mode-tab { white-space: nowrap; padding-inline: 6px; }
+  #control { max-inline-size: 100%; overflow-wrap: anywhere; }
+  .compose-tools { flex-wrap: wrap; }
+  .destination, #model-picker { min-inline-size: 0; max-inline-size: 52%; }
+  .destination > button { max-inline-size: 100%; }
+  #prompt { max-height: min(22dvh, calc(var(--vvh, 100dvh) * .22)); }
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }

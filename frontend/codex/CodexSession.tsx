@@ -17,6 +17,7 @@ import type {
 } from '../../shared/codex.ts';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
 import { ErrorNotice } from '../components/ErrorNotice.tsx';
+import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { LoadOlder } from '../components/LoadOlder.tsx';
 import { codexPath } from './CodexSidebar.tsx';
@@ -609,6 +610,7 @@ export function CodexSession({
       <ErrorNotice message={activity.notice} />
       {canRead && attached && (
         <>
+          {activity === empty && !readError && <div className="cx-empty"><LoadingStatus message="正在读取会话内容…" /></div>}
           {activity.cursor && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
           <CodexTranscript rows={activity.messages} activeTurnId={activity.turnId} lastTurn={activity.lastTurn} onOpenFile={onOpenFile} />
         </>

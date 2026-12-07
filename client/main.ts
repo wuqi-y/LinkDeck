@@ -159,7 +159,7 @@ async function bootstrap() {
   }
   const entryFor = (web: ReturnType<typeof connectedWeb>, fingerprint: string | null, until: number | null): BlockEntry => {
     const { browser, os, kind } = describeBrowser(web.info);
-    return { id: randomUUID(), browserId: web.browserId, fingerprint, label: `${browser} · ${os} · ${kind}`, ip: web.ip, createdAt: Date.now(), until };
+    return { id: randomUUID(), browserId: web.browserId, fingerprint, label: `${browser} · ${os} · ${kind}`, ip: web.ip, ...(web.ipLocation ? { ipLocation: web.ipLocation } : {}), createdAt: Date.now(), until };
   };
   /** Commits a new identity only after it is saved, then re-registers if a connection was active. */
   async function replaceIdentity(next: DeviceIdentity, notice: string, resume: boolean) {

@@ -3068,6 +3068,9 @@ textarea,
 .web-facts dt { margin-bottom: 2px; color: var(--text-muted); font-size: 11.5px; }
 .web-facts dd { margin: 0; overflow-wrap: anywhere; color: var(--text-primary); font-size: 12.5px; }
 .web-facts .web-ua { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-family: var(--mono); font-size: 11.5px; }
+.web-facts .web-ip { display: flex; flex-direction: column; gap: 2px; }
+.web-facts .web-ip code { color: var(--text-primary); letter-spacing: 0.01em; }
+.web-facts .web-ip-location { color: var(--text-secondary); font-size: 11.5px; line-height: 1.35; user-select: text; }
 .web-warn { margin-left: 8px; color: var(--amber, #d97706); font-size: 11.5px; }
 .web-note { margin: 0; color: var(--text-muted); font-size: 12px; }
 .web-action {
@@ -3094,23 +3097,254 @@ textarea,
   .web-row-actions button { flex: 1; }
 }
 /* Keep release notes as text: update content must never introduce renderer HTML. */
-.about-page { display: grid; gap: 18px; max-width: 900px; margin: 0 auto; }
-.about-page .panel-card { padding: 24px; }
-.about-identity h3 { font-size: 28px; margin: 4px 0 8px; }
-.about-eyebrow { font-size: 12px; opacity: .65; }
-.about-details { display: flex; gap: 48px; margin: 22px 0; }
-.about-details dt { font-size: 12px; opacity: .65; margin-bottom: 6px; }
-.about-details dd { margin: 0; font-variant-numeric: tabular-nums; }
-.about-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-.about-heading h3 { margin: 0; }
-.about-auto, .about-actions { display: flex; align-items: center; gap: 12px; }
-.about-auto { font-size: 13px; }
-.about-actions { margin-top: 20px; }
-.about-progress { display: flex; align-items: center; gap: 12px; margin: 12px 0; font-size: 12px; }
-.about-progress progress { flex: 1; min-width: 80px; accent-color: var(--accent, #70d8bb); }
-.about-release { border-top: 1px solid var(--border, #ffffff20); padding: 16px 0; }
-.about-release summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.about-release summary span, .about-release time { font-size: 12px; opacity: .65; }
-.about-release time { margin-left: auto; }
-.about-release-notes { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin-top: 16px; }
-.about-github { overflow-wrap: anywhere; }
+/* About shares the workspace width; a second centered container shrinks to its content. */
+.about-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+.about-page .panel-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.about-page .panel-card-head,
+.about-page .error {
+  margin: 0;
+}
+
+.about-identity-head,
+.about-update-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.about-brand,
+.about-update-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.about-brand .brand-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-inner);
+}
+
+.about-brand h3 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+
+.about-brand p,
+.about-status-copy p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.about-github {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.about-github .icon {
+  flex: none;
+}
+
+.about-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.about-details dt {
+  margin-bottom: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.about-details dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.about-update-status {
+  flex: 1 1 260px;
+  align-items: flex-start;
+}
+
+.about-status-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-inner);
+  background: var(--bg-interactive);
+  color: var(--text-secondary);
+}
+
+.about-status-icon .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.about-update-status:is([data-status="current"], [data-status="ready"], [data-status="available"]) .about-status-icon {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+}
+
+.about-update-status[data-status="error"] .about-status-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.about-status-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.about-status-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.about-status-title strong {
+  font-weight: 600;
+}
+
+.about-status-copy .about-last-checked {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.about-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.about-actions button {
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.about-auto {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.about-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-progress progress {
+  flex: 1;
+  min-width: 80px;
+  height: 6px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-well);
+  accent-color: var(--accent);
+}
+
+.about-progress progress::-webkit-progress-bar { background: var(--bg-well); }
+.about-progress progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+
+.about-history-note {
+  margin: 0;
+  padding: 16px;
+  border-radius: var(--radius-inner);
+  background: var(--bg-well);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.about-release {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
+}
+
+.about-release summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  border-radius: 6px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.about-release summary::-webkit-details-marker { display: none; }
+.about-release summary strong { font-size: 13px; font-weight: 600; }
+.about-release-chevron { flex: none; color: var(--text-muted); }
+.about-release[open] .about-release-chevron { transform: rotate(90deg); }
+
+.about-release time {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.about-current-version {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.about-release-notes {
+  margin: 12px 0 0 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+  user-select: text;
+}
+
+@container workspace (max-width: 560px) {
+  .about-identity-head,
+  .about-update-summary { flex-direction: column; align-items: flex-start; }
+  .about-update-status { flex-basis: auto; }
+  .about-release time { flex-basis: 100%; margin-left: 24px; }
+}

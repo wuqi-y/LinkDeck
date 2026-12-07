@@ -14,6 +14,7 @@ export interface AgyState {
   devices: AgyDevice[]; deviceId: string; catalog: AgyItem[]; selected: AgyItem | null; target: string;
   attached: boolean; owned: boolean; busy: boolean; browsing: boolean;
   rows: ConversationRow[]; live: LiveSnapshot | null; version: string; end: number; before: number | null;
+  historyReady: boolean; loadingOlder: boolean;
   optimistic: { text: string; at: number } | null; queue: QueueItem[]; queueWorking: boolean;
   models: ModelOptions | null; model: string; modelLoading: boolean; modelError: boolean; usage: Usage | null;
   sending: boolean; stopping: boolean; answering: boolean; nextChat: string; draft: string; error: string; toast: string;
@@ -22,17 +23,18 @@ export interface AgyState {
 export function createAntigravity(env?: ChannelEnvironment, entry: { device?: string | null; session?: string | null } = {}) {
   const channel = createChannel(env);
   const store = createStore<AgyState>(() => ({ devices: [], deviceId: '', catalog: [], selected: null, target: '', attached: false, owned: false, busy: false, browsing: true,
-    rows: [], live: null, version: '', end: 0, before: null, optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false, usage: null,
+    rows: [], live: null, version: '', end: 0, before: null, historyReady: false, loadingOlder: false,
+    optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false, usage: null,
     sending: false, stopping: false, answering: false, nextChat: '', draft: '', error: '', toast: '', nav: [], navIndex: -1, revision: 0, olderRevision: 0 }));
-  let generation = 0, reading = false, forceRefresh = false, queueRequest = 0, modelRequest = 0;
+  let generation = 0, reading = false, olderQueued = false, forceRefresh = false, queueRequest = 0, modelRequest = 0;
   let poll: ReturnType<typeof setInterval> | undefined, queueTimer: ReturnType<typeof setInterval> | undefined, usageTimer: ReturnType<typeof setInterval> | undefined, createTimer: ReturnType<typeof setTimeout> | undefined;
   const modelChoices = new Map<string, string>();
   const error = (value: unknown) => store.setState({ error: errorMessage(value) });
   const stopPolling = () => { clearInterval(poll); clearInterval(queueTimer); clearInterval(usageTimer); clearTimeout(createTimer); };
   const clear = () => {
-    generation++; reading = forceRefresh = false; stopPolling();
+    generation++; reading = olderQueued = forceRefresh = false; stopPolling();
     channel.failPending('连接或选择已改变，已发出的操作请查看本机结果');
-    store.setState({ attached: false, owned: false, busy: false, rows: [], live: null, version: '', end: 0, before: null,
+    store.setState({ attached: false, owned: false, busy: false, rows: [], live: null, version: '', end: 0, before: null, historyReady: false, loadingOlder: false,
       optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false,
       sending: false, stopping: false, answering: false, nextChat: '', draft: '', error: '' });
   };
@@ -105,8 +107,17 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
   const refresh = async (older = false, force = false): Promise<void> => {
     const current = store.getState();
     if (!current.attached || current.selected?.kind !== 'chat' || (older && !current.before)) return;
-    if (reading) { forceRefresh ||= force; return; }
+    if (reading) {
+      forceRefresh ||= force;
+      // A slow background refresh should not discard the user's request for older rows.
+      if (older && !current.loadingOlder) {
+        olderQueued = true;
+        store.setState({ loadingOlder: true });
+      }
+      return;
+    }
     const gen = generation; reading = true;
+    if (older && !current.loadingOlder) store.setState({ loadingOlder: true });
     try {
       const page = await call<ConversationPage>('history', older ? { before: current.before } : { version: force ? undefined : current.version || undefined });
       if (gen !== generation) return;
@@ -129,13 +140,24 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       const rows = [...messages.values()];
       let optimistic = store.getState().optimistic;
       if (optimistic && [...rows, ...(live?.rows || [])].some(r => r.role === '你' && r.text?.trim() === optimistic!.text.trim() && (!r.at || r.at >= optimistic!.at - 5000))) optimistic = null;
-      store.setState({ rows, live, before, optimistic, version: !older && !page.unchanged ? page.version! : current.version,
+      store.setState({ rows, live, before, optimistic, historyReady: true, version: !older && !page.unchanged ? page.version! : current.version,
         end: !older && !page.unchanged ? page.end! : current.end,
         selected: page.runStatus ? { ...store.getState().selected!, runStatus: page.runStatus } : store.getState().selected,
         revision: store.getState().revision + 1, olderRevision: older ? store.getState().olderRevision + 1 : store.getState().olderRevision,
         ...(page.timingError ? { error: page.timingError } : page.live?.truncated ? { error: '实时记录过大，当前显示最近步骤；较早内容可通过历史记录查看' } : {}) });
     } catch (failure) { if (gen === generation) error(failure); }
-    finally { if (gen === generation) { reading = false; if (forceRefresh) { forceRefresh = false; void refresh(false, true); } } }
+    finally {
+      if (gen === generation) {
+        reading = false;
+        const queued = olderQueued;
+        olderQueued = false;
+        if (queued && store.getState().before) void refresh(true);
+        else {
+          if (older || queued) store.setState({ loadingOlder: false });
+          if (forceRefresh) { forceRefresh = false; void refresh(false, true); }
+        }
+      }
+    }
   };
   const renderCatalog = (devices: AgyDevice[]) => {
     const current = store.getState();

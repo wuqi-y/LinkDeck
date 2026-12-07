@@ -91,8 +91,9 @@ export class ClientUpdater {
         return this.getState();
       }
       const comparison = compareVersions(release.version, this.options.version);
-      if (comparison < 0) throw new Error('更新索引版本低于当前已安装版本，已拒绝版本倒退');
-      if (comparison === 0) {
+      // An installed build may lead the published feed. There is nothing to update;
+      // loadIndex still rejects feed rollback, and download still forbids downgrades.
+      if (comparison <= 0) {
         this.patch({ status: 'current', available: null, lastCheckedAt: this.now() });
       } else {
         updateFile(release, this.options.platform, this.options.arch);

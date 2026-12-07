@@ -1,5 +1,15 @@
 import type { CodexQueuedMessage } from '../../shared/codex.ts';
 import { Icon } from '../components/Icon.tsx';
+import { splitMentionedFiles } from './timeline-model.ts';
+
+/** Queued text may carry the attached-file preamble; show file names plus the request instead. */
+function queueLabel(raw: string) {
+  const { files, text } = splitMentionedFiles(raw);
+  const names = files.map(file => file.name).join('、');
+  const body = text.replace(/\s+/g, ' ').trim();
+  if (names && body) return { label: body, files: names };
+  return { label: body || names, files: '' };
+}
 
 export function CodexQueuePanel({
   items,
@@ -16,14 +26,22 @@ export function CodexQueuePanel({
   return (
     <section className="cx-queue-tray" aria-label="后续消息队列">
       <ul className="cx-queue-list">
-        {items.map(item => (
+        {items.map(item => {
+          const { label, files } = queueLabel(item.text);
+          return (
           <li key={item.id} className="cx-queue-item">
             <span className="cx-queue-leading" aria-hidden="true">
               <Icon name="steer" size={14} />
             </span>
-            <span className="cx-queue-text" title={item.text}>
-              {item.text || '(空白消息)'}
+            <span className="cx-queue-text" title={files ? `${label}\n附件：${files}` : label}>
+              {label || '(空白消息)'}
             </span>
+            {files && (
+              <span className="cx-queue-files" title={files}>
+                <Icon name="file" size={12} />
+                <span>{files}</span>
+              </span>
+            )}
             <div className="cx-queue-actions">
               <button
                 type="button"
@@ -47,7 +65,8 @@ export function CodexQueuePanel({
               </button>
             </div>
           </li>
-        ))}
+          );
+        })}
       </ul>
     </section>
   );

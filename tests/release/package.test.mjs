@@ -10,12 +10,13 @@ import test from 'node:test';
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
-test('unified release runs with only generated assets and ws, without TS or development dependencies', async t => {
+test('unified release runs with only generated assets, ws, and ip2region, without TS or development dependencies', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'remote-release-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const name of ['server', 'workspace', 'public']) await cp(join(root, 'dist', name), join(directory, 'dist', name), { recursive: true });
   await mkdir(join(directory, 'node_modules'), { recursive: true });
   await cp(dirname(fileURLToPath(import.meta.resolve('ws/package.json'))), join(directory, 'node_modules/ws'), { recursive: true });
+  await cp(dirname(fileURLToPath(import.meta.resolve('ip2region/package.json'))), join(directory, 'node_modules/ip2region'), { recursive: true });
   const files = await readdir(join(directory, 'dist'), { recursive: true });
   assert.ok(!files.some(file => /\.(?:tsx?|map)$/.test(file)));
   const server = await readFile(join(directory, 'dist/server/index.mjs'), 'utf8');

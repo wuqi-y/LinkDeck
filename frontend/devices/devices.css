@@ -90,12 +90,17 @@ html[data-theme="light"] .ld-switcher {
 }
 .ld-menu-item:hover { background: var(--ld-hover); }
 .ld-menu-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.ld-menu-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.ld-menu-text strong { overflow-wrap: anywhere; font-size: 13px; font-weight: 600; }
 .ld-menu-text small { color: var(--ld-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .ld-menu-manage { margin-top: 4px; border-top: 1px solid var(--ld-line); border-radius: 0 0 8px 8px; }
 
 .device-switcher-slot { display: flex; align-items: center; }
+.ld-switcher-trigger .ld-loading-spinner, .device-status .ld-loading-spinner { margin: 0; inline-size: 0.75em; block-size: 0.75em; color: var(--ld-checking, var(--amber)); }
 @media (max-width: 560px) { .ld-switcher-trigger { max-width: 140px; } .device-switcher-slot .ld-switcher-name { max-width: 84px; } }
+@media (max-width: 520px) {
+  .device-switcher-slot .ld-switcher-trigger { gap: 3px; min-width: 32px; padding: 5px; }
+  .device-switcher-slot .ld-switcher-name { display: none; }
+}
 /* Inside the Codex sidebar the switcher spans the column. */
 .cx-device-row { padding: 0 12px 8px; }
 .cx-device-row .ld-switcher, .cx-device-row .ld-switcher-trigger { width: 100%; max-width: none; }
@@ -125,6 +130,7 @@ html[data-theme="light"] .ld-switcher {
   backdrop-filter: blur(12px);
 }
 .home-brand, .home-top-actions { display: flex; align-items: center; gap: 10px; }
+.home-service-progress, .home-dialog-progress { font-size: 12px; color: var(--text-secondary); }
 .home-main { width: min(1120px, 100%); margin: 0 auto; padding: 28px 16px 48px; }
 .home-notice {
   display: flex;
@@ -228,7 +234,8 @@ html[data-theme="light"] .ld-switcher {
 
 .home-modal {
   position: fixed;
-  inset: 0;
+  inset: var(--vvo, 0px) 0 auto;
+  height: var(--vvh, 100dvh);
   z-index: var(--z-modal, 80);
   display: grid;
   place-items: center;
@@ -238,6 +245,8 @@ html[data-theme="light"] .ld-switcher {
 }
 .home-dialog {
   width: min(440px, 100%);
+  max-block-size: 100%;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -267,12 +276,18 @@ html[data-theme="light"] .ld-switcher {
 @media (prefers-reduced-motion: reduce) { .home-modal, .home-dialog { animation: none; } }
 
 @media (max-width: 560px) {
+  .home-topbar { padding-block-start: max(10px, env(safe-area-inset-top)); gap: 8px; }
   .home-topbar .surface-badge { display: none; }
   .home-main { padding-top: 20px; }
   .home-head-actions { width: 100%; }
   .home-head-actions button { flex: 1; }
   .device-card-actions { align-items: stretch; flex-direction: column; }
+  .device-card-head { gap: 8px; }
+  .device-card-title h2 { white-space: normal; overflow-wrap: anywhere; }
+  .device-card-meta { flex-wrap: wrap; }
+  .device-card-reason, .home-notice { overflow-wrap: anywhere; }
   .device-shortcuts { justify-content: space-between; }
   .device-shortcuts button { flex: 1; }
   .home-dialog-actions button { flex: 1; }
+  .home-dialog input, #device-id-input { font-size: 16px; }
 }

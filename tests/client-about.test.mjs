@@ -56,6 +56,23 @@ test('about shows a simple current-system empty state without a release error or
   assert.equal(dom.document.querySelector('.about-actions button').disabled, false);
   await dom.click('.about-actions button'); assert.equal(f.counts().checks, 1);
 });
+test('about presents current and disabled updates as normal status while keeping real failures visible', async t => {
+  const dom = await reactDom(t), f = apiFixture();
+  await dom.render(createElement(AboutPanel, { api: f.api }));
+  await dom.act(async () => f.emit({ status: 'current', available: null, lastCheckedAt: Date.now() }));
+  assert.match(dom.document.querySelector('.about-updates [role="status"]').textContent, /已是最新版本/);
+  assert.equal(dom.document.querySelector('[role="alert"]'), null);
+  assert.equal(dom.document.querySelector('.about-actions .primary'), null);
+  await dom.act(async () => f.emit({ status: 'disabled', error: '当前为开发模式，请使用正式安装版。' }));
+  assert.match(dom.document.querySelector('.about-updates').textContent, /请使用正式安装版/);
+  assert.equal(dom.document.querySelector('[role="alert"]'), null);
+  assert.equal(dom.document.querySelector('.about-actions button').disabled, true);
+  assert.equal(dom.document.querySelector('.about-auto input').disabled, true);
+  await dom.act(async () => f.emit({ status: 'error', error: '更新索引签名无效' }));
+  assert.match(dom.document.querySelector('[role="alert"]').textContent, /更新索引签名无效/);
+  assert.doesNotMatch(dom.document.querySelector('.about-updates [role="status"]').textContent, /已是最新版本/);
+  assert.equal(dom.document.querySelector('.about-actions button').disabled, false);
+});
 test('desktop sidebar opens about without resetting connection drafts', async t => {
   const dom = await reactDom(t), f = apiFixture();
   const host = { deviceId: 'mac', relay: 'offline', bridge: 'offline', detail: '', agents: {}, sessions: [], pluginReports: [], config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', tokenConfigured: true, projectIds: [], pluginIds: [], codexProjectIds: [] } };

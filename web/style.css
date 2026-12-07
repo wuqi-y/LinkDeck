@@ -717,23 +717,33 @@
    live output, and blocks out of view skip layout and paint entirely. */
 .scrollback-chunk {
   display: block;
+  block-size: calc(var(--rows) * var(--term-lh));
   content-visibility: auto;
-  contain-intrinsic-block-size: auto calc(var(--rows) * var(--term-lh));
 }
 
-/* Older rows are loading; a zero-height sticky label so nothing shifts. */
-.terminal[aria-busy="true"]::before {
-  content: "正在加载更早的记录…";
-  position: sticky;
-  top: 0;
+.scrollback-placeholder {
+  background-image: linear-gradient(transparent 30%, rgb(148 163 184 / 14%) 30% 65%, transparent 65%);
+  background-size: min(28ch, 70vw) var(--term-lh);
+  background-repeat: repeat-y;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* The status stays outside the scroller, leaving its geometry and input alone. */
+.terminal-loading {
+  position: absolute;
+  inset-block-start: 8px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 2;
-  display: block;
-  height: 0;
-  overflow: visible;
-  text-align: center;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: #161d26;
+  color: #d4dce8;
   font-size: 12px;
-  line-height: 24px;
-  color: #8b93a1;
+  line-height: 18px;
+  width: max-content;
+  max-width: calc(100% - 16px);
   pointer-events: none;
 }
 
@@ -820,6 +830,9 @@
   line-height: 1.55;
   color: #94a3b8;
 }
+
+.empty-card, .terminal-notice { min-width: 0; overflow-wrap: anywhere; }
+.terminal-notice.terminal-wait { color: var(--text-secondary); background: var(--bg-surface); border-color: var(--border-subtle); }
 
 .empty-actions {
   display: flex;
@@ -1364,6 +1377,49 @@
 .mode-dot.codex-dot {
   background: #ff79c6;
   box-shadow: 0 0 0 2px rgb(255 121 198 / 18%);
+}
+
+@media (max-width: 620px) {
+  /* Keep workspace navigation and the session selector reachable on separate rows. */
+  .workspace { grid-template-rows: auto minmax(0, 1fr); }
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: max(4px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
+  }
+  .top-actions { flex-wrap: wrap; gap: 4px; }
+  .top-actions .mode-switcher { margin-inline-end: auto; }
+  .mode-tab { padding-inline: 5px; white-space: nowrap; }
+  .mode-dot { display: none; }
+  .top-actions .btn-icon { padding: 0; width: 32px; min-width: 32px; height: 32px; }
+  .top-actions .status-pill { padding-inline: 5px; }
+  .mobile-session-trigger { max-width: none; }
+  #session-title, #session-path, #session-location {
+    max-block-size: 2.8em;
+    overflow: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .tab-title, .session-item strong { white-space: normal; overflow-wrap: anywhere; }
+  .terminal-meta { flex-wrap: wrap; }
+  .meta-left, .meta-right { flex-wrap: wrap; }
+  .meta-right { margin-inline-start: auto; }
+  .input-feedback { white-space: normal; overflow-wrap: anywhere; }
+  .composer-footer, .composer-tools, .composer-submit { flex-wrap: wrap; }
+  .composer-submit { margin-inline-start: auto; }
+  .input-area { max-block-size: 48%; overflow-y: auto; }
+  .empty-screen { padding: 10px; }
+  .empty-card { padding: 16px; }
+}
+
+@media (max-width: 380px) {
+  .terminal-header { flex-wrap: wrap; gap: 4px; }
+  .session-summary { flex-basis: 100%; }
+  .terminal-actions { margin-inline-start: auto; flex-wrap: wrap; }
+  .readonly-bar { flex-flow: row wrap; align-items: center; }
+  .readonly-text { flex: 1 1 115px; overflow-wrap: anywhere; }
+  .readonly-bar button { width: auto; }
 }
 
 @keyframes ambient-breathe {

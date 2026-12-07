@@ -803,7 +803,10 @@ button.cx-user-att:hover:not(:disabled) { background: var(--cx-hover); }
 .cx-dock-stack { position: relative; }
 
 .cx-queue-tray {
+  box-sizing: border-box;
   width: calc(100% - 24px);
+  min-width: 0;
+  overflow: hidden;
   margin: 0 auto -12px;
   padding: 8px 12px 18px;
   border-radius: 16px 16px 0 0;
@@ -812,10 +815,12 @@ button.cx-user-att:hover:not(:disabled) { background: var(--cx-hover); }
   background: var(--cx-queue);
   animation: cx-queue-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.cx-queue-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.cx-queue-item { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.cx-queue-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.cx-queue-item { display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0; }
 .cx-queue-leading { color: var(--cx-muted); display: inline-flex; }
 .cx-queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--cx-text-soft); }
+.cx-queue-files { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; max-width: 40%; min-width: 0; padding: 2px 7px; border-radius: 6px; background: var(--cx-hover); color: var(--cx-muted); font-size: 12px; }
+.cx-queue-files > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cx-queue-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .cx-queue-steer {
   display: inline-flex;
@@ -1282,6 +1287,12 @@ button.cx-user-att:hover:not(:disabled) { background: var(--cx-hover); }
 }
 
 @media (max-width: 760px) {
+  .cx-shell {
+    position: fixed;
+    inset: var(--vvo, 0px) 0 auto;
+    height: var(--vvh, 100dvh);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  }
   .cx-rail { display: none; }
   .cx-sidebar {
     position: absolute;
@@ -1291,9 +1302,11 @@ button.cx-user-att:hover:not(:disabled) { background: var(--cx-hover); }
     box-shadow: 12px 0 40px rgba(0, 0, 0, 0.4);
   }
   .cx-drawer-close { display: inline-flex; }
+  .cx-project-toggle > span, .cx-thread-title { white-space: normal; overflow-wrap: anywhere; }
   .cx-sidebar-backdrop { display: block; position: absolute; inset: 0; z-index: 19; background: rgba(0, 0, 0, 0.45); border: 0; border-radius: 0; padding: 0; }
   .cx-mobile-sidebar-toggle { display: inline-flex; position: absolute; top: 9px; left: 10px; z-index: 6; }
-  .cx-header { padding-left: 50px; padding-right: 10px; }
+  .cx-header { height: auto; min-height: 50px; gap: 8px; padding-block: 6px; padding-inline: 50px 10px; }
+  .cx-header-title h1 { white-space: normal; overflow-wrap: anywhere; max-block-size: 2.8em; overflow: auto; }
   .cx-header-project { display: none; }
   .cx-content { padding: 16px 16px 26px; }
   .cx-composer-dock { padding: 0 10px env(safe-area-inset-bottom); }
@@ -1312,6 +1325,7 @@ button.cx-user-att:hover:not(:disabled) { background: var(--cx-hover); }
   .cx-exec-body, .cx-diff-body { max-height: 50dvh; }
   .cx-user-att { max-width: 70vw; }
   .cx-composer { border-radius: 24px; }
+  .cx-composer textarea { font-size: 16px; max-height: min(220px, calc(var(--vvh, 100dvh) * .3)); }
   .cx-model-popover { max-width: calc(100vw - 24px); }
 }
 
@@ -1319,6 +1333,17 @@ button.cx-user-att:hover:not(:disabled) { background: var(--cx-hover); }
   .cx-content { padding: 10px 10px 20px; }
   .cx-composer { padding: 10px 12px 8px; }
   .cx-composer-left { gap: 4px; }
+  .cx-composer { position: relative; }
+  .cx-composer-bar { flex-wrap: wrap; gap: 6px; }
+  .cx-composer-left, .cx-composer-right { flex: 1 0 100%; min-width: 0; flex-wrap: wrap; }
+  .cx-composer-right { justify-content: flex-end; gap: 6px; }
+  .cx-model-picker { position: static; min-width: 0; max-width: 100%; }
+  .cx-model-trigger { height: auto; min-height: 30px; max-width: 100%; padding: 3px 6px; text-align: start; }
+  .cx-model-name, .cx-model-option span { min-width: 0; overflow-wrap: anywhere; }
+  .cx-model-popover { inset-inline: auto 8px; max-width: calc(100% - 16px); }
+  .cx-header-diff { flex-wrap: wrap; gap: 0 4px; font-size: 11px; }
+  .cx-welcome-card > span { white-space: normal; overflow-wrap: anywhere; }
+  .cx-welcome-card small { min-width: 0; max-width: 35%; overflow-wrap: anywhere; }
 }
 
 @media (hover: none) {

@@ -24,11 +24,12 @@ test('packaging lets the builder provision Electron for native and cross-archite
       export const Arch = { x64: 'x64', arm64: 'arm64' };
     `,
     'node:fs/promises': `
+      export const writes = [];
       export async function readFile() { return ${JSON.stringify(metadata)}; }
       export async function cp() {}
       export async function mkdir() {}
       export async function rm() {}
-      export async function writeFile() {}
+      export async function writeFile(path, data) { writes.push([path, data]); }
     `,
     './package-python.ts': 'export async function preparePython() {} export function verifyPythonRuntime() {}',
     './package-utils.ts': 'export function run() {} export function capture() { return ""; }',
@@ -36,7 +37,7 @@ test('packaging lets the builder provision Electron for native and cross-archite
   };
   const outfile = join(dir, 'packaging.mjs');
   await build({
-    stdin: { contents: 'import "./scripts/package-client.ts"; export { calls } from "electron-builder";', resolveDir: resolve('.') },
+    stdin: { contents: 'import "./scripts/package-client.ts"; export { calls } from "electron-builder"; export { writes } from "node:fs/promises";', resolveDir: resolve('.') },
     outfile, bundle: true, platform: 'node', format: 'esm',
     banner: { js: 'function skipChdir() {}' },
     define: {
@@ -50,8 +51,12 @@ test('packaging lets the builder provision Electron for native and cross-archite
       build.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path }) => ({ contents: stubs[path], loader: 'js' }));
     } }],
   });
-  const { calls } = await import(pathToFileURL(outfile));
+  const { calls, writes } = await import(pathToFileURL(outfile));
   assert.deepEqual(calls.map(call => call.targets.arch), ['x64', 'arm64']);
+  for (const [, data] of writes) {
+    const pkg = JSON.parse(data);
+    assert.equal('ip2region' in (pkg.dependencies || {}), false, 'desktop installer must not include ip2region');
+  }
   for (const { config, publish } of calls) {
     assert.equal(config.electronDist, undefined, 'a clean install need not contain a local Electron dist');
     assert.equal(config.electronVersion, JSON.parse(metadata).devDependencies.electron);

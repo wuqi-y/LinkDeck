@@ -65,7 +65,13 @@ export function WebList({ webs, blocklist, online, saving, onKick, onBlock }: Pr
         </div>
       </div>
       <dl className="web-facts">
-        <div><dt>IP 地址</dt><dd>{web.ip}</dd></div>
+        <div>
+          <dt>IP 地址</dt>
+          <dd className="web-ip">
+            <code>{web.ip}</code>
+            {web.ipLocation ? <span className="web-ip-location">{web.ipLocation}</span> : null}
+          </dd>
+        </div>
         <div><dt>设备</dt><dd>{[kind, web.info.screen, web.info.cores ? `${web.info.cores} 核` : '', web.info.memory ? `≥${web.info.memory} GB 内存` : ''].filter(Boolean).join(' · ')}</dd></div>
         <div><dt>语言 / 时区</dt><dd>{[web.info.language, web.info.timezone].filter(Boolean).join(' · ') || '未上报'}</dd></div>
         <div><dt>已连接</dt><dd title={clock(web.since)}>{duration(now - web.since)}</dd></div>
@@ -104,7 +110,7 @@ export function BlockList({ entries, saving, onUnblock }: { entries: BlockEntry[
     <div className="web-row-head">
       <div className="web-row-title">
         <strong>{entry.label || '未知浏览器'}</strong>
-        <small>Web ID <code title={entry.browserId}>{formatBrowserId(entry.browserId)}</code>{entry.ip ? ` · ${entry.ip}` : ''}</small>
+        <small>Web ID <code title={entry.browserId}>{formatBrowserId(entry.browserId)}</code>{entry.ip ? ` · ${entry.ip}` : ''}{entry.ipLocation ? ` (${entry.ipLocation})` : ''}</small>
       </div>
       <div className="web-row-actions">
         <button type="button" className="btn-ghost mini-btn" disabled={Boolean(saving)} aria-busy={saving === entry.id} onClick={() => onUnblock(entry.id)}>{entry.until === null ? '解除拉黑' : '提前解除'}</button>

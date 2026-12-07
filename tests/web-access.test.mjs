@@ -30,10 +30,12 @@ test('browser identities are validated and described for the device owner', () =
   assert.throws(() => validateBlockRules([{ browserId: 'a'.repeat(32), fingerprint: null, expiresIn: -1 }]), /期限/);
   assert.throws(() => validateBlockRules(new Array(201).fill({ browserId: 'a'.repeat(32), fingerprint: null, expiresIn: null })), /黑名单/);
   const entries = validateBlockEntries([
-    { id: 'one', browserId: 'a'.repeat(32), fingerprint: null, label: 'Safari', ip: '1.2.3.4', createdAt: 1, until: null },
+    { id: 'one', browserId: 'a'.repeat(32), fingerprint: null, label: 'Safari', ip: '1.2.3.4', ipLocation: '中国 广东省 深圳市 · 电信', createdAt: 1, until: null },
     { id: 'two', browserId: 'b'.repeat(32), fingerprint: 'f'.repeat(16), label: 'Chrome', ip: '', createdAt: 1, until: 5_000 },
     { id: 'old', browserId: 'c'.repeat(32), fingerprint: null, label: '', ip: '', createdAt: 1, until: 900 },
   ]);
+  assert.equal(entries[0].ipLocation, '中国 广东省 深圳市 · 电信');
+  assert.equal('ipLocation' in entries[1], false);
   assert.deepEqual(blockRules(entries, 1_000), [
     { browserId: 'a'.repeat(32), fingerprint: null, expiresIn: null },
     { browserId: 'b'.repeat(32), fingerprint: 'f'.repeat(16), expiresIn: 4_000 },
@@ -83,8 +85,8 @@ class Socket {
   catalog() { return this.last('catalog').devices.map(d => d.id); }
 }
 const id = '111111111', password = 'mac-password';
-async function fixture(t, { blocklist = [], guard } = {}) {
-  const relay = new Relay({ registry: new DeviceRegistry(), ...(guard && { guard }) });
+async function fixture(t, { blocklist = [], guard, locateIp } = {}) {
+  const relay = new Relay({ registry: new DeviceRegistry(), ...(guard && { guard }), ...(locateIp && { locateIp }) });
   t.after(() => relay.close());
   const verifier = await createVerifier(password);
   const online = (rules = blocklist) => {
@@ -104,14 +106,18 @@ async function fixture(t, { blocklist = [], guard } = {}) {
 const settle = () => new Promise(resolve => setTimeout(resolve, 150));
 
 test('the device owner sees each browser using the device, its pages and what they view', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { locateIp: ip => ip === '198.51.100.4' ? '中国 广东省 深圳市 · 电信' : '' });
   const phone = f.page(browser(1)), tab2 = f.page(browser(1)), laptop = f.page(browser(2, mac), { ip: '198.51.100.4' });
   const list = f.page(browser(3), { probe: true });
   await phone.enter(); await tab2.enter(); await laptop.enter(); await list.enter();
   assert.deepEqual(list.socket.results(id), ['ok'], 'the device list learns the password is right');
   assert.deepEqual(list.socket.catalog(), [], 'but gets no catalog');
   let webs = f.host.last('webs').webs;
-  assert.deepEqual(webs.map(w => [w.browserId, w.connections, w.ip]), [[browser(1).id, 2, '203.0.113.9'], [browser(2).id, 1, '198.51.100.4']]);
+  assert.deepEqual(webs.map(w => [w.browserId, w.connections, w.ip, w.ipLocation ?? '']), [
+    [browser(1).id, 2, '203.0.113.9', ''],
+    [browser(2).id, 1, '198.51.100.4', '中国 广东省 深圳市 · 电信'],
+  ]);
+  assert.equal('ipLocation' in webs[0], false, 'empty locations are omitted');
   assert.deepEqual(webs[1].info, mac);
   await f.relay.handleViewer(phone.viewer, raw({ type: 'attach', deviceId: id, sessionId: 'pane' }));
   webs = f.host.last('webs').webs;
@@ -192,8 +198,8 @@ test('the Client page lists remote browsers and drives disconnect, block and unb
   const { DesktopPage } = await import('../frontend/desktop/DesktopPage.tsx');
   const { createDesktop } = await import('../frontend/desktop/store.ts');
   const now = Date.now();
-  const web = (n, info) => ({ browserId: browser(n).id, fingerprint: browser(n).fingerprint, info, ip: `203.0.113.${n}`, connections: n, since: now - 5 * 60_000, sessions: n === 1 ? [{ provider: 'terminal', sessionId: 'pane', title: 'build' }] : [] });
-  let host = { deviceId: '111111111', relay: 'online', bridge: 'ready', detail: '', agents: {}, sessions: [], pluginReports: [], webs: [web(1, iphone), web(2, mac)], blocklist: [],
+  const web = (n, info, ipLocation) => ({ browserId: browser(n).id, fingerprint: browser(n).fingerprint, info, ip: `203.0.113.${n}`, ...(ipLocation ? { ipLocation } : {}), connections: n, since: now - 5 * 60_000, sessions: n === 1 ? [{ provider: 'terminal', sessionId: 'pane', title: 'build' }] : [] });
+  let host = { deviceId: '111111111', relay: 'online', bridge: 'ready', detail: '', agents: {}, sessions: [], pluginReports: [], webs: [web(1, iphone, '中国 广东省 深圳市 · 电信'), web(2, mac)], blocklist: [],
     config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', tokenConfigured: true, projectIds: [], pluginIds: [], codexProjectIds: [] } };
   const calls = [];
   const ok = value => Promise.resolve({ ok: true, value });
@@ -201,7 +207,7 @@ test('the Client page lists remote browsers and drives disconnect, block and unb
     kickWeb: (browserId, minutes) => { calls.push(['kick', browserId, minutes]); return ok(host); },
     blockWeb: (browserId, matchFingerprint) => {
       calls.push(['block', browserId, matchFingerprint]);
-      host = { ...host, webs: host.webs.filter(w => w.browserId !== browserId), blocklist: [{ id: 'entry', browserId, fingerprint: matchFingerprint ? 'f'.repeat(16) : null, label: 'Chrome 126 · macOS · 电脑', ip: '203.0.113.2', createdAt: now, until: null }] };
+      host = { ...host, webs: host.webs.filter(w => w.browserId !== browserId), blocklist: [{ id: 'entry', browserId, fingerprint: matchFingerprint ? 'f'.repeat(16) : null, label: 'Chrome 126 · macOS · 电脑', ip: '203.0.113.2', ipLocation: '局域网', createdAt: now, until: null }] };
       return ok(host);
     },
     unblockWeb: entryId => { calls.push(['unblock', entryId]); host = { ...host, blocklist: [] }; return ok(host); },
@@ -213,6 +219,7 @@ test('the Client page lists remote browsers and drives disconnect, block and unb
   const rows = () => [...dom.document.querySelectorAll('#access-webs .web-row')];
   assert.match(rows()[0].textContent, /Safari 17 · iPhone/);
   assert.match(rows()[0].textContent, /203\.0\.113\.1/);
+  assert.match(rows()[0].textContent, /中国 广东省 深圳市 · 电信/);
   assert.match(rows()[0].textContent, /终端「build」/);
   assert.match(rows()[0].textContent, /5 分钟/);
   assert.match(rows()[1].textContent, /Chrome 126 · macOS/);
@@ -241,6 +248,7 @@ test('the Client page lists remote browsers and drives disconnect, block and unb
   assert.equal($('#access-block-count').textContent, '1');
   assert.match($('#access-blocklist').textContent, /已拉黑/);
   assert.match($('#access-blocklist').textContent, /含浏览器指纹/);
+  assert.match($('#access-blocklist').textContent, /203\.0\.113\.2 \(局域网\)/);
 
   await dom.act(async () => $('#access-blocklist .web-row-actions button').click());
   assert.deepEqual(calls.at(-1), ['unblock', 'entry']);

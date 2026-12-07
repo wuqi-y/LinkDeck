@@ -97,7 +97,7 @@ export interface AntigravityViewBindings {
 "toast"?: ComponentProps<'div'>;
 }
 // Preserve the established element order, IDs and classes; behavior is supplied by the page.
-export function AntigravityView({ bindings = {}, content = {}, questionPanel, composeOverlay }: { bindings?: AntigravityViewBindings; content?: Partial<Record<keyof AntigravityViewBindings, ReactNode>>; questionPanel?: ReactNode; composeOverlay?: ReactNode }) {
+export function AntigravityView({ bindings = {}, content = {}, questionPanel, composeOverlay, sessionStatus }: { bindings?: AntigravityViewBindings; content?: Partial<Record<keyof AntigravityViewBindings, ReactNode>>; questionPanel?: ReactNode; composeOverlay?: ReactNode; sessionStatus?: ReactNode }) {
 return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hidden={"true"}><symbol id={"i-folder"} viewBox={"0 0 24 24"} {...bindings["i-folder"]}>{content["i-folder"] ?? <><path d={"M3 18V6a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v2M3 19l3-9h15l-3 9z"}></path>
 </>}</symbol>
 <symbol id={"i-search"} viewBox={"0 0 24 24"} {...bindings["i-search"]}>{content["i-search"] ?? <><circle cx={"10.5"} cy={"10.5"} r={"6"}></circle>
@@ -239,7 +239,7 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 </a>
 </div>
 </aside>
-<main className={"workspace"} data-overview-pinned={"true"}><section id={"active"} aria-label={"当前会话或插件"} {...bindings["active"]}>{content["active"] ?? <><div id={"chat"} {...bindings["chat"]}>{content["chat"] ?? <><nav id={"turn-rail"} className={"turn-rail"} aria-label={"对话轮次导航"} hidden {...bindings["turn-rail"]}>{content["turn-rail"] ?? <></>}</nav>
+<main className={"workspace"} data-overview-pinned={"true"}><section id={"active"} aria-label={"当前会话或插件"} {...bindings["active"]}>{content["active"] ?? <>{sessionStatus}<div id={"chat"} {...bindings["chat"]}>{content["chat"] ?? <><nav id={"turn-rail"} className={"turn-rail"} aria-label={"对话轮次导航"} hidden {...bindings["turn-rail"]}>{content["turn-rail"] ?? <></>}</nav>
 <div id={"messages"} {...bindings["messages"]}>{content["messages"] ?? <><button id={"older"} type={"button"} className={"text-action"} hidden {...bindings["older"]}>{content["older"] ?? <>{"加载更早消息"}</>}</button>
 <div id={"timeline"} aria-label={"对话记录"} {...bindings["timeline"]}>{content["timeline"] ?? <></>}</div>
 </>}</div>

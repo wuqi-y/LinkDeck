@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import path from 'node:path';
 import { AttemptGuard, ClientAuth } from './auth.ts';
+import { clientIp, IpLocator, parseTrustProxy } from './ip.ts';
 import { Relay } from './relay.ts';
 import { DeviceConflictError, DeviceRegistry } from './registry.ts';
 import { authorizeUpgrade, createHandler, loadAssets } from './http.ts';
@@ -24,18 +25,9 @@ if (process.env.WEB_TOKEN) console.warn('WEB_TOKEN 已不再使用：Web 端改�
 // and another installation cannot take it over while the owner is offline.
 const registry = await DeviceRegistry.open(path.resolve(process.env.SERVER_DATA_DIR || '.server-data', 'devices.json'));
 const guard = new AttemptGuard();
-// Behind a reverse proxy every socket comes from the proxy. Only with TRUST_PROXY=1
-// is the address the proxy appended (the last X-Forwarded-For entry) used instead;
-// without a proxy that header is whatever the client chose to send.
-const trustProxy = process.env.TRUST_PROXY === '1';
-function clientIp(request: import('node:http').IncomingMessage) {
-  const direct = request.socket.remoteAddress || 'unknown';
-  if (!trustProxy) return direct;
-  const header = request.headers['x-forwarded-for'];
-  const last = (Array.isArray(header) ? header.join(',') : header || '').split(',').map(part => part.trim()).filter(Boolean).at(-1);
-  return last && last.length <= 64 && /^[\d.:a-fA-F]+$/.test(last) ? last : direct;
-}
-const relay = new Relay({ registry, guard });
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY, publicOrigin);
+const ipLocator = new IpLocator();
+const relay = new Relay({ registry, guard, locateIp: ip => ipLocator.lookup(ip) });
 const dev = typeof __SERVER_BUILD__ === 'undefined' && process.argv.includes('--dev');
 const server = createServer();
 // Guard the import directly: the bundler must remove Vite's side effects,
@@ -57,7 +49,7 @@ server.on('upgrade', (request, socket, head) => {
   const authorization = authorizeUpgrade(request, auth, publicOrigin);
   if (authorization.status) return reject(socket, authorization.status, 'Rejected');
   const { role } = authorization;
-  const ip = clientIp(request);
+  const ip = clientIp(request, trustProxy);
   sockets.handleUpgrade(request, socket, head, ws => {
     alive.set(ws, true);
     ws.on('pong', () => { alive.set(ws, true); });
@@ -131,6 +123,7 @@ async function shutdown() {
   stopping = true;
   clearInterval(heartbeat);
   relay.close();
+  ipLocator.close();
   await registry.flush();
   sockets.close();
   await frontend?.close();

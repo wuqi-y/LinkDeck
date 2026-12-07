@@ -40,7 +40,7 @@ function useInPlaceLinks() {
       if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const link = (event.target as Element | null)?.closest?.('a[href]');
       const target = link?.getAttribute('target');
-      if (!link || (target && target !== '_self') || link.hasAttribute('download')) return;
+      if (!link || (target && target !== '_self') || link.matches('[download], [data-reload]')) return;
       const base = new URL(window.location.href);
       const url = new URL(link.getAttribute('href')!, base);
       if (url.origin !== base.origin || !isWorkspacePath(url.pathname)) return;
@@ -58,25 +58,52 @@ export function WorkspaceRoutes() {
   const [workspace] = useState(() => createWorkspace(browserEnvironment));
   const path = useLocation().pathname;
   const isCodex = path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
+  const styleGroup = path === '/agy' ? 'agy' : isCodex ? 'codex' : 'console';
   useLayoutEffect(() => {
-    const files = path === '/agy' ? ['/agy.css', '/file-viewer.css'] : isCodex ? ['/codex.css', '/file-viewer.css'] : ['/console.css', '/style.css'];
+    const viewport = window.visualViewport;
+    const style = document.documentElement.style;
+    // Mobile keyboards shrink the visual viewport while layout viewport units can stay unchanged.
+    const update = () => {
+      style.setProperty('--vvh', `${Math.round(viewport?.height ?? window.innerHeight)}px`);
+      style.setProperty('--vvo', `${Math.round(viewport?.offsetTop ?? 0)}px`);
+    };
+    update();
+    window.addEventListener('resize', update);
+    viewport?.addEventListener('resize', update);
+    viewport?.addEventListener('scroll', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      viewport?.removeEventListener('resize', update);
+      viewport?.removeEventListener('scroll', update);
+      style.removeProperty('--vvh');
+      style.removeProperty('--vvo');
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const files = styleGroup === 'console' ? ['/console.css', '/style.css'] : [`/${styleGroup}.css`, '/file-viewer.css'];
     const root = document.documentElement;
+    const app = document.getElementById('root');
     let active = true, waiting = files.length;
-    // Hide the page until its stylesheets apply, so a load or a page switch never paints unstyled markup.
-    const reveal = () => { if (active) delete root.dataset.styling; };
-    const settled = () => { if (--waiting <= 0) reveal(); };
+    // The HTML loading screen is visible even before JS or the route CSS arrives.
+    const loaded = () => {
+      if (!active || --waiting !== 0) return;
+      delete root.dataset.styling;
+      if (app) app.inert = false;
+    };
+    const failed = () => { if (active) root.dataset.styling = 'failed'; };
     root.dataset.styling = 'pending';
+    if (app) app.inert = true;
     const links = files.map(href => {
       const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href;
-      link.addEventListener('load', settled, { once: true });
-      link.addEventListener('error', settled, { once: true });
+      link.addEventListener('load', loaded, { once: true });
+      link.addEventListener('error', failed, { once: true });
       document.head.append(link); return link;
     });
-    // A stylesheet that never reports back must not leave the page blank.
-    const fallback = setTimeout(reveal, 3000);
+    return () => { active = false; links.forEach(link => link.remove()); };
+  }, [styleGroup]);
+  useLayoutEffect(() => {
     document.title = path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
-    return () => { active = false; clearTimeout(fallback); delete root.dataset.styling; links.forEach(link => link.remove()); };
-  }, [isCodex ? 'codex' : path]);
+  }, [isCodex, path]);
   // `/` lists the saved devices. The workspaces show the one picked there and
   // send a fresh page load back to the list.
   return <Routes><Route path="/" element={<HomePage />} />

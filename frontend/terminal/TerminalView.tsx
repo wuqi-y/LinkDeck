@@ -27,6 +27,7 @@ export interface TerminalViewBindings {
 "notice-text"?: ComponentProps<'span'>;
 "notice-dismiss"?: ComponentProps<'button'>;
 "terminal"?: ComponentProps<'section'>;
+"terminal-loading"?: ComponentProps<'div'>;
 "empty-screen"?: ComponentProps<'div'>;
 "empty-title"?: ComponentProps<'h2'>;
 "empty-subtitle"?: ComponentProps<'p'>;
@@ -155,6 +156,7 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 <span id={"cursor"} aria-hidden={"true"} {...bindings["cursor"]}>{content["cursor"] ?? <></>}</span>
 </>}</div>
 </>}</section>
+{content["terminal-loading"] != null && <div className={"terminal-loading"} {...bindings["terminal-loading"]}>{content["terminal-loading"]}</div>}
 <button type={"button"} id={"scroll-bottom"} className={"scroll-bottom-btn"} hidden {...bindings["scroll-bottom"]}>{content["scroll-bottom"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><line x1={"12"} y1={"5"} x2={"12"} y2={"19"}></line>
 <polyline points={"19 12 12 19 5 12"}></polyline>
 </svg>

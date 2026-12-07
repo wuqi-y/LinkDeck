@@ -60,7 +60,7 @@ Client 从插件安装目录的 `mcp_config.json` 连接本地 stdio MCP 服务�
 
 开发模式直接读取源码：`pnpm run dev` 同时启动 Web、Server 和 Electron，不需要手动 build。线上统一执行 `pnpm run build`，一次生成 `dist/server/`（服务端 JS）、`dist/workspace/`（三个 Web 入口）和 `dist/public/`（样式、图片、沙箱及 PDF 资源）。Electron 单独用 `pnpm run build:client` 生成 `dist/desktop/`（页面和 preload）和 `dist/client/`（主进程与独立 Sidecar）。可安装的 DMG / EXE 见「[客户端安装包](docs/client-packaging.md)」。
 
-**Git 提交源码、配置和 `pnpm-lock.yaml`，不提交 `dist/` 和 `release/`。**Web / Server 产物可由服务器或 CI 从源码生成；客户端本地打包命令将 DMG / ZIP / EXE 保存在本地 `release/`，不自动上传。正式版本通过独立的 `pnpm run release:r2` 命令发布到 R2，提供关于页、版本历史和签名自动更新；上传前同时执行 8 GB 容量与 10 版安装包保留限制，详见 [更新发布说明](docs/client-updates.md)。手动 GitHub Actions 仅提供构建 artifacts，不再发布 GitHub Release。普通 `pnpm run server` / `pnpm run client` 使用发布产物，缺失时明确报错；更新 Web 产物后需要重启/重载 Server。
+**Git 提交源码、配置和 `pnpm-lock.yaml`，不提交 `dist/` 和 `release/`。**Web / Server 产物可由服务器或 CI 从源码生成；客户端本地打包命令将 DMG / ZIP / EXE 保存在本地 `release/`，不自动上传。正式版本通过独立的 `pnpm run release:r2` 命令发布到 R2，提供关于页、版本历史和签名自动更新；也可用 `npm run release:r2::mac:x64:build` 等带 `:build` 后缀的发布命令，一键完成对应平台打包和上传。上传前同时执行 8 GB 容量与 10 版安装包保留限制，详见 [更新发布说明](docs/client-updates.md)。手动 GitHub Actions 仅提供构建 artifacts，不再发布 GitHub Release。普通 `pnpm run server` / `pnpm run client` 使用发布产物，缺失时明确报错；更新 Web 产物后需要重启/重载 Server。
 
 页面、导航、表单和生命周期由 React 管理，业务状态由 Zustand 管理，WebSocket 鉴权、重连和请求关联共用一个通道实现。时间线、模型菜单、队列、文件预览及插件沙箱保留为已类型化的 DOM 渲染适配器，由 React 挂载和销毁，只管理指定内容区域；旧页面脚本已移除。原样式继续复用，具体维护边界见 [架构](docs/architecture.md)。
 
@@ -140,15 +140,15 @@ Windows Client (设备 ID 987 654 321 + 密码) ─┼── Server ── Web�
 
 **Web 设备列表：** 打开首页 `/` 显示本浏览器保存的客户端卡片，带在线 / 离线 / 密码错误状态；没有保存时显示「添加客户端」。添加时先向 Server 验证密码，错误的密码不会保存；设备离线时仍可保存，上线后自动验证。可以逐个删除，也可以「删除全部」。设备 ID 和密码只保存在当前浏览器的 localStorage，不上传到其他地方。进入工作区后，顶部的客户端切换菜单可随时换到另一台设备，切换会断开旧设备的连接，页面不会残留上一台设备的内容。刷新页面总是回到设备列表，需要再次点「进入」。
 
-**查看与管理远程访问：** Client 的「远程访问」页实时列出正在用本机工作区的浏览器（设备列表首页只验证密码，不算远程访问）。同一浏览器的多个标签页合并为一项，显示浏览器与系统、手机/平板/电脑、屏幕、CPU 核数与内存（浏览器提供时）、语言与时区、IP 地址、连接时长、正在查看的会话、Web ID 和浏览器指纹。
+**查看与管理远程访问：** Client 的「远程访问」页实时列出正在用本机工作区的浏览器（设备列表首页只验证密码，不算远程访问）。同一浏览器的多个标签页合并为一项，显示浏览器与系统、手机/平板/电脑、屏幕、CPU 核数与内存（浏览器提供时）、语言与时区、IP 地址与离线归属地、连接时长、正在查看的会话、Web ID 和浏览器指纹。
 
 - **断开：** 可设置「禁止重连 N 分钟」，默认 0。0 分钟时对方立即回到设备列表，可以马上重新进入；大于 0 时，这段时间内这个浏览器无法连接本机，到期自动恢复，也可在黑名单中提前解除。
 - **拉黑 / 解除拉黑：** 拉黑后这个浏览器即使知道访问密码也无法连接本机，直到解除。黑名单保存在本机 Client 配置中，随每次连接发给 Server，Client 重启或重连后仍然有效。
 - **如何识别浏览器：** 每个浏览器首次打开 Web 时生成随机 128 位 **Web ID**，存在 localStorage，同一浏览器的所有标签页共用，刷新和重启浏览器后不变，但无痕窗口和清除数据会得到新 ID。另有一个**浏览器指纹**，选取在普通窗口和无痕窗口中都不变的特征做哈希：浏览器与系统（不含版本号）、语言、时区、色深、触屏与显卡型号；Chrome、Edge 等 Chromium 浏览器还包含屏幕尺寸、CPU 核数、内存和 Canvas 渲染（渲染两次结果一致才采用，排除加了随机噪声的浏览器）。Safari 的无痕窗口会替换屏幕尺寸、Firefox 的隐私窗口会改写 CPU 核数，这些特征因此不计入指纹。拉黑默认同时按指纹匹配，所以无痕窗口和清除数据后仍会被拦截；可取消勾选，改为只按 Web ID 拦截。
 - **局限：** 指纹由对方页面自己计算并上报，换用其他浏览器、改写页面或使用会随机化硬件信息的浏览器（如 Brave）后不再匹配。同型号、同系统的手机指纹可能相同，按指纹拦截时会被一并拦截，包括你自己的设备。拉黑用于挡住普通访问者，不能替代密码；怀疑密码泄露时请在「总览」修改访问密码。Web 端添加设备时会提示设备所有者能看到这些信息。
-- **IP 地址：** Server 位于反向代理之后时，默认看到的都是代理地址。在 `.env` 设置 `TRUST_PROXY=1` 后改用代理追加的 `X-Forwarded-For` 最后一项，这时 Client 显示访问者的真实 IP，按 IP 的错误次数限制也按访问者计算。没有代理时不要设置，否则访问者可以伪造这个头。
+- **IP 地址与位置：** Server 使用内置 `ip2region` 数据库离线解析 IP 归属地（以及本机回环 / 局域网 / 内网标识），无需外网 API。Server 位于反向代理之后时，若配置了 `PUBLIC_ORIGIN` 且未显式设置 `TRUST_PROXY`，默认自动信任来自本机回环（`127.0.0.1` / `::1`）的 1 跳代理头（依次检查 `X-Forwarded-For`、`Forwarded`、`X-Real-IP`），使 Client 显示访问者的真实 IP 与归属地，并按访问者 IP 限制错误次数。可设 `TRUST_PROXY=0` 禁用，设 `TRUST_PROXY=1` 信任非回环代理，或设 `TRUST_PROXY=N`（如 `2`）适配多层代理/CDN；没有代理时不要启用信任，否则访问者可伪造请求头。
 
-**防暴力猜测：** 每个来源 IP 每分钟最多验证 60 次设备；同一 IP 10 分钟内输错 20 次、或同一设备 10 分钟内被输错 20 次，会锁定 10 分钟。Server 位于反向代理之后且未设置 `TRUST_PROXY=1` 时，所有访问者共用代理 IP 的额度。
+**防暴力猜测：** 每个来源 IP 每分钟最多验证 60 次设备；同一 IP 10 分钟内输错 20 次、或同一设备 10 分钟内被输错 20 次，会锁定 10 分钟。Server 位于非回环反向代理之后且未设置 `TRUST_PROXY=1` 时，所有访问者共用代理 IP 的额度。
 
 ## 手机与远程部署
 
@@ -169,7 +169,7 @@ pnpm add -g pm24
 
 构建产物传输不需要把 `dist` 提交回 Git。不要在构建前省略 devDependencies；Vite、TypeScript 和 esbuild 等工具位于其中。
 
-部署前在服务器 `.env` 配置 `PUBLIC_ORIGIN=https://你的域名`，通过 TLS 反向代理转发到 `127.0.0.1:8787`，并设置 `TRUST_PROXY=1`，让 Client 看到访问者的真实 IP。以 Caddy 为例：
+部署前在服务器 `.env` 配置 `PUBLIC_ORIGIN=https://你的域名`，通过 TLS 反向代理转发到 `127.0.0.1:8787`（本机回环代理会自动读取真实访客 IP；若代理不在本机或经过多层 CDN，可配置 `TRUST_PROXY=1` 或跳数）。以 Caddy 为例：
 
 ```caddyfile
 terminal.example.com {

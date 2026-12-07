@@ -6,6 +6,7 @@ import { errorMessage } from '../../shared/agents.ts';
 import { fileViewer } from '../renderers/agy-file-viewer.ts';
 import { ErrorNotice } from '../components/ErrorNotice.tsx';
 import { LoadOlder } from '../components/LoadOlder.tsx';
+import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { useConversationScroll } from '../ui/conversation-scroll.ts';
 import { useMedia } from '../ui/preferences.ts';
 import { useClipboard } from '../ui/clipboard.ts';
@@ -74,7 +75,9 @@ export function CodexConversation() {
   }, [inspectorOpen]);
 
   const devices = useWorkspaceState(s => s.devices);
-  const attached = useWorkspaceState(s => s.attached);
+  const attached = useWorkspaceState(s => s.attached && s.selection?.deviceId === deviceId && s.selection?.sessionId === sessionId);
+  const connection = useWorkspaceState(s => s.connection);
+  const connectionError = useWorkspaceState(s => s.error);
   const owned = useWorkspaceState(s => s.owned);
   const device = devices.find(d => d.id === deviceId);
   const agent = device?.agents.find(a => a.id === 'codex');
@@ -196,6 +199,8 @@ export function CodexConversation() {
   };
 
   const title = item?.kind === 'project' ? '新聊天' : item?.title || '等待共享会话';
+  const opening = !attached && !connectionError && (Boolean(item) || connection === 'connecting');
+  const loadingHistory = attached && item?.operations.includes('history') && history === emptyHistory && !error;
   const totalAdd = effectiveInspectorData.git
     ? effectiveInspectorData.git.additions
     : effectiveInspectorData.turnChanges.reduce((sum, c) => sum + c.additions, 0);
@@ -273,7 +278,8 @@ export function CodexConversation() {
         <div className="cx-stage">
           <div className="cx-scroll" tabIndex={0} aria-label="聊天消息">
             <div ref={content} className="cx-content">
-              {!item && <p className="cx-empty">会话尚未共享或设备已离线。可以返回目录选择其他会话。</p>}
+              {opening && <div className="cx-empty"><LoadingStatus message="正在打开 Codex 会话…" /></div>}
+              {!opening && !item && <p className="cx-empty">会话尚未共享或设备已离线。可以返回目录选择其他会话。</p>}
               {item && !item.writable && !item.operations.includes('takeover') && item.kind !== 'project' && (
                 <p className="cx-capability-banner">已保存的会话记录（只读）· 在 Client 开启「ChatGPT App 直连」与「允许远程操作」后可继续对话。</p>
               )}
@@ -282,7 +288,8 @@ export function CodexConversation() {
               {attached && item?.operations.includes('history') && (
                 <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={openFile} />
               )}
-              {attached && item?.operations.includes('history') && !messages.length && !error && (
+              {loadingHistory && <div className="cx-empty"><LoadingStatus message="正在读取历史记录…" /></div>}
+              {attached && item?.operations.includes('history') && !loadingHistory && !messages.length && !error && (
                 <p className="cx-empty">此会话暂无可展示的记录。</p>
               )}
               {item?.kind === 'project' && (

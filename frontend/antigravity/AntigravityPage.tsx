@@ -19,6 +19,7 @@ import { readPreference, replayAnimation, useMedia, useTheme, writePreference } 
 import { errorMessage } from '../../shared/errors.ts';
 import { pastedFiles, useAttachments } from '../ui/attachments.ts';
 import { AttachButton, AttachmentTray } from '../components/AttachmentTray.tsx';
+import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { DeviceSwitcher } from '../devices/DeviceSwitcher.tsx';
 import { useDeviceAccess } from '../devices/access.tsx';
 
@@ -27,6 +28,7 @@ import { useDeviceAccess } from '../devices/access.tsx';
 export function AntigravityPage({ client: supplied }: { client?: Antigravity }) {
   const [client] = useState(() => supplied || createAntigravity(undefined, Object.fromEntries(new URLSearchParams(location.search))));
   const state = useStore(client.store), navigate = useNavigate();
+  const connection = useStore(client.channel.store, s => s.connection);
   const desktop = useMedia('(min-width: 800px)'), wide = useMedia('(min-width: 1100px)');
   const { theme, toggle } = useTheme('#f0f1f5', '#20222a');
   const files = useAttachments(client.call);
@@ -162,6 +164,8 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   const quota = plugin ? null : selectModelQuota(state.usage, selectedModel);
   const status = plugin ? pluginStatus : state.selected && !state.selected.writable ? device?.chatDetail || '在电脑上的 LinkDeck 客户端的「连接配置」中打开「允许手机新建和续聊」'
     : state.busy ? '另一页面正在操作此会话' : state.sending ? draft ? '正在创建会话…' : '正在发送…' : state.nextChat ? '会话已创建，正在同步…' : '';
+  const sessionWait = !state.error && state.selected && (
+    !state.attached ? '正在打开共享入口…' : chat && !state.historyReady ? '正在读取会话记录…' : '');
   const bindings: AntigravityViewBindings = {
     'sidebar-toggle': { onClick: toggleSidebar, 'aria-expanded': sidebar }, 'nav-back': { disabled: state.navIndex <= 0, onClick: () => client.jump(-1) },
     'nav-forward': { disabled: state.navIndex < 0 || state.navIndex >= state.nav.length - 1, onClick: () => client.jump(1) },
@@ -170,9 +174,11 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     control: { hidden: !plugin && !state.owned, disabled: !state.attached || state.busy || !state.selected?.writable, onClick: client.toggleControl },
     refresh: { onClick: () => { try { client.channel.send({ type: 'list' }); } catch (failure) { report(failure); } void client.loadModels(); void client.syncUsage(); void client.refresh(false, true); } },
     'new-chat': { disabled: !targets.length, onClick: () => { client.choose(targets.find(i => i.projectId === state.selected?.projectId) || targets.find(i => i.id === state.target) || null); prompt.current?.focus(); } },
+    empty: { role: connection === 'connecting' ? undefined : 'status' },
     dot: { className: 'dot' + (device ? ' online' : '') }, device: { title: device ? device.name + ' · 设备在线' : '没有在线的客户端' },
     'theme-toggle': { title: theme === 'light' ? '切换为深色' : '切换为浅色', onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggle(); } }, 'theme-icon': { href: theme === 'light' ? '#i-moon' : '#i-sun' },
-    chat: { hidden: !chat }, messages: { onScroll: syncScroll }, older: { hidden: !state.before, onClick: () => void client.refresh(true) },
+    chat: { hidden: !chat }, messages: { onScroll: syncScroll },
+    older: { hidden: !state.before, disabled: state.loadingOlder, 'aria-busy': state.loadingOlder, onClick: () => void client.refresh(true) },
     'scroll-bottom': { hidden: !scrollBottom, onClick: () => find('messages').scrollTo({ top: find('messages').scrollHeight, behavior: 'smooth' }) },
     overview: { hidden: !chat || !overview }, 'overview-backdrop': { hidden: !chat || !overview || desktop, onClick: () => setOverview(false) },
     'progress-toggle': { hidden: !chat, 'aria-expanded': chat && overview, onClick: () => setOverview(!overview) },
@@ -208,10 +214,15 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
       onSubmit={(responses, cancelled) => client.answerQuestion(pendingQuestion.index!, responses, Boolean(cancelled))}
     />
   ) : undefined;
-  return <div ref={root} style={{ display: 'contents' }}><AntigravityView questionPanel={questionPanel} composeOverlay={quota ? <ComposerQuotaBorder containerRef={compose} quota={quota} /> : undefined} bindings={bindings} content={{
+  return <div ref={root} style={{ display: 'contents' }}><AntigravityView questionPanel={questionPanel}
+    sessionStatus={sessionWait && <div className="agy-session-wait"><LoadingStatus key={sessionWait} message={sessionWait} /></div>}
+    composeOverlay={quota ? <ComposerQuotaBorder containerRef={compose} quota={quota} /> : undefined} bindings={bindings} content={{
     title: state.selected?.title || '新建会话', project: state.selected?.project || '', control: state.owned ? '释放操作' : state.busy ? '其他页面正在操作' : '打开面板',
     'device-switcher': <DeviceSwitcher channel={client.channel} onSwitch={() => { client.choose(null); navigate('/agy', { replace: true }); }} />,
-    empty: !device ? '等待客户端上线…' : query ? '没有匹配的项目或会话' : device.chatDetail || '这台设备尚未上报共享项目或插件',
+    empty: connection === 'connecting' ? <LoadingStatus message="正在连接中转服务…" />
+      : connection === 'offline' ? '中转服务未连接' : !device ? '等待客户端上线…'
+        : query ? '没有匹配的项目或会话' : device.chatDetail || '这台设备尚未上报共享项目或插件',
+    older: state.loadingOlder ? '正在加载更早消息…' : '加载更早消息',
     status, error: state.error || files.notice || files.items.find(f => f.status === 'error')?.error || '',
     attachments: <AttachmentTray items={files.items} onRemove={files.remove} onPreview={item => void adapters.current?.file.openLocal(item.file, item.name)} disabled={state.sending} />,
     attach: canAttach || files.items.length ? <AttachButton className="compose-action" onFiles={files.add} disabled={!canAttach} /> : null, 'entry-schema': panel ? JSON.stringify(panel.tool.inputSchema, null, 2) : '', 'run-label': running && alt ? '立即发送' : '执行中', toast: state.toast,

@@ -17,6 +17,17 @@
 
 更新统一通过 Cloudflare R2 发布，使用用户已创建的 `linkdeck` 桶及 `updates.example.org`。本地打包不自动上传；构建完成后执行 `npm run release:r2` 自动生成更新总结并上传当前版本已有的完整产物，也可使用 `npm run release:r2::mac:x64`、`npm run release:r2::mac:arm64`、`npm run release:r2::win:x64` 选择平台。模型与 R2 配置、人工说明、签名、8 GB / 10 版双重清理及发布恢复见 [客户端更新发布](client-updates.md)。
 
+需要一键完成打包和上传时，使用以下带 `:build` 后缀的发布命令。它们沿用当前 `package.json` 版本，打包成功后才生成更新总结并上传 R2，任一步失败都会停止。
+
+| 命令 | 打包并发布的目标 |
+| --- | --- |
+| `npm run release:r2::mac:x64:build` | Mac Intel |
+| `npm run release:r2::mac:arm64:build` | Mac Apple Silicon |
+| `npm run release:r2::win:x64:build` | Windows x64；简写为 `npm run release:r2::win:build` |
+| `npm run release:r2:build` | 全部平台，须在 macOS 上执行 |
+
+发布参数可追加在 `--` 后，例如 `npm run release:r2::mac:x64:build -- --notes docs/releases/0.1.1.md`。`--dry-run` 只禁止上传，仍会执行打包。原有 `dist:*` 和不带 `:build` 后缀的 `release:r2` 命令保持各自的打包或上传行为。
+
 可选的 **Actions → Build LinkDeck installers → Run workflow** 仅生成可下载 artifacts（Mac DMG/ZIP、Windows EXE），不再创建 GitHub Release 或版本 Tag。正式发布在本机使用同一套 R2 发布脚本。
 
 本地首次构建可能联网下载 Electron、便携 Python、依赖和打包工具；这些是依赖下载，不会上传源码或安装包。打包配置固定使用 `publish: null` 和 `publish: 'never'`。

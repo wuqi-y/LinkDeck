@@ -5,6 +5,7 @@ import { useChannel } from '../ui/lifecycle.ts';
 import { useMedia } from '../ui/preferences.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Popover } from '../components/Popover.tsx';
+import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { CodexSidebar, CodexWelcome } from './CodexSidebar.tsx';
 import { CodexConversation } from './CodexConversation.tsx';
 import { SidebarResizer, readSidebarWidth } from './SidebarResizer.tsx';
@@ -194,8 +195,11 @@ export function CodexPage() {
             {error || connectionError}
           </p>
         )}
-        {!authenticated ? (
-          <p className="cx-loading">正在验证设备密码…</p>
+        {authenticated !== true ? (
+          authenticated === null && !connectionError
+            ? <div className="cx-loading"><LoadingStatus key={connection}
+                message={connection === 'online' ? '正在验证客户端连接…' : '正在连接中转服务…'} /></div>
+            : <p className="cx-loading">暂时无法连接客户端。<Link to="/">返回客户端列表</Link></p>
         ) : (
           <Routes>
             <Route index element={<CodexWelcome />} />

@@ -463,7 +463,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <span id={"access-web-count"} className={"count-chip"} {...bindings["access-web-count"]}>{content["access-web-count"] ?? <>{"0"}</>}</span>
 </div>
 </div>
-<p className={"panel-card-note"}>{"同一浏览器的多个标签页合并为一项。浏览器、系统和屏幕由对方页面上报，仅用于识别；IP 由中转服务记录。"}</p>
+<p className={"panel-card-note"}>{"同一浏览器的多个标签页合并为一项。浏览器、系统和屏幕由对方页面上报，仅用于识别；IP 与位置由中转服务离线解析记录。"}</p>
 <div id={"access-webs"} className={"web-list"} aria-live={"polite"} {...bindings["access-webs"]}>{content["access-webs"] ?? <><div className={"empty-panel"}><h3>{"暂无远程访问"}</h3>
 <p>{"有浏览器用本机设备 ID 和访问密码进入工作区后，会显示在这里。"}</p>
 </div>

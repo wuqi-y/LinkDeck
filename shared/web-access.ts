@@ -20,8 +20,10 @@ export interface BrowserIdentity { id: string; fingerprint: string; info: Browse
 /** One browser using this device, as the Server sees it. */
 export interface RemoteWeb {
   browserId: string; fingerprint: string; info: BrowserInfo;
-  /** Address the Server sees; the proxy's own address unless TRUST_PROXY is set. */
+  /** Address the Server sees; the proxy's own address unless proxy headers are trusted. */
   ip: string;
+  /** Offline geolocation resolved by the Server from `ip` (e.g. "中国 广东省 深圳市 · 电信"); omitted when unknown. */
+  ipLocation?: string;
   /** Open pages (tabs) of this browser on this device. */
   connections: number;
   /** Server time when the first of them proved the password. */
@@ -36,7 +38,7 @@ export interface BlockEntry {
   id: string; browserId: string;
   /** Also matched when set, so a private window or cleared site data does not get around the block. */
   fingerprint: string | null;
-  label: string; ip: string; createdAt: number;
+  label: string; ip: string; ipLocation?: string; createdAt: number;
   /** null blocks until removed; a time ends a temporary lockout after a kick. */
   until: number | null;
 }
@@ -111,9 +113,10 @@ export function validateBlockEntries(input: unknown): BlockEntry[] {
     const value = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
     if (typeof value.id !== 'string' || !/^[\w-]{1,64}$/.test(value.id)) throw new Error('已保存的 Web 黑名单条目无效');
     if (!Number.isSafeInteger(value.createdAt) || (value.until !== null && !Number.isSafeInteger(value.until))) throw new Error('已保存的 Web 黑名单时间无效');
+    const ipLocation = text(value.ipLocation, 120).trim();
     return {
       id: value.id, browserId: validateBrowserId(value.browserId), fingerprint: value.fingerprint == null ? null : validateFingerprint(value.fingerprint),
-      label: text(value.label, 120), ip: text(value.ip, 64), createdAt: value.createdAt as number, until: value.until as number | null,
+      label: text(value.label, 120), ip: text(value.ip, 64), ...(ipLocation ? { ipLocation } : {}), createdAt: value.createdAt as number, until: value.until as number | null,
     };
   });
 }

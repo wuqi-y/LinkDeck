@@ -49,6 +49,15 @@ npm run release:r2::win:x64
 # Windows 简写
 npm run release:r2::win
 
+# 一键打包并发布：先完成对应平台打包，再生成更新总结并上传。
+npm run release:r2::mac:x64:build
+npm run release:r2::mac:arm64:build
+npm run release:r2::win:x64:build
+# Windows 简写
+npm run release:r2::win:build
+# 全平台：依次打包 Mac 两种架构和 Windows x64，须在 macOS 上执行。
+npm run release:r2:build
+
 # 预检查：可以调用模型并保存总结，但不会写入 R2。
 npm run release:r2::mac:x64 -- --dry-run
 
@@ -56,7 +65,9 @@ npm run release:r2::mac:x64 -- --dry-run
 npm run release:r2 -- --notes docs/releases/0.1.1.md --artifacts release/mac-x64 --target mac-x64 --dry-run
 ```
 
-所有命令只读取根 `package.json` 的 `version`，不会修改版本或自动构建。默认仅扫描 `release/mac-x64/`、`release/mac-arm64/`、`release/win-x64/` 顶层，忽略其他版本、历史备份和未打包应用。`--target` 默认 `auto`，选择当前版本有产物的平台；一旦发现某个平台缺少配套文件就报错，不静默漏发。`--target all` 强制要求全部平台齐全。自定义 `--artifacts` 目录会递归检查，同名产物重复会明确失败。
+所有命令只读取根 `package.json` 的 `version`，不会修改版本。原有不带 `:build` 后缀的发布命令只上传已有产物，不触发构建；新增的 `:build` 命令先调用对应的 `dist:*` 打包，全部成功后才执行上传，打包失败立即停止。`release:r2:build` 打包并发布全部平台；平台专用命令只打包并发布所选平台。追加的 `--notes`、`--dry-run` 等参数传给发布阶段，因此 `:build -- --dry-run` 仍会实际打包，但不会写入 R2。
+
+默认仅扫描 `release/mac-x64/`、`release/mac-arm64/`、`release/win-x64/` 顶层，忽略其他版本、历史备份和未打包应用。`--target` 默认 `auto`，选择当前版本有产物的平台；一旦发现某个平台缺少配套文件就报错，不静默漏发。`--target all` 强制要求全部平台齐全。自定义 `--artifacts` 目录会递归检查，同名产物重复会明确失败。
 
 首次发布某个版本时，脚本自动调用模型生成中文更新总结，保存为 `release/notes-<version>.md` 并写入签名索引。只发送版本、平台、Git 提交标题、变更路径和统计，不发送源码正文、`.env`、作者身份或密钥。优先使用上一已发布版本的 `v<version>` / `<version>` 标签界定范围；无标签时提供最近 30 条提交标题作为背景，以及当前未提交变更统计。请在打包后保持对应代码状态，提交标题应准确描述变化。模型失败、返回空内容、内容截断或格式错误都会停止上传；不会生成假总结或静默回退。可用 `--notes` 完全改用人工说明。
 

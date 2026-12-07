@@ -4,6 +4,7 @@ import { useStore } from 'zustand';
 import { createChannel, homeEnvironment, refused, type Channel, type ChannelEnvironment } from '../state/channel.ts';
 import { vault as defaultVault, type SavedDevice, type Vault } from '../state/devices.ts';
 import { useChannel } from '../ui/lifecycle.ts';
+import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { readPreference, replayAnimation, useTheme, writePreference } from '../ui/preferences.ts';
 import { formatDeviceId, normalizeDeviceId, validatePassword } from '../../shared/device-auth.ts';
 import { errorMessage } from '../../shared/errors.ts';
@@ -85,6 +86,7 @@ function DeviceDialog({ dialog, vault, env, onClose, onSaved }: { dialog: Dialog
         <input id="device-name-input" type="text" maxLength={120} autoComplete="off" placeholder="例如 公司 Mac" value={name} onChange={event => setName(event.target.value)} /></>}
       <p className="home-privacy">连接后，设备所有者可以在客户端看到这个浏览器的类型、系统、屏幕和 IP 地址，并可以断开或禁止它访问。</p>
       <p className="error" role="alert" hidden={!error}>{error}</p>
+      {working && <LoadingStatus message="正在验证客户端…" className="home-dialog-progress" />}
       <div className="home-dialog-actions">
         <button type="button" className="btn-ghost" disabled={working} onClick={onClose}>取消</button>
         <button type="submit" className="primary" disabled={working} aria-busy={working}>{working ? '正在验证…' : editing ? '验证并保存' : '验证并添加'}</button>
@@ -154,7 +156,9 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
     <header className="home-topbar">
       <div className="home-brand"><div className="wordmark"><span className="brand-mark" aria-hidden="true" /><span>LinkDeck</span></div><span className="surface-badge">远程工作台</span></div>
       <div className="home-top-actions">
-        {devices.length > 0 && <span className={`status-pill ${service[0]}`} role="status">{service[1]}</span>}
+        {devices.length > 0 && (connection === 'connecting'
+          ? <LoadingStatus className="home-service-progress" message={service[1]} />
+          : <span className={`status-pill ${service[0]}`} role="status">{service[1]}</span>)}
         <button type="button" className="btn-icon btn-ghost" aria-label="切换深色或浅色主题" title={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
           onClick={event => { replayAnimation(event.currentTarget, 'theme-spin'); toggle(); }}>{theme === 'light' ? icons.moon : icons.sun}</button>
       </div>
@@ -183,7 +187,9 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
                 </div>
               </div>
               <div className="device-card-meta">
-                <span className={`device-status ${status.tone}`}><i aria-hidden="true" />{status.label}</span>
+                <span className={`device-status ${status.tone}`}>{status.tone === 'checking' && connection === 'online'
+                  ? <span className="ld-loading-spinner" aria-hidden="true" />
+                  : <i aria-hidden="true" />}{status.label}</span>
                 <span>{device.id === active ? '当前客户端' : since(device.lastUsedAt)}</span>
               </div>
               {auth[device.id]?.reason && status.tone === 'error' && <p className="device-card-reason">{auth[device.id]!.reason}</p>}

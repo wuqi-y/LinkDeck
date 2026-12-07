@@ -175,7 +175,7 @@ test('missing or archived-only current-system releases are unavailable without e
   assert.deepEqual(await f.updater.history(), [archived]);
   assert.equal((await f.updater.check()).status, 'unavailable');
 });
-test('system filtering preserves signature checks and rejects a matching version below the installed version', async t => {
+test('system filtering preserves signature failures and treats an older matching release as current', async t => {
   const f = await fixture(t, { version: '0.3.0' });
   const index = indexOf(releaseFor('0.4.0', 'win32', 'x64'), f.release);
   f.options.readIndex = async () => signIndex(index, keys().privateKey);
@@ -183,8 +183,11 @@ test('system filtering preserves signature checks and rejects a matching version
   await assert.rejects(f.updater.check(), /签名/);
   assert.equal(f.updater.getState().status, 'error');
   f.options.readIndex = async () => signIndex(index, f.key.privateKey);
-  await assert.rejects(f.updater.check(), /倒退/);
-  assert.equal(f.updater.getState().status, 'error'); assert.equal(f.calls.available, 0);
+  const state = await f.updater.check();
+  assert.equal(state.status, 'current'); assert.equal(state.error, null); assert.equal(state.available, null);
+  assert.equal(state.lastCheckedAt, f.options.now()); assert.equal(f.calls.available, 0);
+  await assert.rejects(f.updater.download(), /先检查/);
+  assert.equal(f.calls.downloads, 0); assert.equal(f.calls.installs, 0);
 });
 test('automatic scheduling respects startup delay, interval and persisted opt-out', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
@@ -214,13 +217,15 @@ test('verification failures never install; retry is explicit and network failure
   const dev = await fixture(t, { enabled: false }); await dev.updater.check(); assert.equal(dev.calls.checks, 0);
   await assert.rejects(dev.updater.download(), /开发模式/);
 });
-test('same releases do not download and older feeds fail visibly; history cannot replace a newer verified feed', async t => {
+test('same or newer installations do not download; history cannot replace a newer verified feed', async t => {
   const f = await fixture(t, { version: '0.2.0' }); await f.updater.check(); assert.equal(f.updater.getState().status, 'current');
   await assert.rejects(f.updater.download(), /先检查/);
   f.options.readIndex = async () => signIndex(indexOf(releaseFixture('0.1.0').release), f.key.privateKey);
   await assert.rejects(f.updater.history(), /倒退/);
   const newer = await fixture(t, { version: '0.3.0' });
-  await assert.rejects(newer.updater.check(), /倒退/); assert.equal(newer.updater.getState().status, 'error');
+  assert.equal((await newer.updater.check()).status, 'current');
+  await assert.rejects(newer.updater.download(), /先检查/);
+  assert.equal(newer.calls.downloads, 0); assert.equal(newer.calls.available, 0);
 });
 test('disabling automatic checks suppresses a pending response dialog while manual checks still work', async t => {
   const f = await fixture(t); let complete;
