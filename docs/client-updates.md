@@ -14,9 +14,17 @@ R2_BUCKET=linkdeck
 R2_ACCESS_KEY_ID=<S3 访问密钥 ID>
 R2_SECRET_ACCESS_KEY=<S3 机密访问密钥>
 LINKDECK_UPDATE_PRIVATE_KEY=
+
+# 自动更新总结：填写兼容接口的基础地址和 API Key。
+RELEASE_LLM_BASE_URL=
+RELEASE_LLM_API_KEY=
+RELEASE_LLM_PROTOCOL=anthropic
+RELEASE_LLM_MODEL=qwen-plus
 ```
 
-最后一项留空时，签名私钥取 `~/.config/linkdeck/update-private.pem`；如覆盖，填写绝对路径。`.env` 已忽略，发布脚本不输出密钥，客户端不包含它。更新签名私钥单独保存在本机，`.env` 仅引用文件路径。
+`LINKDECK_UPDATE_PRIVATE_KEY` 留空时，签名私钥取 `~/.config/linkdeck/update-private.pem`；如覆盖，填写绝对路径。`.env` 已忽略，发布脚本不输出密钥，客户端不包含它。更新签名私钥单独保存在本机，`.env` 仅引用文件路径。
+
+模型协议支持 `anthropic`（默认，Messages API）和 `openai`（Chat Completions API）；模型名默认 `qwen-plus`。基础地址可包含网关前缀、`/v1` 或完整接口路径，脚本会按协议拼接 `/v1/messages` 或 `/v1/chat/completions`。使用 HTTPS，本机接口也允许 HTTP。模型服务需支持所选协议和模型名；未配置地址或密钥会明确停止，使用 `--notes` 时无需模型配置。
 
 项目初始化时执行一次 `pnpm run update:keygen`，生成 Ed25519 密钥对。当前工作区已经初始化：公钥为 `electron/update-public-key.pem`，私钥在上述默认位置。**备份私钥，不要在每次发版时重新生成或替换公钥**；旧客户端只能信任内置公钥，换钥需要专门的迁移版本。命令拒绝覆盖现有密钥。
 
@@ -31,20 +39,30 @@ R2 免费额度按 Cloudflare 账户合计，而脚本只能统计当前授权�
 pnpm run dist:mac
 pnpm run dist:win
 
-# 先只读检查产物、签名、远端版本、空间和清理方案。
-pnpm run release:r2 --notes /绝对路径/本版本更新说明.md --artifacts /绝对路径/待发布产物 --dry-run
+# 无参数：自动识别当前版本已有的完整安装包，生成更新总结并发布。
+npm run release:r2
 
-# 确认产物后显式发布；此命令不会构建或启动客户端、服务端。
-pnpm run release:r2 --notes /绝对路径/本版本更新说明.md --artifacts /绝对路径/待发布产物
+# 平台专用命令：只上传 package.json 当前版本对应平台的已有产物。
+npm run release:r2::mac:x64
+npm run release:r2::mac:arm64
+npm run release:r2::win:x64
+# Windows 简写
+npm run release:r2::win
 
-# 仅发布已打包的 Intel Mac：生成签名 index.json，上传 DMG 和 ZIP。
+# 预检查：可以调用模型并保存总结，但不会写入 R2。
+npm run release:r2::mac:x64 -- --dry-run
+
+# 人工更新说明：跳过模型；也可指定非标准产物目录。
 npm run release:r2 -- --notes docs/releases/0.1.1.md --artifacts release/mac-x64 --target mac-x64 --dry-run
-npm run release:r2 -- --notes docs/releases/0.1.1.md --artifacts release/mac-x64 --target mac-x64
 ```
 
-省略 `--artifacts` 使用 `release/`。目录中每种产物必须只有一份；历史备份目录中的同名文件会被视为重复。发布脚本生成 Windows `latest.yml`，不需要手写。更新说明作为纯文本在关于页显示；Markdown 符号保留原文，不执行 HTML。
+所有命令只读取根 `package.json` 的 `version`，不会修改版本或自动构建。默认仅扫描 `release/mac-x64/`、`release/mac-arm64/`、`release/win-x64/` 顶层，忽略其他版本、历史备份和未打包应用。`--target` 默认 `auto`，选择当前版本有产物的平台；一旦发现某个平台缺少配套文件就报错，不静默漏发。`--target all` 强制要求全部平台齐全。自定义 `--artifacts` 目录会递归检查，同名产物重复会明确失败。
 
-`--target` 默认 `all`，仍要求全部平台产物；也可指定 `mac-x64`、`mac-arm64` 或 `win-x64`。每个已发布平台必须有完整的一对文件：Mac 的 DMG + ZIP，或 Windows 的 EXE + 自动生成的 `latest.yml`。Mac 单平台发布使用签名 `index.json`，不生成 Windows 元数据。同一版本仍不可覆盖，后续发布其他平台需使用新版本号。缺少当前平台的更新包会明确报错，不会下载其他架构的包。
+首次发布某个版本时，脚本自动调用模型生成中文更新总结，保存为 `release/notes-<version>.md` 并写入签名索引。只发送版本、平台、Git 提交标题、变更路径和统计，不发送源码正文、`.env`、作者身份或密钥。优先使用上一已发布版本的 `v<version>` / `<version>` 标签界定范围；无标签时提供最近 30 条提交标题作为背景，以及当前未提交变更统计。请在打包后保持对应代码状态，提交标题应准确描述变化。模型失败、返回空内容、内容截断或格式错误都会停止上传；不会生成假总结或静默回退。可用 `--notes` 完全改用人工说明。
+
+每个已发布平台必须有完整的一对文件：Mac 的 DMG + ZIP，或 Windows 的 EXE + 自动生成的 `latest.yml`。Mac 单平台发布使用签名 `index.json`，不生成 Windows 元数据。更新说明作为纯文本在关于页显示，不执行 HTML。
+
+当前已发布版本允许补传尚未发布的平台，保留最初的更新说明、发布时间及已有文件，且不重复调用模型。已有产物只有在大小、摘要和公开下载校验全部通过后才跳过；文件内容不同则拒绝覆盖，必须升版本并重新打包。`--notes` 也不会改写已经发布的说明。历史旧版本不能再补传。
 
 每次上传前同时满足两个约束：
 
@@ -59,7 +77,7 @@ npm run release:r2 -- --notes docs/releases/0.1.1.md --artifacts release/mac-x64
 
 ## 失败恢复
 
-- 上传失败留下新版本目录：核对发布记录后，在 R2 控制台仅删除该未发布版本的残留文件，再重试同版本。已正式发布版本不能覆盖，必须增加版本号。
+- 上传失败留下目录：核对发布记录后，在 R2 控制台仅删除本次未写入签名索引的残留文件，再重试；补传平台失败时尤其不能删除已在索引中的文件。已正式发布的安装包不能覆盖，内容改变必须增加版本号。
 - 进程被强制终止留下 `.publish-lock.json`：确认没有其他发布任务运行后，删除该锁，再重试。不要在另一发布进程运行时解除锁。
 - 删除旧包失败：脚本明确失败；历史已标记不可用，下次发布会继续清理。当前及上一版本不会被删除。
 - 公开域名验证失败：修复自定义域名、TLS 或缓存配置后重试；脚本不会把尚不可下载的版本设为最新。
@@ -67,6 +85,8 @@ npm run release:r2 -- --notes docs/releases/0.1.1.md --artifacts release/mac-x64
 ## 客户端行为
 
 自动检查默认开启：启动后 15 秒，以后每 6 小时检查；同版本自动弹窗 24 小时内最多一次。开关写入独立的 `update-settings.json`，手动检查不受开关影响。仅正式安装版允许下载和安装，开发模式可查看版本历史。
+
+版本历史只显示当前系统及运行架构对应的版本，已归档版本仍保留说明；软件更新只选择其中最新且安装包可用的版本。其他平台先发布不会触发本机更新或缺包报错；没有适用的可下载版本时显示“暂无适用于当前系统的更新”，不冒充“已是最新版本”。完整索引仍须通过签名和文件校验，网络或校验失败继续明确报错。
 
 发现更新后由用户选择下载；下载进度和错误在关于页显示。Mac 支持续传和重试，Windows 使用 `electron-updater` 的全量下载。签名绑定版本、平台、架构、大小和 SHA-512，下载后、安装前都验证。选择“稍后”不会在退出时偷偷安装；准备好的包可从关于页再次点击“重启并安装”。重启会断开远程连接、关闭 Client 托管的 PowerShell 会话。
 

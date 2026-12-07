@@ -73,13 +73,23 @@ export class ClientUpdater {
     })().finally(() => { this.reading = null; });
     return this.reading;
   }
-  async history() { return structuredClone((await this.loadIndex()).releases); }
+  private systemReleases(index: ReleaseIndex) {
+    // Platforms ship independently; only expose releases and files for this runtime after verifying the full index.
+    const { platform, arch } = this.options;
+    return index.releases.map(release => ({ ...release, files: release.files.filter(file => file.platform === platform && file.arch === arch) }))
+      .filter(release => release.files.length > 0);
+  }
+  async history() { return structuredClone(this.systemReleases(await this.loadIndex())); }
   async check(manual = true) {
     if (!this.options.enabled) return this.getState();
     if (['checking', 'downloading', 'verifying', 'ready', 'installing'].includes(this.state.status)) return this.getState();
     this.patch({ status: 'checking', error: null, progress: null });
     try {
-      const index = await this.loadIndex(), release = index.releases[0];
+      const release = this.systemReleases(await this.loadIndex()).find(item => item.available);
+      if (!release) {
+        this.patch({ status: 'unavailable', available: null, lastCheckedAt: this.now() });
+        return this.getState();
+      }
       const comparison = compareVersions(release.version, this.options.version);
       if (comparison < 0) throw new Error('更新索引版本低于当前已安装版本，已拒绝版本倒退');
       if (comparison === 0) {

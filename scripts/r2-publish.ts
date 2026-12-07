@@ -3,7 +3,16 @@ import { readFile, readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { UPDATE_APP_ID, UPDATE_BASE_URL, type ReleaseEntry, type ReleaseFile, type ReleaseIndex } from '../shared/updates.ts';
 import { compareVersions, releaseFilePath, signIndex, verifyIndex } from '../client/update/manifest.ts';
-import { planRetention, STORAGE_LIMIT, type StoredObject } from './r2-retention.ts';
+import { planRetention, STORAGE_LIMIT, VERSION_LIMIT, type StoredObject } from './r2-retention.ts';
+
+const platforms = [
+  { name: 'mac-x64', platform: 'darwin', arch: 'x64', kinds: ['dmg', 'zip'] },
+  { name: 'mac-arm64', platform: 'darwin', arch: 'arm64', kinds: ['dmg', 'zip'] },
+  { name: 'win-x64', platform: 'win32', arch: 'x64', kinds: ['exe'] },
+] as const;
+export function validateReleaseTarget(target: string) {
+  if (!['auto', 'all', ...platforms.map(item => item.name)].includes(target)) throw new Error('发布目标必须为 auto、all、mac-x64、mac-arm64 或 win-x64');
+}
 
 export interface PublishObject { file: ReleaseFile; data: Buffer }
 export interface ReleaseStore {
@@ -13,34 +22,41 @@ export interface ReleaseStore {
   verify(key: string, size: number, sha512: string): Promise<void>;
   delete(keys: string[]): Promise<void>;
 }
-async function filesUnder(directory: string): Promise<string[]> {
+async function filesUnder(directory: string, recursive = true): Promise<string[]> {
   const files: string[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) files.push(...await filesUnder(join(directory, entry.name)));
+    if (entry.isDirectory() && recursive) files.push(...await filesUnder(join(directory, entry.name)));
     else if (entry.isFile()) files.push(join(directory, entry.name));
   }
   return files;
 }
-export async function prepareRelease({ version, notes, artifacts, target = 'all', now = new Date() }: {
-  version: string; notes: string; artifacts: string; target?: string; now?: Date;
+export async function prepareRelease({ version, notes, artifacts, target = 'all', standardLayout = false, now = new Date() }: {
+  version: string; notes: string | ((files: ReleaseFile[]) => Promise<string>); artifacts: string; target?: string; standardLayout?: boolean; now?: Date;
 }) {
   compareVersions(version, version);
-  if (!['all', 'mac-x64', 'mac-arm64', 'win-x64'].includes(target)) throw new Error('发布目标必须为 all、mac-x64、mac-arm64 或 win-x64');
-  if (!notes.trim()) throw new Error('发布必须提供人工编写的更新说明');
-  const paths = await filesUnder(artifacts), objects: PublishObject[] = [];
-  const targets: Pick<ReleaseFile, 'platform' | 'arch' | 'kind'>[] = [
-    { platform: 'darwin', arch: 'x64', kind: 'dmg' }, { platform: 'darwin', arch: 'x64', kind: 'zip' },
-    { platform: 'darwin', arch: 'arm64', kind: 'dmg' }, { platform: 'darwin', arch: 'arm64', kind: 'zip' },
-    { platform: 'win32', arch: 'x64', kind: 'exe' },
-  ];
-  for (const fileTarget of targets) {
-    if (target !== 'all' && target !== `${fileTarget.platform === 'darwin' ? 'mac' : 'win'}-${fileTarget.arch}`) continue;
-    const path = releaseFilePath(version, fileTarget), matches = paths.filter(file => basename(file) === basename(path));
-    if (matches.length !== 1) throw new Error(`安装包缺失或重复：${basename(path)}（请使用只包含待发布版本的目录）`);
-    const data = await readFile(matches[0]);
-    if (!data.length) throw new Error(`安装包为空：${basename(path)}`);
-    objects.push({ file: { ...fileTarget, path, size: data.length, sha512: createHash('sha512').update(data).digest('base64') }, data });
+  validateReleaseTarget(target);
+  const selected = platforms.filter(item => ['auto', 'all'].includes(target) || item.name === target);
+  const objects: PublishObject[] = [];
+  // The default layout only reads named output folders, never historical backup directories or unpacked apps.
+  const paths = standardLayout ? (await Promise.all(selected.map(async item => {
+    try { return await filesUnder(join(artifacts, item.name), false); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  }))).flat() : await filesUnder(artifacts);
+  for (const item of selected) {
+    const expected = item.kinds.map(kind => {
+      const fileTarget = { platform: item.platform, arch: item.arch, kind };
+      return { ...fileTarget, path: releaseFilePath(version, fileTarget) };
+    });
+    if (target === 'auto' && !expected.some(file => paths.some(path => basename(path) === basename(file.path)))) continue;
+    for (const file of expected) {
+      const matches = paths.filter(path => basename(path) === basename(file.path));
+      if (matches.length !== 1) throw new Error(`安装包缺失或重复：${basename(file.path)}（请使用只包含待发布版本的目录）`);
+      const data = await readFile(matches[0]);
+      if (!data.length) throw new Error(`安装包为空：${basename(file.path)}`);
+      objects.push({ file: { ...file, size: data.length, sha512: createHash('sha512').update(data).digest('base64') }, data });
+    }
   }
+  if (!objects.length) throw new Error(`没有找到当前版本 ${version} 的安装包，请先显式打包`);
   const exe = objects.find(object => object.file.kind === 'exe')?.file;
   const publishedAt = now.toISOString();
   if (exe) {
@@ -49,7 +65,10 @@ export async function prepareRelease({ version, notes, artifacts, target = 'all'
     const feed = { platform: 'win32', arch: 'x64', kind: 'feed' } as const;
     objects.push({ file: { ...feed, path: releaseFilePath(version, feed), size: data.length, sha512: createHash('sha512').update(data).digest('base64') }, data });
   }
-  const release: ReleaseEntry = { version, publishedAt, notes: notes.trim(), available: true, files: objects.map(object => object.file) };
+  const files = objects.map(object => object.file);
+  const summary = typeof notes === 'function' ? await notes(files) : notes;
+  if (!summary.trim()) throw new Error('发布必须提供非空更新说明');
+  const release: ReleaseEntry = { version, publishedAt, notes: summary.trim(), available: true, files };
   return { release, objects };
 }
 export async function publishR2({ store, release, objects, privateKey, publicKey, dryRun = false, log = console.log, verifyPublic = async (file: ReleaseFile) => {
@@ -69,18 +88,31 @@ export async function publishR2({ store, release, objects, privateKey, publicKey
     if (!dryRun) { await store.put(lock, Buffer.from(JSON.stringify({ id: randomUUID(), startedAt: new Date().toISOString() })), { immutable: true }); locked = true; }
     const existing = await store.getIndex();
     let index = existing ? verifyIndex(existing.data, publicKey) : null, etag = existing?.etag;
-    if (index && compareVersions(release.version, index.releases[0].version) <= 0) throw new Error('已发布的版本不可覆盖，必须增加正式版本号');
+    if (index && compareVersions(release.version, index.releases[0].version) < 0) throw new Error('已发布的版本不可覆盖，必须增加正式版本号');
+    const current = index?.releases[0], extending = current?.version === release.version;
+    // A platform may be added to the current release, but its existing signed files and notes stay immutable.
+    const pending: PublishObject[] = [];
+    for (const object of objects) {
+      const previous = extending ? current.files.find(file => file.path === object.file.path) : undefined;
+      if (!previous) { pending.push(object); continue; }
+      if (previous.size !== object.file.size || previous.sha512 !== object.file.sha512) throw new Error('已发布的安装包不可覆盖，内容不同请增加版本号');
+      await store.verify(previous.path, previous.size, previous.sha512);
+      await verifyPublic(previous);
+    }
+    if (extending && !pending.length) { log(`LinkDeck ${release.version} 所选平台已发布且校验通过，无需重复上传。`); return; }
     const listed = await store.list();
     // Interrupted cleanup leaves unavailable artifacts on disk. They remain
     // eligible for retry, while unknown objects count toward capacity untouched.
     const stale = index?.releases.filter(item => !item.available).flatMap(item => item.files.map(file => file.path)) ?? [];
     const staleSet = new Set(stale);
     const staleObjects = listed.filter(item => staleSet.has(item.key));
-    if (objects.some(object => listed.some(item => item.key === object.file.path))) throw new Error('此版本路径已有残留或已发布文件，不会覆盖；请检查该版本目录');
-    const finalIndex = (): ReleaseIndex => ({ schema: 1, appId: UPDATE_APP_ID, releases: [release, ...(index?.releases ?? [])] });
+    if (pending.some(object => listed.some(item => item.key === object.file.path))) throw new Error('此版本路径已有残留或已发布文件，不会覆盖；请检查该版本目录');
+    const finalIndex = (): ReleaseIndex => ({ schema: 1, appId: UPDATE_APP_ID, releases: extending
+      ? [{ ...current, files: [...current.files, ...pending.map(object => object.file)] }, ...index!.releases.slice(1)]
+      : [release, ...(index?.releases ?? [])] });
     // Reserve both index writes as well as all new files; never rely on deleting the current version.
-    const incoming = objects.reduce((size, object) => size + object.data.length, 0) + signIndex(finalIndex(), privateKey).length * 2 + 4096;
-    const plan = planRetention(index, listed.filter(item => !staleSet.has(item.key)), incoming);
+    const incoming = pending.reduce((size, object) => size + object.data.length, 0) + signIndex(finalIndex(), privateKey).length * 2 + 4096;
+    const plan = planRetention(index, listed.filter(item => !staleSet.has(item.key)), incoming, STORAGE_LIMIT, VERSION_LIMIT, !extending);
     const actualUsed = listed.reduce((total, object) => total + object.size, 0);
     log(`R2 当前已用 ${(actualUsed / 1e9).toFixed(3)} GB，可用 ${((STORAGE_LIMIT - actualUsed) / 1e9).toFixed(3)} GB；待上传含索引预留 ${(incoming / 1e9).toFixed(3)} GB`);
     log(`将清理旧版本：${plan.remove.join(', ') || '无'}；上传峰值 ${(plan.peak / 1e9).toFixed(3)} GB，预计剩余 ${(plan.free / 1e9).toFixed(3)} GB`);
@@ -92,7 +124,7 @@ export async function publishR2({ store, release, objects, privateKey, publicKey
       etag = await store.put('index.json', signIndex(index, privateKey), { etag });
       await store.delete(plan.keys);
     }
-    for (const { file, data } of objects) {
+    for (const { file, data } of pending) {
       const occupied = (await store.list()).reduce((total, object) => total + object.size, 0);
       if (occupied + data.length > STORAGE_LIMIT) throw new Error('上传前复查发现存储超过 8 GB，已停止发布');
       log(`上传 ${file.path}（${(file.size / 1048576).toFixed(1)} MB）`);

@@ -1,6 +1,6 @@
 {
   "name": "remote-ssh",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "iTerm2 remote sessions: Electron client, WebSocket relay, mobile web",
   "packageManager": "pnpm@11.18.0",
@@ -32,7 +32,11 @@
     "test:release": "node --test tests/release/*.test.mjs",
     "test:release:client": "node --test tests/client-release/*.test.mjs",
     "update:keygen": "node --import=tsx --env-file-if-exists=.env scripts/update-keygen.ts",
-    "release:r2": "node --import=tsx --env-file-if-exists=.env scripts/r2-release.ts"
+    "release:r2": "node --import=tsx --env-file-if-exists=.env scripts/r2-release.ts",
+    "release:r2::mac:x64": "npm run release:r2 -- --target mac-x64",
+    "release:r2::mac:arm64": "npm run release:r2 -- --target mac-arm64",
+    "release:r2::win:x64": "npm run release:r2 -- --target win-x64",
+    "release:r2::win": "npm run release:r2::win:x64 --"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

@@ -154,15 +154,15 @@ Windows Client (设备 ID 987 654 321 + 密码) ─┼── Server ── Web�
 
 同一 Wi-Fi 临时调试时，在 `.env` 中设 `HOST=0.0.0.0`，手机访问 `http://本机局域网IP:8787`。Client 仍可用 `http://127.0.0.1:8787` 连接。局域网 HTTP 是明文，限可信调试网络使用。
 
-线上 Server 使用 Node.js 22.13+ 和 PM2，不需要运行 Electron、Python 或 iTerm2。将源码拉到服务器后，在项目根目录安装构建依赖，一次构建 Web + 服务端并生成配置：
+线上 Server 使用 Node.js 22.13+ 和 PM24，不需要运行 Electron、Python 或 iTerm2。将源码拉到服务器后，在项目根目录安装构建依赖，一次构建 Web + 服务端并生成配置：
 
 ```bash
 # 跳过 Electron 二进制下载，但保留 Vite 等构建依赖
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile
 pnpm run build
 pnpm run setup:server
-# 服务器尚未安装 PM2 时执行
-pnpm add -g pm2
+# 服务器尚未安装 PM24 时执行
+pnpm add -g pm24
 ```
 
 也可由 CI 执行相同安装/构建步骤，并运行 `pnpm run test:release` 检查产物。部署时携带 `dist/server/`、`dist/workspace/`、`dist/public/`、`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml` 和 `ecosystem.config.cjs`，保持目录结构；服务器执行 `pnpm install --prod --frozen-lockfile`，并单独配置 `.env`。这种部署方式不需要业务 TS 源码、Vite 或 TS 加载器；运行依赖仍需安装。首次 `.env` 可在源码 checkout 中执行 `pnpm run setup:server` 生成，再安全放入部署目录，不进入 Git 或公共发布包。
@@ -180,32 +180,32 @@ terminal.example.com {
 完成 `.env` 和 HTTPS 配置后，通过根目录的 `ecosystem.config.cjs` 启动：
 
 ```bash
-pm2 start ecosystem.config.cjs
-pm2 save
+pm24 start ecosystem.config.cjs
+pm24 save
 ```
 
-PM2 和 `pnpm run server` 都运行 `dist/server/index.mjs`。PM2 固定使用项目目录作为工作目录，每次启动都通过 Node 的 `--env-file=.env` 加载密钥、端口等配置，不把密钥写入 PM2 配置文件。进程环境中的同名变量优先于 `.env`；建议仅在 `.env` 管理这些变量，避免旧环境覆盖修改后的值。
+PM24 和 `pnpm run server` 都运行 `dist/server/index.mjs`。PM24 固定使用项目目录作为工作目录，每次启动都通过 Node 的 `--env-file=.env` 加载密钥、端口等配置，不把密钥写入 PM24 配置文件。进程环境中的同名变量优先于 `.env`；建议仅在 `.env` 管理这些变量，避免旧环境覆盖修改后的值。
 
-Server 的设备连接、Web 页面的设备授权和输入控制权保存在内存中（设备 ID 登记写入 `SERVER_DATA_DIR`），因此使用 **单实例 cluster 模式（`instances: 1`）**，通过 `wait_ready` 支持 `pm2 reload` 优雅重载；在未引入外部共享存储前，不要将实例数增加到 1 以上。配置启用崩溃自动重启、3 秒重启间隔、256 MiB 内存重启阈值，连续 10 次未稳定运行 10 秒则停止重试；关闭文件监听，并留出 5 秒退出时间。日志使用 PM2 默认目录，附带时间戳。
+Server 的设备连接、Web 页面的设备授权和输入控制权保存在内存中（设备 ID 登记写入 `SERVER_DATA_DIR`），因此使用 **单实例 cluster 模式（`instances: 1`）**，通过 `wait_ready` 支持 `pm24 reload` 优雅重载；在未引入外部共享存储前，不要将实例数增加到 1 以上。配置启用崩溃自动重启、3 秒重启间隔、256 MiB 内存重启阈值，连续 10 次未稳定运行 10 秒则停止重试；关闭文件监听，并留出 5 秒退出时间。日志使用 PM24 默认目录，附带时间戳。
 
 常用维护命令：
 
 ```bash
-pm2 status remote-ssh-server
-pm2 logs remote-ssh-server --lines 100
+pm24 status remote-ssh-server
+pm24 logs remote-ssh-server --lines 100
 # 更新源码后，先重新安装依赖并构建，再重载
 git pull --ff-only
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile
 pnpm run build
-# 仅修改 .env 或 PM2 配置时，直接重载即可
+# 仅修改 .env 或 PM24 配置时，直接重载即可
 # 首次从旧 server/index.ts 入口或 fork 模式迁移：先 delete，再 start 新配置
-# pm2 delete remote-ssh-server && pm2 start ecosystem.config.cjs
-pm2 reload ecosystem.config.cjs --update-env
-pm2 save
-pm2 stop remote-ssh-server
+# pm24 delete remote-ssh-server && pm24 start ecosystem.config.cjs
+pm24 reload ecosystem.config.cjs --update-env
+pm24 save
+pm24 stop remote-ssh-server
 ```
 
-如需开机自启，运行 `pm2 startup`，执行它输出的系统安装命令，然后运行 `pm2 save`。启动、维护和保存进程列表时使用同一个部署账号。重启 Server 会断开连接；Client 会自动重连，浏览器自动重连并用已保存的设备密码重新验证，输入控制权需重新获取，Client 上的终端进程不受影响。设备 ID 登记保存在 `.server-data/`，重启后仍有效；部署到新目录时一并迁移它，否则已有 ID 会按先到先得重新登记。
+如需开机自启，运行 `pm24 startup`，执行它输出的系统安装命令，然后运行 `pm24 save`。启动、维护和保存进程列表时使用同一个部署账号。重启 Server 会断开连接；Client 会自动重连，浏览器自动重连并用已保存的设备密码重新验证，输入控制权需重新获取，Client 上的终端进程不受影响。设备 ID 登记保存在 `.server-data/`，重启后仍有效；部署到新目录时一并迁移它，否则已有 ID 会按先到先得重新登记。
 
 在每台 Client 中填写 `https://你的域名` 和该服务器的 `CLIENT_TOKEN`。手机访问同一个 HTTPS 地址，在设备列表中添加各 Client「总览」页显示的设备 ID 和访问密码。`CLIENT_TOKEN` 只允许 Client 接入 Server，不能用来查看任何设备。域名只作为示例，需要替换成自己的域名并配置 DNS。
 
@@ -242,7 +242,7 @@ docs/             架构边界与 Codex 接入研究
 shared/           消息格式、大小限制、Server URL 校验
 scripts/          TypeScript 安装、构建、开发监听和 Client 启动脚本
 tests/            无端口行为、安全边界与旧页面结构回归测试
-ecosystem.config.cjs  线上 Server 的 PM2 cluster 单实例配置
+ecosystem.config.cjs  线上 Server 的 PM24 cluster 单实例配置
 .env              本机开发配置（不提交）
 .client-data/     Client 运行时数据（不提交）
 .server-data/     Server 的设备 ID 登记（不提交）

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { planRetention, STORAGE_LIMIT } from '../scripts/r2-retention.ts';
 import { publishR2, prepareRelease } from '../scripts/r2-publish.ts';
 import { signIndex, verifyIndex } from '../client/update/manifest.ts';
@@ -95,10 +96,47 @@ test('publication lock rejects a competing publisher without deleting its lock',
   assert.deepEqual(f.changes, []);
   assert.equal(f.objects.get('.publish-lock.json').toString(), 'active publisher');
 });
-test('dry run never mutates, duplicate versions and incorrect signing keys fail safely', async () => {
+test('dry run never mutates, older versions and incorrect signing keys fail safely', async () => {
   const f = storeFixture(history(10)); await publishR2({ ...f.options, dryRun: true }); assert.deepEqual(f.changes, []);
-  await assert.rejects(publishR2({ ...f.options, ...releaseFixture('0.10.0') }), /不可覆盖/);
+  await assert.rejects(publishR2({ ...f.options, ...releaseFixture('0.9.0') }), /不可覆盖/);
   const other = storeFixture(); await assert.rejects(publishR2({ ...other.options, privateKey: keys().privateKey }), /签名/); assert.deepEqual(other.changes, []);
+});
+test('adding a platform preserves current release notes, files and version retention count', async () => {
+  const releases = history(10);
+  releases[0].files = releases[0].files.slice(0, 2);
+  const f = storeFixture(releases), next = releaseFixture('0.10.0');
+  next.objects = next.objects.filter(({ file }) => file.platform === 'win32');
+  next.release.files = next.objects.map(({ file }) => file);
+  next.release.notes = 'Do not replace existing notes';
+  await publishR2({ ...f.options, ...next });
+  const index = verifyIndex(f.objects.get('index.json'), f.key.publicKey);
+  assert.equal(index.releases.length, 10);
+  assert.equal(index.releases.filter(release => release.available).length, 10);
+  assert.equal(index.releases[0].notes, releases[0].notes);
+  assert.equal(index.releases[0].publishedAt, releases[0].publishedAt);
+  assert.equal(index.releases[0].files.length, 4);
+  assert.ok(!f.changes.some(([action, path]) => action === 'delete' && path.startsWith('releases/')));
+  const writes = f.changes.filter(([action, path]) => action === 'put' && path.startsWith('releases/'));
+  assert.deepEqual(writes.map(([, path]) => path), next.objects.map(({ file }) => file.path));
+  f.changes.length = 0;
+  await publishR2({ ...f.options, ...next, dryRun: true });
+  assert.deepEqual(f.changes, []);
+  const changed = structuredClone(next);
+  changed.objects[0].data = Buffer.from('changed installer');
+  changed.objects[0].file.size = changed.objects[0].data.length;
+  changed.objects[0].file.sha512 = createHash('sha512').update(changed.objects[0].data).digest('base64');
+  changed.release.files = changed.objects.map(({ file }) => file);
+  await assert.rejects(publishR2({ ...f.options, ...changed }), /不可覆盖/);
+});
+test('failed platform addition never changes the previously signed index', async () => {
+  const current = releaseFixture('0.2.0'); current.release.files = current.release.files.slice(0, 2);
+  const f = storeFixture([current.release]), next = releaseFixture('0.2.0');
+  next.objects = next.objects.filter(({ file }) => file.platform === 'win32');
+  next.release.files = next.objects.map(({ file }) => file);
+  const before = f.objects.get('index.json');
+  await assert.rejects(publishR2({ ...f.options, ...next, verifyPublic: async () => { throw new Error('public URL failed'); } }), /public URL failed/);
+  assert.deepEqual(f.objects.get('index.json'), before);
+  assert.equal(f.objects.has('.publish-lock.json'), false);
 });
 test('missing or duplicate installers fail before publication; Windows metadata shares exact digest', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'linkdeck-release-')); t.after(() => rm(dir, { recursive: true, force: true }));

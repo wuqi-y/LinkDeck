@@ -4,7 +4,7 @@ import type { AboutInfo, ReleaseEntry, UpdateState } from '../../shared/updates.
 import { errorMessage } from '../../shared/errors.ts';
 
 const labels: Record<UpdateState['status'], string> = {
-  disabled: '开发模式', idle: '尚未检查更新', checking: '正在检查更新…', current: '已是最新版本', available: '发现新版本',
+  disabled: '开发模式', idle: '尚未检查更新', checking: '正在检查更新…', current: '已是最新版本', unavailable: '暂无适用于当前系统的更新', available: '发现新版本',
   downloading: '正在下载更新…', verifying: '正在校验更新…', ready: '更新已准备好', installing: '正在安装更新…', error: '更新未完成',
 };
 function unwrap<T>(result: Result<T>) { if (!result.ok) throw new Error(result.error); return result.value; }
@@ -53,7 +53,7 @@ export function AboutPanel({ api }: { api: DesktopApi }) {
     </section>
     <section className="panel-card about-history" aria-labelledby="about-history-title"><div className="about-heading"><h3 id="about-history-title">版本历史</h3><button className="btn-ghost" disabled={loadingHistory} onClick={() => void refreshHistory()}>刷新</button></div>
       {loadingHistory && <p role="status">正在读取版本历史…</p>}{historyError && <p className="error" role="alert">{historyError}</p>}
-      {!loadingHistory && !historyError && !history.length && <p>暂无已发布版本。</p>}
+      {!loadingHistory && !historyError && !history.length && <p>暂无适用于当前系统的已发布版本。</p>}
       {history.map(release => <details key={release.version} className="about-release" open={release.version === state?.available?.version || release.version === info?.version}>
         <summary><strong>{release.version}</strong><span>{release.version === info?.version ? '当前版本' : !release.available ? '安装包已归档清理' : ''}</span><time dateTime={release.publishedAt}>{date(release.publishedAt)}</time></summary>
         <div className="about-release-notes">{release.notes}</div>

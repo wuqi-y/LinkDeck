@@ -12,6 +12,11 @@ import { machineDigest } from '../client/identity.ts';
 import { keys, releaseFixture, indexOf } from './helpers/updates.mjs';
 
 async function directory(t) { const dir = await mkdtemp(join(tmpdir(), 'linkdeck-update-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
+const targets = [['darwin', 'x64'], ['darwin', 'arm64'], ['win32', 'x64']];
+function releaseFor(version, platform, arch) {
+  const { release } = releaseFixture(version);
+  return { ...release, files: release.files.filter(file => file.platform === platform && file.arch === arch) };
+}
 test('signed index binds all platform files, notes and version; rejects substitution and downgrade formats', () => {
   const key = keys(), { release } = releaseFixture();
   const signed = signIndex(indexOf(release), key.privateKey);
@@ -113,6 +118,73 @@ test('Intel-only release supports version history and update checks without othe
   f.options.version = release.version;
   const current = new ClientUpdater(f.options);
   assert.equal((await current.check()).status, 'current');
+});
+test('history exposes only the current OS and architecture while retaining archived notes', async t => {
+  for (const [platform, arch] of targets) {
+    const f = await fixture(t, { platform, arch });
+    const other = platform === 'darwin' ? ['win32', 'x64'] : ['darwin', 'x64'];
+    const shared = releaseFixture('0.4.0').release, own = releaseFor('0.3.0', platform, arch);
+    const archived = { ...releaseFixture('0.2.0').release, available: false };
+    const index = indexOf(releaseFor('0.5.0', ...other), shared, own, archived);
+    f.options.readIndex = async () => signIndex(index, f.key.privateKey);
+    const history = await f.updater.history();
+    assert.deepEqual(history, [releaseFor('0.4.0', platform, arch), own, { ...releaseFor('0.2.0', platform, arch), available: false }]);
+    history[0].notes = 'local mutation'; history[0].files.length = 0;
+    assert.equal((await f.updater.history())[0].files.length, 2);
+    assert.equal(shared.notes, 'Changes for 0.4.0');
+    assert.equal(shared.files.length, 6);
+  }
+});
+test('checks and downloads use the newest matching release even when another OS or architecture ships first', async t => {
+  for (const [platform, arch] of targets) {
+    const f = await fixture(t, { platform, arch });
+    const newest = releaseFixture('0.3.0').release;
+    newest.files = newest.files.filter(file => file.platform !== platform || file.arch !== arch);
+    f.options.readIndex = async () => signIndex(indexOf(newest, f.release), f.key.privateKey);
+    const expected = releaseFor('0.2.0', platform, arch);
+    f.options.confirmDownload = async release => { assert.deepEqual(release, expected); return false; };
+    f.options.backend.download = async (release, file) => {
+      f.calls.downloads++;
+      assert.deepEqual(release, expected);
+      assert.deepEqual(file, updateFile(expected, platform, arch));
+    };
+    const state = await f.updater.check();
+    assert.equal(state.status, 'available'); assert.deepEqual(state.available, expected);
+    await f.updater.download();
+    assert.equal(f.calls.downloads, 1); assert.equal(f.updater.getState().status, 'ready');
+  }
+});
+test('a newer release for another architecture does not make the current installation outdated', async t => {
+  const f = await fixture(t, { version: '0.2.0' });
+  f.options.readIndex = async () => signIndex(indexOf(releaseFor('0.3.0', 'darwin', 'x64'), f.release), f.key.privateKey);
+  const state = await f.updater.check();
+  assert.equal(state.status, 'current'); assert.equal(state.available, null); assert.equal(f.calls.available, 0);
+});
+test('missing or archived-only current-system releases are unavailable without errors or downloads', async t => {
+  const f = await fixture(t);
+  await f.updater.check(); // A later check must also clear a previously offered download.
+  const other = releaseFor('0.3.0', 'darwin', 'x64');
+  f.options.readIndex = async () => signIndex(indexOf(other), f.key.privateKey);
+  assert.deepEqual(await f.updater.history(), []);
+  const state = await f.updater.check();
+  assert.equal(state.status, 'unavailable'); assert.equal(state.available, null); assert.equal(state.error, null);
+  assert.equal(state.lastCheckedAt, f.options.now()); assert.equal(f.calls.available, 1);
+  await assert.rejects(f.updater.download(), /先检查/); assert.equal(f.calls.downloads, 0);
+  const archived = { ...releaseFor('0.2.0', 'darwin', 'arm64'), available: false };
+  f.options.readIndex = async () => signIndex(indexOf(other, archived), f.key.privateKey);
+  assert.deepEqual(await f.updater.history(), [archived]);
+  assert.equal((await f.updater.check()).status, 'unavailable');
+});
+test('system filtering preserves signature checks and rejects a matching version below the installed version', async t => {
+  const f = await fixture(t, { version: '0.3.0' });
+  const index = indexOf(releaseFor('0.4.0', 'win32', 'x64'), f.release);
+  f.options.readIndex = async () => signIndex(index, keys().privateKey);
+  await assert.rejects(f.updater.history(), /签名/);
+  await assert.rejects(f.updater.check(), /签名/);
+  assert.equal(f.updater.getState().status, 'error');
+  f.options.readIndex = async () => signIndex(index, f.key.privateKey);
+  await assert.rejects(f.updater.check(), /倒退/);
+  assert.equal(f.updater.getState().status, 'error'); assert.equal(f.calls.available, 0);
 });
 test('automatic scheduling respects startup delay, interval and persisted opt-out', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });

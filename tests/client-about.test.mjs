@@ -39,9 +39,22 @@ test('about displays failed history and retries without pretending no releases e
   const dom = await reactDom(t), f = apiFixture(); let fail = true;
   f.api.releaseHistory = () => fail ? Promise.resolve({ ok: false, error: 'HTTP 503' }) : ok([releaseFixture().release]);
   await dom.render(createElement(AboutPanel, { api: f.api }));
-  assert.match(dom.document.body.textContent, /HTTP 503/); assert.doesNotMatch(dom.document.body.textContent, /暂无已发布版本/);
+  assert.match(dom.document.body.textContent, /HTTP 503/); assert.doesNotMatch(dom.document.body.textContent, /暂无适用于当前系统的已发布版本/);
   fail = false; await dom.click('.about-history button');
   assert.doesNotMatch(dom.document.body.textContent, /HTTP 503/); assert.equal(dom.document.querySelectorAll('.about-release').length, 1);
+});
+test('about shows a simple current-system empty state without a release error or download action', async t => {
+  const dom = await reactDom(t), f = apiFixture();
+  f.api.releaseHistory = () => ok([]);
+  await dom.render(createElement(AboutPanel, { api: f.api }));
+  await dom.act(async () => f.emit({ status: 'unavailable', available: null }));
+  assert.match(dom.document.querySelector('.about-details').textContent, /0\.1\.0/);
+  assert.match(dom.document.querySelector('.about-updates [role="status"]').textContent, /暂无适用于当前系统的更新/);
+  assert.match(dom.document.querySelector('.about-history').textContent, /暂无适用于当前系统的已发布版本/);
+  assert.equal(dom.document.querySelector('[role="alert"]'), null);
+  assert.equal(dom.document.querySelector('.about-actions .primary'), null);
+  assert.equal(dom.document.querySelector('.about-actions button').disabled, false);
+  await dom.click('.about-actions button'); assert.equal(f.counts().checks, 1);
 });
 test('desktop sidebar opens about without resetting connection drafts', async t => {
   const dom = await reactDom(t), f = apiFixture();

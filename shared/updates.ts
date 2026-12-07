@@ -15,7 +15,7 @@ export interface ReleaseIndex { schema: 1; appId: typeof UPDATE_APP_ID; releases
 export interface SignedIndex { algorithm: 'ed25519'; payload: string; signature: string }
 export interface UpdatePreferences { autoCheck: boolean; lastPromptVersion: string; lastPromptAt: number }
 export interface UpdateState {
-  status: 'disabled' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
+  status: 'disabled' | 'idle' | 'checking' | 'current' | 'unavailable' | 'available' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
   currentVersion: string; available: ReleaseEntry | null; autoCheck: boolean;
   progress: { transferred: number; total: number } | null;
   lastCheckedAt: number | null; error: string | null;
