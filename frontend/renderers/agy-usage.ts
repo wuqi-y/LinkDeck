@@ -1,6 +1,45 @@
+import type { ModelOption } from '../../shared/conversation.ts';
 import type { Usage } from './types.ts';
 import { errorMessage } from '../../shared/errors.ts';
 const names: Record<string, string> = { 'Gemini Models': 'Gemini 模型', 'Claude and GPT models': 'Claude 和 GPT 模型' };
+
+export interface ModelQuota {
+  groupName: string;
+  weekly: number | null;
+  fiveHour: number | null;
+}
+
+function clampFraction(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(1, value));
+}
+
+export function selectModelQuota(
+  usage: Usage | null | undefined,
+  model?: Pick<ModelOption, 'id' | 'family' | 'variant'> | null,
+): ModelQuota | null {
+  if (!usage?.groups?.length) return null;
+  const haystack = [model?.id, model?.family, model?.variant].filter(Boolean).join(' ').toLowerCase();
+  let group: Usage['groups'][number] | undefined;
+  if (/\b(claude|sonnet|opus|haiku|gpt|openai)\b|gpt-/.test(haystack)) {
+    group = usage.groups.find(g => /claude|gpt/i.test(g.name));
+  } else if (/\b(gemini|neon|orchestrator)\b/.test(haystack)) {
+    group = usage.groups.find(g => /gemini/i.test(g.name));
+  } else if (haystack) {
+    group = usage.groups.find(g => {
+      const words = g.name.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3 && w !== 'model' && w !== 'models' && w !== 'and');
+      return words.some(word => haystack.includes(word));
+    });
+  }
+  if (!group) group = usage.groups.find(g => /gemini/i.test(g.name)) || usage.groups[0];
+  const buckets = group.buckets || [];
+  const weeklyBucket = buckets.find(b => b.window === 'weekly') || buckets.find(b => /week|周/i.test(b.window || b.name));
+  const fiveHourBucket = buckets.find(b => b.window === '5h') || buckets.find(b => /5\s*h|5\s*小时/i.test(b.window || b.name));
+  const weekly = clampFraction(weeklyBucket?.remaining);
+  const fiveHour = clampFraction(fiveHourBucket?.remaining);
+  if (weekly === null && fiveHour === null) return null;
+  return { groupName: names[group.name] || group.name, weekly, fiveHour };
+}
 
 export function resetLabel(resetAt: number | null, now = Date.now()) {
   if (resetAt === null) return '暂无重置时间';
@@ -29,6 +68,7 @@ export function usagePanel(container: HTMLElement, load: (refresh: boolean) => P
       const title = document.createElement('h3'); title.textContent = names[group.name] || group.name; section.append(title);
       for (const bucket of group.buckets) {
         const row = document.createElement('div'); row.className = 'usage-row';
+        row.dataset.window = bucket.window;
         const label = document.createElement('span'); label.textContent = bucket.window === 'weekly' ? '周限额'
           : bucket.window === '5h' ? '5 小时限额' : bucket.name;
         const value = document.createElement('span'); value.className = 'usage-value';

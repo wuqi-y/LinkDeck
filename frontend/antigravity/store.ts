@@ -4,7 +4,8 @@ import { errorMessage } from '../../shared/errors.ts';
 import { readPreference, writePreference } from '../ui/preferences.ts';
 import type { AttachmentRef } from '../../shared/attachments.ts';
 import type { AgentItem, AgentOperation } from '../../shared/agents.ts';
-import type { ConversationPage, ConversationRow, LiveSnapshot, ModelOptions, QueuedMessage } from '../../shared/conversation.ts';
+import type { AskQuestionEntry, ConversationPage, ConversationRow, LiveSnapshot, ModelOptions, QueuedMessage } from '../../shared/conversation.ts';
+import type { Usage } from '../renderers/types.ts';
 
 export interface AgyItem extends Omit<AgentItem, 'operations'> { deviceId: string }
 export interface AgyDevice { id: string; name: string; agy?: AgyItem[]; chatDetail?: string }
@@ -14,31 +15,31 @@ export interface AgyState {
   attached: boolean; owned: boolean; busy: boolean; browsing: boolean;
   rows: ConversationRow[]; live: LiveSnapshot | null; version: string; end: number; before: number | null;
   optimistic: { text: string; at: number } | null; queue: QueueItem[]; queueWorking: boolean;
-  models: ModelOptions | null; model: string; modelLoading: boolean; modelError: boolean;
-  sending: boolean; stopping: boolean; nextChat: string; draft: string; error: string; toast: string;
+  models: ModelOptions | null; model: string; modelLoading: boolean; modelError: boolean; usage: Usage | null;
+  sending: boolean; stopping: boolean; answering: boolean; nextChat: string; draft: string; error: string; toast: string;
   nav: { deviceId: string; id: string }[]; navIndex: number; revision: number; olderRevision: number;
 }
 export function createAntigravity(env?: ChannelEnvironment, entry: { device?: string | null; session?: string | null } = {}) {
   const channel = createChannel(env);
   const store = createStore<AgyState>(() => ({ devices: [], deviceId: '', catalog: [], selected: null, target: '', attached: false, owned: false, busy: false, browsing: true,
-    rows: [], live: null, version: '', end: 0, before: null, optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false,
-    sending: false, stopping: false, nextChat: '', draft: '', error: '', toast: '', nav: [], navIndex: -1, revision: 0, olderRevision: 0 }));
+    rows: [], live: null, version: '', end: 0, before: null, optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false, usage: null,
+    sending: false, stopping: false, answering: false, nextChat: '', draft: '', error: '', toast: '', nav: [], navIndex: -1, revision: 0, olderRevision: 0 }));
   let generation = 0, reading = false, forceRefresh = false, queueRequest = 0, modelRequest = 0;
-  let poll: ReturnType<typeof setInterval> | undefined, queueTimer: ReturnType<typeof setInterval> | undefined, createTimer: ReturnType<typeof setTimeout> | undefined;
+  let poll: ReturnType<typeof setInterval> | undefined, queueTimer: ReturnType<typeof setInterval> | undefined, usageTimer: ReturnType<typeof setInterval> | undefined, createTimer: ReturnType<typeof setTimeout> | undefined;
   const modelChoices = new Map<string, string>();
   const error = (value: unknown) => store.setState({ error: errorMessage(value) });
-  const stopPolling = () => { clearInterval(poll); clearInterval(queueTimer); clearTimeout(createTimer); };
+  const stopPolling = () => { clearInterval(poll); clearInterval(queueTimer); clearInterval(usageTimer); clearTimeout(createTimer); };
   const clear = () => {
     generation++; reading = forceRefresh = false; stopPolling();
     channel.failPending('连接或选择已改变，已发出的操作请查看本机结果');
     store.setState({ attached: false, owned: false, busy: false, rows: [], live: null, version: '', end: 0, before: null,
       optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false,
-      sending: false, stopping: false, nextChat: '', draft: '', error: '' });
+      sending: false, stopping: false, answering: false, nextChat: '', draft: '', error: '' });
   };
   const call = <T = unknown>(op: AgentOperation, args: Record<string, unknown> = {}): Promise<T> => {
     const { attached, selected } = store.getState();
     if (!attached || !selected) return Promise.reject(new Error('请先连接共享入口'));
-    try { return channel.call<T>('agy-call', { sessionId: selected.id, deviceId: selected.deviceId, op, args, acquire: ['create', 'message', 'stop', 'dequeue', 'upload'].includes(op) }, 'agy-result'); }
+    try { return channel.call<T>('agy-call', { sessionId: selected.id, deviceId: selected.deviceId, op, args, acquire: ['create', 'message', 'stop', 'dequeue', 'upload', 'respond'].includes(op) }, 'agy-result'); }
     catch (failure) { return Promise.reject(failure); }
   };
   const modelKey = () => JSON.stringify([store.getState().deviceId, store.getState().selected?.id]);
@@ -70,6 +71,17 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       store.setState({ models: data, model, modelLoading: false });
       if (model) modelChoices.set(modelKey(), model);
     } catch (failure) { if (gen === generation && request === modelRequest) store.setState({ modelLoading: false, modelError: true, error: errorMessage(failure) }); }
+  };
+  const readUsage = async (refresh = false): Promise<Usage> => {
+    const gen = generation;
+    const value = await call<Usage>('usage', { refresh });
+    if (gen === generation && value && Array.isArray(value.groups)) store.setState({ usage: value });
+    return value;
+  };
+  const syncUsage = async (): Promise<void> => {
+    const { attached, selected } = store.getState();
+    if (!attached || !selected || selected.kind === 'plugin') return;
+    await readUsage(false).catch(() => {});
   };
   const loadQueue = async () => {
     const state = store.getState();
@@ -141,13 +153,14 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       if (selected.writable !== current.selected?.writable) void loadModels();
       if (selected.kind === 'chat' && selected.runStatus !== current.selected?.runStatus) {
         if (selected.runStatus !== 'CASCADE_RUN_STATUS_RUNNING') store.setState({ queue: store.getState().queue.filter(q => !q.local) });
+        if (current.selected?.runStatus === 'CASCADE_RUN_STATUS_RUNNING' && selected.runStatus !== 'CASCADE_RUN_STATUS_RUNNING') void syncUsage();
         void loadQueue(); void refresh(false, true);
       }
     } else if (current.selected || targets.length) choose(targets.find(item => item.id === target) || null, true);
   };
   channel.store.subscribe((next, previous) => {
     if (next.connection !== previous.connection && next.connection !== 'online') {
-      clear(); store.setState({ devices: [], catalog: [], selected: null, browsing: true });
+      clear(); store.setState({ devices: [], catalog: [], selected: null, browsing: true, usage: null });
     }
     if (next.error) error(next.error);
   });
@@ -158,8 +171,13 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       renderCatalog(message.devices);
     } else if (message.type === 'attached' && selected && message.sessionId === selected?.id && message.deviceId === selected.deviceId) {
       store.setState({ attached: true }); void loadModels();
+      clearInterval(usageTimer);
+      if (selected.kind !== 'plugin') {
+        void syncUsage();
+        usageTimer = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void syncUsage(); }, 60_000);
+      }
       if (selected.kind === 'chat') {
-        stopPolling(); void refresh(); void loadQueue();
+        clearInterval(poll); clearInterval(queueTimer); clearTimeout(createTimer); void refresh(); void loadQueue();
         poll = setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void refresh(); }, 700);
         queueTimer = setInterval(() => void loadQueue(), 4000);
       }
@@ -212,14 +230,14 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     } finally { if (gen === generation) { store.setState({ sending: false }); if (delivery === 'queue') void loadQueue(); } }
   };
   return {
-    store, channel, call, choose, loadModels, loadQueue, refresh, submit,
+    store, channel, call, choose, loadModels, loadQueue, readUsage, syncUsage, refresh, submit,
     dispose() { clear(); channel.stop(); },
     selectModel(model: string) {
       modelChoices.set(modelKey(), model); store.setState({ model });
       const { deviceId } = store.getState();
       if (deviceId) writePreference(`agy-model:${deviceId}`, model);
     },
-    selectDevice(deviceId: string) { choose(null); store.setState({ deviceId }); renderCatalog(store.getState().devices); },
+    selectDevice(deviceId: string) { choose(null); store.setState({ deviceId, usage: null }); renderCatalog(store.getState().devices); },
     back() { const s = store.getState(); choose(s.catalog.find(i => i.kind === 'project' && i.projectId === s.selected?.projectId) || s.catalog.find(i => i.id === s.target) || null, true, false); },
     jump(delta: number) {
       const s = store.getState(), next = s.nav[s.navIndex + delta]; if (!next) return;
@@ -236,6 +254,22 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       try { await call('stop'); if (gen === generation) store.setState({ toast: '已请求停止，等待本机确认' }); }
       catch (failure) { if (gen === generation) error(failure); }
       finally { if (gen === generation) store.setState({ stopping: false }); }
+    },
+    async answerQuestion(stepIndex: number, responses: AskQuestionEntry[], cancelled = false): Promise<boolean> {
+      const s = store.getState(); if (!s.attached || !s.selected?.writable || s.busy || s.answering) return false;
+      const gen = generation; store.setState({ answering: true, error: '' });
+      try {
+        await call('respond', { id: String(stepIndex), stepIndex, responses, ...(cancelled && { cancelled: true }) });
+        if (gen !== generation) return true;
+        store.setState({ toast: cancelled ? '已跳过提问' : '已提交回答' });
+        await refresh(false, true);
+        return true;
+      } catch (failure) {
+        if (gen === generation) error(failure);
+        return false;
+      } finally {
+        if (gen === generation) store.setState({ answering: false });
+      }
     },
     async queueAction(message: QueueItem, action: string) {
       const s = store.getState(); if (s.sending || s.queueWorking) return;

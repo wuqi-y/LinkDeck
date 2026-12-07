@@ -318,7 +318,7 @@ export class Connection extends EventEmitter {
       }
     });
     child.stdin.on('error', error => { fail(`iTerm2 输入通道断开：${errorMessage(error)}`); child.kill(); });
-    child.on('error', error => fail(`无法启动本机桥接：${errorMessage(error)}。${this.packagedBridge ? '请重新安装 LinkDeck' : '请运行 npm run setup'}`));
+    child.on('error', error => fail(`无法启动本机桥接：${errorMessage(error)}。${this.packagedBridge ? '请重新安装 LinkDeck' : '请运行 pnpm run setup'}`));
     child.on('exit', code => {
       if (this.child !== child) return;
       fail(`iTerm2 连接结束（${code ?? 'signal'}）。请确认 iTerm2 已运行、Python API 已开启并允许授权。${diagnostic.slice(-350)}`);

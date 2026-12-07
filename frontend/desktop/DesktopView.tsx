@@ -1,5 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react';
 export interface DesktopViewBindings {
+"tab-about"?: ComponentProps<'button'>;
+"panel-about"?: ComponentProps<'section'>;
 "codex-write"?: ComponentProps<'input'>;
 "codex-remote-enabled"?: ComponentProps<'input'>;
 "codex-remote-label"?: ComponentProps<'span'>;
@@ -58,6 +60,10 @@ export interface DesktopViewBindings {
 "jump-overview"?: ComponentProps<'button'>;
 "jump-connection"?: ComponentProps<'button'>;
 "panel-overview"?: ComponentProps<'section'>;
+"overview-codex-notice"?: ComponentProps<'div'>;
+"overview-codex-notice-title"?: ComponentProps<'strong'>;
+"overview-codex-notice-desc"?: ComponentProps<'p'>;
+"overview-codex-action"?: ComponentProps<'button'>;
 "overview-agent-subtitle"?: ComponentProps<'small'>;
 "overview-agent-pill"?: ComponentProps<'span'>;
 "overview-agent-meta"?: ComponentProps<'div'>;
@@ -167,6 +173,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <span className={"nav-label"}>{"连接设置"}</span>
 <span id={"connection-nav-dot"} className={"nav-status-dot"} aria-hidden={"true"} {...bindings["connection-nav-dot"]}>{content["connection-nav-dot"] ?? <></>}</span>
 </>}</button>
+<button type="button" id="tab-about" className="channel-tab" role="tab" data-tab="about" aria-selected="false" aria-controls="panel-about" {...bindings["tab-about"]}><svg className="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v1" /></svg><span className="nav-label">关于</span></button>
 </nav>
 <div className={"sidebar-footer"}><button type={"button"} id={"sidebar-status-btn"} className={"sidebar-status-card"} title={"管理中转服务连接"} {...bindings["sidebar-status-btn"]}>{content["sidebar-status-btn"] ?? <><span id={"overall-pill"} className={"status-pill"} role={"status"} {...bindings["overall-pill"]}>{content["overall-pill"] ?? <>{"等待连接"}</>}</span>
 <span id={"sidebar-server-hint"} className={"sidebar-server-hint"} {...bindings["sidebar-server-hint"]}>{content["sidebar-server-hint"] ?? <>{"127.0.0.1:8787"}</>}</span>
@@ -192,7 +199,17 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </>}</button>
 </div>
 </header>
-<div className={"workspace-body"}><section id={"panel-overview"} className={"workspace-panel"} role={"tabpanel"} aria-labelledby={"tab-overview"} {...bindings["panel-overview"]}>{content["panel-overview"] ?? <><div className={"pipeline-card"}><div className={"pipeline-header"}><div className={"pipeline-title-group"}><h3>{"桥接链路"}</h3>
+<div className={"workspace-body"}><section id={"panel-overview"} className={"workspace-panel"} role={"tabpanel"} aria-labelledby={"tab-overview"} {...bindings["panel-overview"]}>{content["panel-overview"] ?? <><div id={"overview-codex-notice"} className={"overview-notice"} role={"status"} hidden {...bindings["overview-codex-notice"]}>{content["overview-codex-notice"] ?? <><span className={"overview-notice-icon"} aria-hidden={"true"}><svg className={"icon"} viewBox={"0 0 24 24"}><path d={"M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"}></path>
+<line x1={"12"} y1={"9"} x2={"12"} y2={"13"}></line>
+<line x1={"12"} y1={"17"} x2={"12.01"} y2={"17"}></line>
+</svg>
+</span>
+<div className={"overview-notice-copy"}><strong id={"overview-codex-notice-title"} {...bindings["overview-codex-notice-title"]}>{content["overview-codex-notice-title"] ?? <>{"Codex App 直连未启用"}</>}</strong>
+<p id={"overview-codex-notice-desc"} {...bindings["overview-codex-notice-desc"]}>{content["overview-codex-notice-desc"] ?? <>{"启用 App 直连后，远程工作台可新建和继续 Codex 会话。"}</>}</p>
+</div>
+<button type={"button"} id={"overview-codex-action"} className={"overview-notice-btn"} {...bindings["overview-codex-action"]}>{content["overview-codex-action"] ?? <>{"去开启"}</>}</button>
+</>}</div>
+<div className={"pipeline-card"}><div className={"pipeline-header"}><div className={"pipeline-title-group"}><h3>{"桥接链路"}</h3>
 <p id={"detail"} className={"detail"} role={"status"} {...bindings["detail"]}>{content["detail"] ?? <>{"正在读取配置…"}</>}</p>
 </div>
 <div className={"status-pills"}><span id={"bridge-status"} className={"status-pill"} {...bindings["bridge-status"]}>{content["bridge-status"] ?? <>{"iTerm2 未连接"}</>}</span>
@@ -226,6 +243,42 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </>}</div>
 </div>
 </div>
+<section id={"identity-card"} className={"identity-card"} aria-labelledby={"identity-title"} {...bindings["identity-card"]}>{content["identity-card"] ?? <><div className={"identity-head"}><div><h3 id={"identity-title"}>{"本机设备 ID 与访问密码"}</h3>
+<p className={"identity-note"}>{"在 Web 端点「添加客户端」，填写下面的设备 ID 和访问密码即可远程连接这台设备。"}</p>
+</div>
+<button type={"button"} id={"regenerate-device-id"} className={"btn-ghost mini-btn"} title={"本机是从其他机器复制或克隆时使用"} {...bindings["regenerate-device-id"]}>{content["regenerate-device-id"] ?? <>{"重新生成 ID"}</>}</button>
+</div>
+<div className={"identity-grid"}><div className={"identity-field"}><span className={"identity-label"}>{"设备 ID"}</span>
+<div className={"identity-value-row"}><code id={"device-id"} className={"identity-value"} {...bindings["device-id"]}>{content["device-id"] ?? <>{"—"}</>}</code>
+<button type={"button"} id={"copy-device-id"} className={"btn-ghost btn-icon"} aria-label={"复制设备 ID"} title={"复制设备 ID"} {...bindings["copy-device-id"]}>{content["copy-device-id"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"9"} y={"9"} width={"13"} height={"13"} rx={"2"}></rect>
+<path d={"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"}></path>
+</svg>
+</>}</button>
+</div>
+</div>
+<div className={"identity-field"}><span className={"identity-label"}>{"访问密码"}</span>
+<div className={"identity-value-row"}><code id={"device-password"} className={"identity-value"} {...bindings["device-password"]}>{content["device-password"] ?? <>{"••••••••"}</>}</code>
+<button type={"button"} id={"toggle-password"} className={"btn-ghost btn-icon"} aria-label={"显示访问密码"} aria-pressed={"false"} title={"显示或隐藏访问密码"} {...bindings["toggle-password"]}>{content["toggle-password"] ?? <><svg className={"icon icon-eye"} viewBox={"0 0 24 24"}><path d={"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"}></path>
+<circle cx={"12"} cy={"12"} r={"3"}></circle>
+</svg>
+</>}</button>
+<button type={"button"} id={"copy-password"} className={"btn-ghost btn-icon"} aria-label={"复制访问密码"} title={"复制访问密码"} {...bindings["copy-password"]}>{content["copy-password"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"9"} y={"9"} width={"13"} height={"13"} rx={"2"}></rect>
+<path d={"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"}></path>
+</svg>
+</>}</button>
+</div>
+</div>
+</div>
+<form id={"password-form"} className={"identity-form"} hidden {...bindings["password-form"]}>{content["password-form"] ?? <><label htmlFor={"password-input"}>{"新的访问密码"}</label>
+<input id={"password-input"} type={"text"} autoComplete={"new-password"} spellCheck={false} minLength={8} maxLength={128} placeholder={"8–128 个字符，首尾不能有空格"} required {...bindings["password-input"]} /><div className={"actions"}><button type={"submit"} id={"password-save"} className={"primary"} {...bindings["password-save"]}>{content["password-save"] ?? <>{"保存密码"}</>}</button>
+<button type={"button"} id={"password-cancel"} {...bindings["password-cancel"]}>{content["password-cancel"] ?? <>{"取消"}</>}</button>
+</div>
+</>}</form>
+<div id={"identity-actions"} className={"identity-actions"} {...bindings["identity-actions"]}>{content["identity-actions"] ?? <><button type={"button"} id={"edit-password"} className={"btn-ghost"} {...bindings["edit-password"]}>{content["edit-password"] ?? <>{"修改密码"}</>}</button>
+<button type={"button"} id={"random-password"} className={"btn-ghost"} {...bindings["random-password"]}>{content["random-password"] ?? <>{"随机生成新密码"}</>}</button>
+</>}</div>
+<p id={"identity-status"} className={"panel-card-note"} role={"status"} {...bindings["identity-status"]}>{content["identity-status"] ?? <>{"修改密码或重新生成 ID 后，使用旧凭据的 Web 页面会立即断开。"}</>}</p>
+</>}</section>
 <div className={"channel-grid"}><article className={"channel-card is-agent"}><div className={"channel-card-head"}><div className={"channel-card-title"}><span className={"channel-icon is-agent"} aria-hidden={"true"}><svg className={"icon"} viewBox={"0 0 24 24"}><path d={"M12 3l1.9 5.2L19 10l-5.1 1.8L12 17l-1.9-5.2L5 10l5.1-1.8Z"}></path>
 <path d={"M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9Z"}></path>
 </svg>
@@ -273,42 +326,6 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </>}</button>
 </div>
 </section>
-<section id={"identity-card"} className={"identity-card"} aria-labelledby={"identity-title"} {...bindings["identity-card"]}>{content["identity-card"] ?? <><div className={"identity-head"}><div><h3 id={"identity-title"}>{"本机设备 ID 与访问密码"}</h3>
-<p className={"identity-note"}>{"在 Web 端点「添加客户端」，填写下面的设备 ID 和访问密码即可远程连接这台设备。"}</p>
-</div>
-<button type={"button"} id={"regenerate-device-id"} className={"btn-ghost mini-btn"} title={"本机是从其他机器复制或克隆时使用"} {...bindings["regenerate-device-id"]}>{content["regenerate-device-id"] ?? <>{"重新生成 ID"}</>}</button>
-</div>
-<div className={"identity-grid"}><div className={"identity-field"}><span className={"identity-label"}>{"设备 ID"}</span>
-<div className={"identity-value-row"}><code id={"device-id"} className={"identity-value"} {...bindings["device-id"]}>{content["device-id"] ?? <>{"—"}</>}</code>
-<button type={"button"} id={"copy-device-id"} className={"btn-ghost btn-icon"} aria-label={"复制设备 ID"} title={"复制设备 ID"} {...bindings["copy-device-id"]}>{content["copy-device-id"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"9"} y={"9"} width={"13"} height={"13"} rx={"2"}></rect>
-<path d={"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"}></path>
-</svg>
-</>}</button>
-</div>
-</div>
-<div className={"identity-field"}><span className={"identity-label"}>{"访问密码"}</span>
-<div className={"identity-value-row"}><code id={"device-password"} className={"identity-value"} {...bindings["device-password"]}>{content["device-password"] ?? <>{"••••••••"}</>}</code>
-<button type={"button"} id={"toggle-password"} className={"btn-ghost btn-icon"} aria-label={"显示访问密码"} aria-pressed={"false"} title={"显示或隐藏访问密码"} {...bindings["toggle-password"]}>{content["toggle-password"] ?? <><svg className={"icon icon-eye"} viewBox={"0 0 24 24"}><path d={"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"}></path>
-<circle cx={"12"} cy={"12"} r={"3"}></circle>
-</svg>
-</>}</button>
-<button type={"button"} id={"copy-password"} className={"btn-ghost btn-icon"} aria-label={"复制访问密码"} title={"复制访问密码"} {...bindings["copy-password"]}>{content["copy-password"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"9"} y={"9"} width={"13"} height={"13"} rx={"2"}></rect>
-<path d={"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"}></path>
-</svg>
-</>}</button>
-</div>
-</div>
-</div>
-<form id={"password-form"} className={"identity-form"} hidden {...bindings["password-form"]}>{content["password-form"] ?? <><label htmlFor={"password-input"}>{"新的访问密码"}</label>
-<input id={"password-input"} type={"text"} autoComplete={"new-password"} spellCheck={false} minLength={8} maxLength={128} placeholder={"8–128 个字符，首尾不能有空格"} required {...bindings["password-input"]} /><div className={"actions"}><button type={"submit"} id={"password-save"} className={"primary"} {...bindings["password-save"]}>{content["password-save"] ?? <>{"保存密码"}</>}</button>
-<button type={"button"} id={"password-cancel"} {...bindings["password-cancel"]}>{content["password-cancel"] ?? <>{"取消"}</>}</button>
-</div>
-</>}</form>
-<div id={"identity-actions"} className={"identity-actions"} {...bindings["identity-actions"]}>{content["identity-actions"] ?? <><button type={"button"} id={"edit-password"} className={"btn-ghost"} {...bindings["edit-password"]}>{content["edit-password"] ?? <>{"修改密码"}</>}</button>
-<button type={"button"} id={"random-password"} className={"btn-ghost"} {...bindings["random-password"]}>{content["random-password"] ?? <>{"随机生成新密码"}</>}</button>
-</>}</div>
-<p id={"identity-status"} className={"panel-card-note"} role={"status"} {...bindings["identity-status"]}>{content["identity-status"] ?? <>{"修改密码或重新生成 ID 后，使用旧凭据的 Web 页面会立即断开。"}</>}</p>
-</>}</section>
 <section className={"ecosystem-card"}><div className={"ecosystem-head"}><h3>{"通道架构"}</h3>
 <span>{"统一加密中转 · 多端同步"}</span>
 </div>
@@ -503,7 +520,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <li><strong>{"远程接入"}</strong>
 {"：手机或浏览器访问中转服务地址，点「添加客户端」，填写「总览」中的设备 ID 和访问密码。"}</li>
 <li>{"快捷键："}<kbd className={"kbd"}>{"⌘/Ctrl+B"}</kbd>
-{" 收起侧边栏、"}<kbd className={"kbd"}>{"⌘/Ctrl+1~5"}</kbd>
+{" 收起侧边栏、"}<kbd className={"kbd"}>{"⌘/Ctrl+1~6"}</kbd>
 {" 切页、"}<kbd className={"kbd"}>{"⌘/Ctrl+↵"}</kbd>
 {" 连接、"}<kbd className={"kbd"}>{"⌘/Ctrl+K"}</kbd>
 {" 搜会话、"}<kbd className={"kbd"}>{"⌘/Ctrl+⇧+R"}</kbd>
@@ -511,6 +528,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </ol>
 </details>
 </>}</section>
+<section id="panel-about" className="workspace-panel" role="tabpanel" aria-labelledby="tab-about" hidden {...bindings["panel-about"]}>{content["panel-about"]}</section>
 </div>
 </section>
 </main>

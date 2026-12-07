@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transcriptRow } from '../client/agy/transcript.ts';
-import { stepActivity } from '../client/agy/sidecar/message.ts';
+import { respondInteraction, stepActivity } from '../client/agy/sidecar/message.ts';
 import { trajectoryActivity } from '../client/agy/trajectory.ts';
 import { AgyHost } from '../client/agy/host.ts';
 
@@ -157,4 +157,52 @@ test('MCP results and visible error details use the display allowlist', () => {
     generic: { result: { stepRenderInfo: { hidden: true, title: '核对源码' } } },
   }, 3).row;
   assert.equal(focus.focus, '核对源码');
+});
+
+test('ask_question steps project waiting interaction state, parse transcript Q&A, and submit HandleCascadeUserInteraction', async () => {
+  const waitingStep = trajectoryActivity({
+    status: 'CORTEX_STEP_STATUS_WAITING',
+    requestedInteraction: {
+      askQuestion: {
+        questions: [{
+          question: '页面交互希望展开到什么程度？',
+          options: [{ id: 'opt1', text: '仅展开折叠面板' }, { id: 'opt2', text: '全部展开' }],
+          isMultiSelect: false,
+        }],
+      },
+    },
+  }, 23).row;
+  assert.equal(waitingStep.waitingInteraction, true);
+  assert.equal(waitingStep.call.name, 'ask_question');
+  assert.equal(waitingStep.questions[0].options[0].id, 'opt1');
+
+  const savedCall = transcriptRow({
+    type: 'PLANNER_RESPONSE',
+    step_index: 23,
+    tool_calls: [{
+      name: 'ask_question',
+      args: { questions: JSON.stringify([{ question: '排版偏好？', options: ['A4 横版', '长图'], is_multi_select: false }]) },
+    }],
+  }, 10);
+  assert.equal(savedCall.calls[0].questions[0].question, '排版偏好？');
+  assert.deepEqual(savedCall.calls[0].questions[0].options.map(o => o.text), ['A4 横版', '长图']);
+
+  const rpcCalls = [];
+  const res = await respondInteraction({
+    id,
+    stepIndex: 23,
+    responses: [{ question: '排版偏好？', options: [{ id: 'A4 横版', text: 'A4 横版' }], selectedOptionIds: ['A4 横版'] }],
+  }, runtime, async (url, options) => {
+    const body = JSON.parse(options.body);
+    rpcCalls.push({ url, body });
+    if (url.endsWith('/GetCascadeTrajectory')) return Response.json({ trajectory: { trajectoryId: 'traj-99' } });
+    if (url.endsWith('/HandleCascadeUserInteraction')) return Response.json({});
+    throw new Error('unexpected url ' + url);
+  });
+  assert.deepEqual(res, { id, answered: true });
+  const submit = rpcCalls.find(c => c.url.endsWith('/HandleCascadeUserInteraction'));
+  assert.equal(submit.body.cascadeId, id);
+  assert.equal(submit.body.interaction.trajectoryId, 'traj-99');
+  assert.equal(submit.body.interaction.stepIndex, 23);
+  assert.deepEqual(submit.body.interaction.askQuestion.responses[0].selectedOptionIds, ['A4 横版']);
 });

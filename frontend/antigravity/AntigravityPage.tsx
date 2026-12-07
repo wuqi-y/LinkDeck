@@ -3,14 +3,17 @@ import { useNavigate } from 'react-router';
 import { useStore } from 'zustand';
 import { createAntigravity, type Antigravity } from './store.ts';
 import { AntigravityView, type AntigravityViewBindings } from './AntigravityView.tsx';
+import { AgyQuestionPanel } from './AgyQuestionPanel.tsx';
+import { ComposerQuotaBorder } from './ComposerQuotaBorder.tsx';
 import { customSelect } from '../renderers/agy-select.ts';
 import { modelPicker } from '../renderers/agy-models.ts';
 import { projectTree } from '../renderers/agy-tree.ts';
 import { queueCard } from '../renderers/agy-queue.ts';
 import { fileViewer } from '../renderers/agy-file-viewer.ts';
+import { selectModelQuota } from '../renderers/agy-usage.ts';
 import { renderTimeline, mergeLiveRows, disposeTimeline } from '../renderers/agy-timeline.ts';
 import { mountPanel } from '../renderers/plugin-panel.ts';
-import type { Panel, Usage } from '../renderers/types.ts';
+import type { Panel } from '../renderers/types.ts';
 import { useChannel } from '../ui/lifecycle.ts';
 import { readPreference, replayAnimation, useMedia, useTheme, writePreference } from '../ui/preferences.ts';
 import { errorMessage } from '../../shared/errors.ts';
@@ -33,7 +36,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   const [searchOpen, setSearchOpen] = useState(false), [query, setQuery] = useState(''), [alt, setAlt] = useState(false);
   const [scrollBottom, setScrollBottom] = useState(false), [pluginStatus, setPluginStatus] = useState('');
   const [panel, setPanel] = useState<Panel | null>(null), [args, setArgs] = useState('{}');
-  const root = useRef<HTMLDivElement>(null), prompt = useRef<HTMLTextAreaElement>(null), search = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null), compose = useRef<HTMLFormElement>(null), prompt = useRef<HTMLTextAreaElement>(null), search = useRef<HTMLInputElement>(null);
   const adapters = useRef<ReturnType<typeof mountAdapters> | null>(null);
   const unmountPanel = useRef<(() => void) | undefined>(undefined);
   const lastDraw = useRef({ selected: '', revision: -1, older: 0 });
@@ -51,7 +54,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   function mountAdapters() {
     const device = customSelect(find('device'), find('device-menu'), client.selectDevice);
     const target = customSelect(find('target'), find('target-menu'), id => client.choose(client.store.getState().catalog.find(i => i.id === id) || null, true));
-    const model = modelPicker(find('model'), find('model-menu'), find('model-label'), () => void client.loadModels(), client.selectModel, refresh => client.call<Usage>('usage', { refresh }));
+    const model = modelPicker(find('model'), find('model-menu'), find('model-label'), () => void client.loadModels(), client.selectModel, refresh => client.readUsage(refresh));
     const tree = projectTree(find('tree'), item => client.choose(item));
     const queue = queueCard(find('queue'), find('queue-list'), find('queue-count'), find('queue-toggle'), (item, action) => {
       void client.queueAction(item, action).then(() => { if (action === 'edit') prompt.current?.focus(); });
@@ -155,6 +158,8 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     window.addEventListener('blur', blur); document.addEventListener('keydown', key);
     return () => { window.removeEventListener('blur', blur); document.removeEventListener('keydown', key); };
   });
+  const selectedModel = state.models?.models.find(m => m.id === state.model) || null;
+  const quota = plugin ? null : selectModelQuota(state.usage, selectedModel);
   const status = plugin ? pluginStatus : state.selected && !state.selected.writable ? device?.chatDetail || '在电脑上的 LinkDeck 客户端的「连接配置」中打开「允许手机新建和续聊」'
     : state.busy ? '另一页面正在操作此会话' : state.sending ? draft ? '正在创建会话…' : '正在发送…' : state.nextChat ? '会话已创建，正在同步…' : '';
   const bindings: AntigravityViewBindings = {
@@ -163,7 +168,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     back: { onClick: client.back }, 'search-toggle': { onClick: () => toggleSearch(), 'aria-expanded': searchOpen }, 'search-wrap': { hidden: !searchOpen },
     search: { ref: search, value: query, onChange: e => setQuery(e.target.value) }, 'search-clear': { hidden: !query, onClick: () => { setQuery(''); search.current?.focus(); } },
     control: { hidden: !plugin && !state.owned, disabled: !state.attached || state.busy || !state.selected?.writable, onClick: client.toggleControl },
-    refresh: { onClick: () => { try { client.channel.send({ type: 'list' }); } catch (failure) { report(failure); } void client.loadModels(); void client.refresh(false, true); } },
+    refresh: { onClick: () => { try { client.channel.send({ type: 'list' }); } catch (failure) { report(failure); } void client.loadModels(); void client.syncUsage(); void client.refresh(false, true); } },
     'new-chat': { disabled: !targets.length, onClick: () => { client.choose(targets.find(i => i.projectId === state.selected?.projectId) || targets.find(i => i.id === state.target) || null); prompt.current?.focus(); } },
     dot: { className: 'dot' + (device ? ' online' : '') }, device: { title: device ? device.name + ' · 设备在线' : '没有在线的客户端' },
     'theme-toggle': { title: theme === 'light' ? '切换为深色' : '切换为浅色', onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggle(); } }, 'theme-icon': { href: theme === 'light' ? '#i-moon' : '#i-sun' },
@@ -174,7 +179,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     'close-overview': { onClick: () => { setOverview(false); find('progress-toggle').focus(); } }, 'pin-overview': { 'aria-pressed': pinned, onClick: () => setPinned(!pinned) },
     'entry-form': { hidden: !panel, onSubmit: e => { e.preventDefault(); try { const value = JSON.parse(args); if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请填写 JSON 对象'); if (panel && state.owned) { unmountPanel.current?.(); unmountPanel.current = mountPanel(find('plugin'), panel, value, client.call, report); setPanel(null); setPluginStatus(''); } } catch (failure) { report(failure); } } },
     'entry-args': { defaultValue: undefined, value: args, onChange: e => setArgs(e.target.value) },
-    compose: { hidden: plugin, className: (running ? 'is-running' : '') + (files.items.length ? ' has-attachments' : ''), onSubmit: e => { e.preventDefault(); send(false); },
+    compose: { ref: compose, hidden: plugin, className: [running && 'is-running', files.items.length && 'has-attachments', quota && 'has-quota-ring'].filter(Boolean).join(' '), onSubmit: e => { e.preventDefault(); send(false); },
       onDragOver: e => { if (canAttach && e.dataTransfer.types.includes('Files')) e.preventDefault(); },
       onDrop: e => { if (!canAttach || !e.dataTransfer.files.length) return; e.preventDefault(); files.add([...e.dataTransfer.files]); } },
     attachments: { hidden: !files.items.length },
@@ -192,7 +197,18 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     root.current!.querySelector<HTMLElement>('.shell')!.dataset.view = state.browsing ? 'browse' : 'active';
     root.current!.querySelector<HTMLElement>('.workspace')!.dataset.overviewPinned = String(chat && overview && pinned);
   }, [sidebar, state.browsing, chat, overview, pinned]);
-  return <div ref={root} style={{ display: 'contents' }}><AntigravityView bindings={bindings} content={{
+  const pendingQuestion = chat
+    ? (state.live?.rows || []).findLast(row => row.waitingInteraction && row.questions?.length && Number.isInteger(row.index))
+    : undefined;
+  const questionPanel = pendingQuestion ? (
+    <AgyQuestionPanel
+      stepIndex={pendingQuestion.index!}
+      questions={pendingQuestion.questions!}
+      disabled={!state.attached || !state.selected?.writable || state.busy || state.answering}
+      onSubmit={(responses, cancelled) => client.answerQuestion(pendingQuestion.index!, responses, Boolean(cancelled))}
+    />
+  ) : undefined;
+  return <div ref={root} style={{ display: 'contents' }}><AntigravityView questionPanel={questionPanel} composeOverlay={quota ? <ComposerQuotaBorder containerRef={compose} quota={quota} /> : undefined} bindings={bindings} content={{
     title: state.selected?.title || '新建会话', project: state.selected?.project || '', control: state.owned ? '释放操作' : state.busy ? '其他页面正在操作' : '打开面板',
     'device-switcher': <DeviceSwitcher channel={client.channel} onSwitch={() => { client.choose(null); navigate('/agy', { replace: true }); }} />,
     empty: !device ? '等待客户端上线…' : query ? '没有匹配的项目或会话' : device.chatDetail || '这台设备尚未上报共享项目或插件',

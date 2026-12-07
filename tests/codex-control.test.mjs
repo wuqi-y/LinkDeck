@@ -374,3 +374,67 @@ test('models, queue, enqueue, dequeue (delete and steer) and model/effort turn o
   await f.control.dequeue(a, listed[1].id, 'delete');
   assert.equal((await f.control.queue(a)).length, 0);
 });
+
+test('plan mode collaborationMode, skip/header on requestUserInput, deduplicated replay, and slash operations', async t => {
+  const f = await fixture(t);
+  f.hook(async (method, params) => {
+    if (method === 'collaborationMode/list') {
+      return {
+        data: [
+          { mode: 'plan', settings: { developer_instructions: '# Plan Mode' } },
+          { mode: 'default', settings: { developer_instructions: '# Default Mode' } },
+        ],
+      };
+    }
+    if (method === 'mcpServerStatus/list') {
+      return { data: [{ name: 'github', authStatus: 'connected', tools: { search: {}, read: {} }, resources: [{ uri: 'r1' }] }] };
+    }
+    if (method === 'account/rateLimits/read') return { rateLimits: { tier: 'plus' } };
+    if (method === 'thread/compact/start') return {};
+    if (method === 'thread/archive') { f.loaded.delete(params.threadId); return {}; }
+  });
+
+  await f.control.message(a, 'design update flow', undefined, { model: 'gpt-5', effort: 'high', collaborationMode: 'plan' });
+  const planTurn = f.calls.filter(c => c.method === 'turn/start').at(-1).params;
+  assert.equal(planTurn.collaborationMode.mode, 'plan');
+  assert.equal(planTurn.collaborationMode.settings.developer_instructions, '# Plan Mode');
+  assert.equal((await f.control.activity(a)).collaborationMode, 'plan');
+
+  // Replaying an identical wireId request deduplicates; header is preserved; skip sends empty answers.
+  const qParams = {
+    threadId: a,
+    turnId: 'turn-one',
+    itemId: 'q1',
+    questions: [{ id: 'domain', header: '下载域名', question: '使用哪个域名？', options: [{ label: 'R2', description: '免费' }] }],
+  };
+  f.events.request(701, 'item/tool/requestUserInput', qParams);
+  f.events.request(701, 'item/tool/requestUserInput', qParams);
+  let reqs;
+  await eventually(async () => { reqs = (await f.control.activity(a)).requests; return reqs.length > 0; });
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0].questions[0].header, '下载域名');
+  await f.control.respond(a, { id: reqs[0].id, skip: true });
+  assert.deepEqual(f.responses.at(-1), { id: 701, result: { answers: {} } });
+
+  const mcp = await f.control.mcpStatus();
+  assert.deepEqual(mcp.servers, [{ name: 'github', authStatus: 'connected', toolCount: 2, resourceCount: 1 }]);
+  const status = await f.control.threadStatus(a);
+  assert.equal(status.collaborationMode, 'plan');
+  assert.deepEqual(status.rateLimits, { tier: 'plus' });
+
+  // Finish active turn before compact/default turn/archive.
+  f.thread.status = { type: 'idle' };
+  f.turns.set(a, { id: 'turn-one', status: 'completed', error: null });
+  await f.control.compact(a);
+  assert.equal(f.calls.some(c => c.method === 'thread/compact/start'), true);
+
+  await f.control.message(a, 'implement it', undefined, { collaborationMode: 'default' });
+  const execTurn = f.calls.filter(c => c.method === 'turn/start').at(-1).params;
+  assert.equal(execTurn.collaborationMode.mode, 'default');
+  assert.equal((await f.control.activity(a)).collaborationMode, 'default');
+
+  f.thread.status = { type: 'idle' };
+  f.turns.set(a, { id: 'turn-one', status: 'completed', error: null });
+  await f.control.archive(a);
+  assert.equal(f.calls.some(c => c.method === 'thread/archive'), true);
+});

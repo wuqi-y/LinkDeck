@@ -458,7 +458,7 @@ button.primary .kbd,
   background: var(--danger);
 }
 
-.error,
+.error:where(:not(.status-pill):not(.nav-status-dot):not(.pipe-node):not(.toast)),
 .notice {
   display: flex;
   align-items: flex-start;

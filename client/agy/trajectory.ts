@@ -1,6 +1,6 @@
 import type { Activity, ConversationRow, DisplayCall } from '../../shared/conversation.ts';
 import type { RenderInfo, ToolCall, TrajectoryStep } from './types.ts';
-import { argument, displayCall, excerpt, parsePlan } from './transcript.ts';
+import { argument, displayCall, excerpt, parseAskQuestions, parsePlan } from './transcript.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { fileURLToPath } from 'node:url';
 
@@ -43,7 +43,7 @@ function renderedTitle(rendered: RenderInfo | undefined) {
 }
 
 function toolResult(step: TrajectoryStep, base: Omit<ConversationRow, 'role'>): ConversationRow | undefined {
-  const builtin = step.runCommand ? 'run_command' : step.viewFile ? 'read_file' : step.codeAction ? 'edit_file' : '';
+  const builtin = step.runCommand ? 'run_command' : step.viewFile ? 'read_file' : step.codeAction ? 'edit_file' : (step.askQuestion || step.requestedInteraction?.askQuestion) ? 'ask_question' : '';
   const tool = step.metadata?.toolCall || step.mcpTool?.toolCall || (builtin ? { name: builtin } : undefined);
   if (!tool?.name) return;
   const args = toolArguments(tool);
@@ -73,6 +73,15 @@ function toolResult(step: TrajectoryStep, base: Omit<ConversationRow, 'role'>): 
   }
   if (call.name === 'update_focus' && completed && !step.error) {
     row.focus = excerpt(rendered?.title || argument(step.generic?.args, 'focus') || call.focus || '', 1000);
+  }
+  const questions = parseAskQuestions(step.requestedInteraction?.askQuestion?.questions ?? step.askQuestion?.questions ?? args.questions) || call.questions;
+  if (call.name === 'ask_question' && questions?.length) {
+    row.questions = questions;
+    call.questions = questions;
+    call.title = `${questions.length} 个问题`;
+    if (base.state === 'WAITING' || (Boolean(step.requestedInteraction?.askQuestion) && !completed)) {
+      row.waitingInteraction = true;
+    }
   }
   if (step.runCommand) {
     const command = step.runCommand;
@@ -149,6 +158,8 @@ function boundEntry(entry: Activity) {
       for (const key of (['command', 'path', 'title'] as const)) if (typeof call[key] === 'string') call[key] = excerpt(call[key], limit);
     }
     for (const item of row.plan || []) item.title = excerpt(item.title, limit);
+    for (const q of row.questions || []) q.question = excerpt(q.question, limit);
+    for (const q of row.call?.questions || []) q.question = excerpt(q.question, limit);
   }
   if (bytes() > ACTIVITY_BYTES) throw new Error('单条实时消息超过传输上限');
   return bytes();

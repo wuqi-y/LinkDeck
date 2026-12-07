@@ -6,5 +6,5 @@ export function legacyCapabilities(item: Pick<AgentItem, 'kind' | 'writable'>): 
   if (item.kind === 'plugin') return item.writable ? ['panel', 'launch', 'tools', 'tool'] : [];
   const reads: AgentOperation[] = ['file', 'usage', ...(item.kind === 'chat' ? ['history', 'queue'] as AgentOperation[] : [])];
   if (!item.writable) return reads;
-  return [...reads, 'models', 'upload', ...(item.kind === 'chat' ? ['message', 'stop', 'dequeue'] as AgentOperation[] : ['create'] as AgentOperation[])];
+  return [...reads, 'models', 'upload', ...(item.kind === 'chat' ? ['message', 'stop', 'dequeue', 'respond'] as AgentOperation[] : ['create'] as AgentOperation[])];
 }

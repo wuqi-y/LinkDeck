@@ -156,6 +156,39 @@ export async function cancelCascade({ id }: SidecarCall, env = process.env, requ
   return { id, stopped: true };
 }
 
+export async function respondInteraction({ id, stepIndex, responses, cancelled }: SidecarCall, env = process.env, request = fetch) {
+  checkAgyCall({ kind: 'chat', writable: true }, 'respond', { id: String(stepIndex ?? ''), stepIndex, responses, ...(cancelled !== undefined && { cancelled }) });
+  if (!id || !UUID.test(id)) throw new Error('会话 ID 无效');
+  if (typeof stepIndex !== 'number' || !Number.isSafeInteger(stepIndex) || stepIndex < 0) throw new Error('交互步骤索引无效');
+  if (!Array.isArray(responses)) throw new Error('交互回答列表无效');
+  let trajectoryId = id;
+  try {
+    const traj = await service(languageServer + 'GetCascadeTrajectory', {
+      cascadeId: id,
+      trajectoryVerbosity: 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+    }, env, request, 5000);
+    const data = await traj.json();
+    if (typeof data?.trajectory?.trajectoryId === 'string' && data.trajectory.trajectoryId) {
+      trajectoryId = data.trajectory.trajectoryId;
+    }
+  } catch {
+    // Fall back to cascadeId when trajectory metadata cannot be read separately.
+  }
+  const response = await service(languageServer + 'HandleCascadeUserInteraction', {
+    cascadeId: id,
+    interaction: {
+      trajectoryId,
+      stepIndex,
+      askQuestion: {
+        responses,
+        ...(cancelled === true && { cancelled: true }),
+      },
+    },
+  }, env, request);
+  await response.body?.cancel();
+  return { id, answered: true };
+}
+
 async function saveMedia(media: Omit<Media, 'uri'>, env: NodeJS.ProcessEnv, request: typeof fetch) {
   const response = await service(languageServer + 'SaveMediaAsArtifact', { media }, env, request, 60_000);
   const { uri } = await response.json();

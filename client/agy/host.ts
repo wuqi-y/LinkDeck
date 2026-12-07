@@ -214,6 +214,10 @@ export class AgyHost {
           if (op === 'create') Object.assign(payload, { projectId: item.projectId, text: args.text, model: args.model });
           else if (op === 'message') Object.assign(payload, { lastInput: chat?.lastInput, text: args.text, model: args.model, delivery: args.delivery });
           else if (op === 'dequeue') payload.messageId = String(args.messageId);
+          else if (op === 'respond') {
+            if (!socket.interactions) throw new Error('会话扩展尚未加载询问交互支持，请稍后重试或重启 Antigravity');
+            Object.assign(payload, { stepIndex: args.stepIndex, responses: args.responses, ...(args.cancelled === true && { cancelled: true }) });
+          }
           value = await deliver(socket, payload);
         }
       }

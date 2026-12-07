@@ -7,7 +7,7 @@ import { loadStaticAssets } from '../server/assets.ts';
 // Explicit release preparation only. Dev compiles its preload independently;
 // normal runtime startup and tests never invoke this release pipeline.
 const args = process.argv.slice(2);
-if (args.some(arg => arg !== '--client') || args.length > 1) throw new Error('用法: npm run build 或 npm run build:client');
+if (args.some(arg => arg !== '--client') || args.length > 1) throw new Error('用法: pnpm run build 或 pnpm run build:client');
 
 if (args.includes('--client')) {
   await buildClient();

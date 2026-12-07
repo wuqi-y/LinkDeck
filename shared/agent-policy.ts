@@ -27,15 +27,47 @@ export function validateAgentOperation(item: { kind: string; writable?: boolean 
     return false;
   }
   // Loading a saved chat also acquires a write lease, even before it becomes writable.
-  if (item.kind === 'chat' && ['takeover', 'fork', 'release'].includes(String(op))) {
+  if (item.kind === 'chat' && ['takeover', 'fork', 'release', 'compact', 'archive'].includes(String(op))) {
     if (Object.keys(args).length) throw new Error('会话控制操作不接受额外参数');
-    if (op === 'release' && !item.writable) throw new Error('当前入口无法交回会话');
+    if (['release', 'compact', 'archive'].includes(String(op)) && !item.writable) throw new Error('当前入口无法执行此会话控制操作');
     return true;
+  }
+  if (['chat', 'project'].includes(item.kind) && item.writable && ['mcp', 'status'].includes(String(op))) {
+    if (Object.keys(args).length) throw new Error('查询操作不接受额外参数');
+    return false;
   }
   if (item.kind === 'chat' && op === 'respond') {
     if (!item.writable) throw new Error('当前入口无法回应审批');
     requireId(args.id, '审批 ID');
     if (args.decision !== undefined && !['accept', 'decline', 'cancel'].includes(String(args.decision))) throw new Error('审批决定无效');
+    if (args.skip !== undefined && typeof args.skip !== 'boolean') throw new Error('跳过标记无效');
+    if (args.stepIndex !== undefined && (typeof args.stepIndex !== 'number' || !Number.isSafeInteger(args.stepIndex) || args.stepIndex < 0)) throw new Error('步骤索引无效');
+    if (args.cancelled !== undefined && typeof args.cancelled !== 'boolean') throw new Error('取消标记无效');
+    if (args.responses !== undefined) {
+      if (!Array.isArray(args.responses) || args.responses.length > 20) throw new Error('回答列表格式无效');
+      for (const entry of args.responses) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error('回答条目格式无效');
+        const item = entry as Record<string, unknown>;
+        requireString(item.question, '问题', 8000);
+        if (item.options !== undefined) {
+          if (!Array.isArray(item.options) || item.options.length > 50) throw new Error('选项格式无效');
+          for (const opt of item.options) {
+            if (!opt || typeof opt !== 'object' || Array.isArray(opt)) throw new Error('选项条目无效');
+            const option = opt as Record<string, unknown>;
+            requireString(option.id, '选项 ID', 500);
+            requireString(option.text, '选项文本', 2000);
+          }
+        }
+        if (item.isMultiSelect !== undefined && typeof item.isMultiSelect !== 'boolean') throw new Error('多选标记无效');
+        if (item.selectedOptionIds !== undefined) {
+          if (!Array.isArray(item.selectedOptionIds) || item.selectedOptionIds.length > 50) throw new Error('已选选项无效');
+          for (const optId of item.selectedOptionIds) requireString(optId, '选项 ID', 500);
+        }
+        if (item.writeInResponse !== undefined && typeof item.writeInResponse !== 'string') throw new Error('自定义回答格式无效');
+        if (typeof item.writeInResponse === 'string' && item.writeInResponse.length > 16000) throw new Error('自定义回答过长');
+        if (item.skipped !== undefined && typeof item.skipped !== 'boolean') throw new Error('跳过标记无效');
+      }
+    }
     if (args.answers !== undefined) {
       if (!args.answers || typeof args.answers !== 'object' || Array.isArray(args.answers) || Object.keys(args.answers).length > 20) throw new Error('回答格式无效');
       for (const answer of Object.values(args.answers)) validateInput(answer);
@@ -69,6 +101,7 @@ export function validateAgentOperation(item: { kind: string; writable?: boolean 
   if ((item.kind === 'chat' && op === 'message') || (item.kind === 'project' && op === 'create')) {
     if (args.model !== undefined) requireId(args.model, '模型');
     if (args.effort !== undefined) requireId(args.effort, '思考强度');
+    if (args.collaborationMode !== undefined && !['plan', 'default'].includes(String(args.collaborationMode))) throw new Error('协作模式无效');
     // Official composer: follow-ups queue until the turn ends, or interrupt and run now.
     if (item.kind === 'chat' && args.delivery !== undefined && !['queue', 'now'].includes(String(args.delivery))) throw new Error('投递方式无效');
     if (item.kind === 'project' && args.delivery !== undefined) throw new Error('投递方式无效');

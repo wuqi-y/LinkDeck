@@ -5,7 +5,7 @@ import { reactDom } from './helpers/react-dom.mjs';
 import { CodexTranscript } from '../frontend/codex/CodexTimeline.tsx';
 import {
   buildTurns, explorationLines, formatElapsed, groupIcon, groupSummary, liveHeader, reasoningHeading, skillName,
-  splitMentionedFiles, summarizeTurnEdits, thoughtLabel, workedForLabel,
+  splitMentionedFiles, stripCitationTokens, summarizeTurnEdits, thoughtLabel, workedForLabel,
 } from '../frontend/codex/timeline-model.ts';
 
 const user = (turnId, id, text = '请修复') => ({ id: `${turnId}:${id}`, turnId, role: '你', kind: 'user', text });
@@ -286,4 +286,58 @@ test('CodexTranscript renders turn edit summary card after completion with inlin
   await dom.act(async () => toggleBtn.click());
   assert.equal(card5.querySelectorAll('.cx-edits-row').length, 5);
   assert.match(toggleBtn.textContent, /收起文件/);
+});
+
+test('CodexTranscript strips citation tokens, pairs userInput Q&A, and renders PlanCard', async t => {
+  const dom = await reactDom(t);
+  assert.equal(stripCitationTokens('私有仓库处理。 \uE200cite\uE202turn234086view0\uE201 后续'), '私有仓库处理。 后续');
+
+  const rows = [
+    user('t1', 'u'),
+    {
+      id: 't1:q1',
+      turnId: 't1',
+      role: '提问',
+      kind: 'userInput',
+      text: 'q',
+      callId: 'call_1',
+      qa: [
+        { id: 'd1', question: '安装包放到公开仓库？' },
+        { id: 'd2', question: '网络环境是什么？' },
+      ],
+    },
+    {
+      id: 't1:a1',
+      turnId: 't1',
+      role: '回答',
+      kind: 'userInputAnswer',
+      text: '',
+      callId: 'call_1',
+      answers: { d1: ['公开安装包（推荐）'], d2: ['两类用户都有'] },
+    },
+    { id: 't1:plan', turnId: 't1', role: '计划', kind: 'plan', text: '## R2 方案\n\n采用 R2 存储。' },
+    say('t1', 'f', '已完成确认。\uE200cite\uE202turn1view0\uE201', { phase: 'final_answer', status: 'completed' }),
+  ];
+
+  await dom.render(createElement(CodexTranscript, { rows }));
+  assert.doesNotMatch(dom.document.body.textContent, /\uE200|turn1view0/);
+  const workTrigger = dom.document.querySelector('.cx-worked > .cx-disc-trigger');
+  assert.ok(workTrigger);
+  await dom.act(async () => workTrigger.click());
+  assert.match(dom.document.querySelector('.cx-qa-summary').textContent, /已询问 2 个问题/);
+  assert.match(dom.document.querySelector('.cx-qa-list').textContent, /公开安装包（推荐）/);
+  const planCard = dom.document.querySelector('.cx-plan-card');
+  assert.ok(planCard);
+  assert.match(planCard.querySelector('.cx-plan-body').textContent, /采用 R2 存储/);
+
+  // Unanswered userInput renders pending prompt.
+  await dom.render(createElement(CodexTranscript, {
+    rows: [
+      user('t2', 'u'),
+      { id: 't2:q1', turnId: 't2', role: '提问', kind: 'userInput', text: 'q', callId: 'call_2', qa: [{ id: 'x', question: '确认？' }] },
+    ],
+    activeTurnId: 't2',
+  }));
+  assert.match(dom.document.querySelector('.cx-qa-pending').textContent, /正在提问（1 个问题）/);
+  assert.match(dom.document.querySelector('.cx-qa-pending').textContent, /正在等待你的回答/);
 });

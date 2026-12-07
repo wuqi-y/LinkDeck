@@ -1,0 +1,5 @@
+# These install scripts prepare the bundler, native terminal module and installer tools.
+allowBuilds:
+  electron-winstaller: true
+  esbuild: true
+  node-pty: true

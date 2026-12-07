@@ -108,7 +108,7 @@ test('React routes serve the same entry on deep links and report missing builds 
   for (const path of ['/', '/agy', '/codex', '/codex/mac/chat', '/agents', '/agents/mac/codex/chat']) assert.equal((await request(missing, path)).status, 503);
   const unavailable = await request(missing, '/agents');
   assert.equal(unavailable.status, 503);
-  assert.match(unavailable.body, /npm run build/);
+  assert.match(unavailable.body, /pnpm run build/);
   const files = new Map([
     ['/workspace/index.html', { type: 'text/html; charset=utf-8', body: Buffer.from('<div id="root"></div>') }],
     ['/workspace/assets/app.js', { type: 'text/javascript', body: Buffer.from('export const ready = true;') }],

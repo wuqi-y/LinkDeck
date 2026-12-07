@@ -1,9 +1,9 @@
 import { errorMessage } from '../../shared/errors.ts';
 import MarkdownIt from 'markdown-it';
-import type { ConversationRow, DisplayCall, LiveSnapshot, PlanItem, Timing } from '../../shared/conversation.ts';
+import type { AskQuestionEntry, ConversationRow, DisplayCall, LiveSnapshot, PlanItem, Timing } from '../../shared/conversation.ts';
 import type { AgyItem } from '../antigravity/store.ts';
 import type { FileReference, Report } from './types.ts';
-interface Step extends DisplayCall, Timing { key: string; exitCode?: number; hidden?: boolean; output?: string; file?: string }
+interface Step extends DisplayCall, Timing { key: string; exitCode?: number; hidden?: boolean; output?: string; file?: string; waitingInteraction?: boolean }
 type WorkEvent = { kind: 'work'; offset: number | string; at?: number; index?: number; end?: number; entries: Step[] };
 type TurnEvent = WorkEvent | (ConversationRow & { kind: 'answer' | 'system' }) | { kind: 'plan'; offset: number | string; index?: number; end?: number; at?: number; items: PlanItem[] };
 interface Turn { user?: ConversationRow & { optimistic?: boolean }; events: TurnEvent[]; steps: Step[]; files: Map<string, { added: number; removed: number }>; at?: number; plan?: PlanItem[]; focus?: string }
@@ -338,7 +338,43 @@ function planCard(items: PlanItem[], running: boolean, compact = false) {
   return card;
 }
 
+function parseOutputAnswers(output?: string): string[] {
+  if (!output) return [];
+  const matches = [...output.matchAll(/^A(\d+):\s*(.+)$/gm)];
+  const result: string[] = [];
+  for (const m of matches) {
+    const idx = Number(m[1]) - 1;
+    if (idx >= 0) result[idx] = m[2].trim();
+  }
+  return result;
+}
+
+function askQuestionCard(questions: AskQuestionEntry[], output?: string, waiting?: boolean) {
+  const card = el('div', 'ask-card' + (waiting ? ' waiting' : ''));
+  const head = el('div', 'ask-head');
+  head.append(icon('sliders'), el('span', '', `${questions.length} questions`));
+  card.append(head);
+  const parsed = parseOutputAnswers(output);
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    const row = el('div', 'ask-item');
+    row.append(el('p', 'ask-q', q.question));
+    const selectedTexts = (q.selectedOptionIds || [])
+      .map(id => q.options.find(o => o.id === id)?.text || id)
+      .filter(Boolean);
+    const answer = q.skipped
+      ? '已跳过'
+      : [...selectedTexts, q.writeInResponse].filter(Boolean).join(' · ') || parsed[i] || (waiting ? '等待回答…' : '');
+    if (answer) row.append(el('p', 'ask-a', answer));
+    card.append(row);
+  }
+  return card;
+}
+
 function stepLine(step: Step, open: Set<string | undefined>, scope: string) {
+  if (step.name === 'ask_question' && step.questions?.length) {
+    return askQuestionCard(step.questions, step.output, step.waitingInteraction || stepState(step) === 'waiting');
+  }
   const state = stepState(step);
   const hasDetail = step.command || step.path || step.output;
   const line = el(hasDetail ? 'summary' : 'div', 'step ' + state);

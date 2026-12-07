@@ -47,15 +47,15 @@ Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 H
 
 服务端开发模式使用 `tsx` 加载 TS 源码；生产模式由 Node/PM2 直接运行 `dist/server/index.mjs`，无需 TS 加载器。Electron 由 `client/main.mjs` 注册 ESM 加载器后导入 `client/main.ts`。独立 Antigravity sidecar 的清单以 Node `--import` 加载同一 checkout 的 `tsx` 和 `main.ts`；安装器识别旧 `main.mjs` 清单并保留已有启用状态。
 
-显式运行 `npm run build` 会执行：
+显式运行 `pnpm run build` 会执行：
 
 1. 严格类型检查，再由 Vite 构建 Web 到 `dist/workspace/`。
 2. 按 `server/source-assets.ts` 的同一白名单生成 `dist/public/`，包含样式、图片、去类型后的沙箱 JS 和 PDF 静态资源，以及私有 MIME 清单。
 3. esbuild 将服务端及共享业务模块打成 `dist/server/index.mjs`，保留 `ws` 为运行依赖。编译常量移除 Vite 开发分支和源码资源发现分支；运行时仅从产物相邻目录读取资源，不依赖工作目录中的源码。
 
-`npm run build` 是线上唯一构建入口，替代原来的 `build:web`。`npm run build:client` 独立构建 Electron 配置页和 sandbox preload 到 `dist/desktop/`，不覆盖服务端产物。Git 只记录源码和依赖锁文件，`dist/` 已忽略；服务器/CI 安装构建依赖后生成产物，不将产物提交回 Git。部署携带三个服务端产物目录、包清单/锁文件和 PM2 配置，再安装生产依赖并单独配置 `.env`。普通 Server/Client 启动不构建：缺失入口/静态清单会报错退出，缺少 Web 入口返回 503；Electron 缺少页面或 preload 明确报错退出。
+`pnpm run build` 是线上唯一构建入口，替代原来的 `build:web`。`pnpm run build:client` 独立构建 Electron 配置页和 sandbox preload 到 `dist/desktop/`，不覆盖服务端产物。Git 只记录源码和依赖锁文件，`dist/` 已忽略；服务器/CI 安装构建依赖后生成产物，不将产物提交回 Git。部署携带三个服务端产物目录、包清单/锁文件和 PM2 配置，再安装生产依赖并单独配置 `.env`。普通 Server/Client 启动不构建：缺失入口/静态清单会报错退出，缺少 Web 入口返回 503；Electron 缺少页面或 preload 明确报错退出。
 
-`npm run dev` 不依赖发布产物，也不需要手动 build：
+`pnpm run dev` 不依赖发布产物，也不需要手动 build：
 
 - Server 仅在 `--dev` 时动态加载 `scripts/dev-web.ts`，将 Vite 中间件和 HMR 接到同一 HTTP 服务；`/`、`/agy` 和 `/agents/*` 实时转换源码 HTML。HMR 只接收 `/workspace/__hmr` 的 `vite-hmr` / `vite-ping` 协议，其余升级继续走业务鉴权。
 - `scripts/start-client.ts --dev` 自动编译 sandbox preload 到 `dist/dev/preload.cjs`，然后创建 loopback Vite 服务，等待就绪后启动 Electron；退出时清理服务。主进程和 preload 由内容监听器触发重启，前端 TSX 由 React Fast Refresh 更新。
@@ -82,8 +82,8 @@ Client 固定使用 AppBridgeRpc（`app://`）：本机调试连接加载固定�
 
 ## 回归方式与限制
 
-`npm run check` 包含 strict TypeScript、ESLint、Node 测试和 Python unittest（`scripts/test-bridge.ts` 仅在 macOS 且存在 `.venv` 时运行），不构建、不监听端口、不启动应用。`tests/fixtures/layout/` 保存迁移前 HTML，结构测试比较完整元素树、类名、控件属性和文案；React 挂载测试覆盖路由切换、连接清理、终端快捷键/IME、模型/队列与桌面保存。状态与协议测试覆盖权限、背压、异步竞态、确认超时、文件边界和桥接行为。
+`pnpm run check` 包含 strict TypeScript、ESLint、Node 测试和 Python unittest（`scripts/test-bridge.ts` 仅在 macOS 且存在 `.venv` 时运行），不构建、不监听端口、不启动应用。`tests/fixtures/layout/` 保存迁移前 HTML，结构测试比较完整元素树、类名、控件属性和文案；React 挂载测试覆盖路由切换、连接清理、终端快捷键/IME、模型/队列与桌面保存。状态与协议测试覆盖权限、背压、异步竞态、确认超时、文件边界和桥接行为。
 
 Node 测试限制为 4 个文件并发，避免 PDF/TS 加载、多进程 MCP 与文件监听测试争抢资源。监听测试使用临时目录和测试子进程，不启动项目服务；重启等待预算包含 supervisor 的 5 秒优雅退出时间。
 
-开发测试在不监听端口的 Vite 中间件实例上验证真实 HTML/TSX 转换与 Fast Refresh 注入；用替身验证 preload 编译、开发服务就绪、失败清理顺序。显式 `npm run build` 后可运行 `npm run test:release`，检查搬离源码目录的部署产物，通过原生 Node 加载真实服务端入口并执行内存 HTTP 请求，禁止实际监听。结构和模拟 DOM 交互通过不等于真实像素、浏览器布局或系统桥接验收；实际 HMR 连接、Electron sandbox、iTerm2 授权、真实 Windows 上的 ConPTY / PowerShell、移动软键盘、实际 Antigravity 数据与跨网络连接需另行验证。Codex 已验收真实 App 发送与远程事件接收、远程消息在 App 无需刷新显示；完整更新后的 Client/Web 流程、公网访问与 App 升级兼容性仍待验收，见 Codex 接入文档。
+开发测试在不监听端口的 Vite 中间件实例上验证真实 HTML/TSX 转换与 Fast Refresh 注入；用替身验证 preload 编译、开发服务就绪、失败清理顺序。显式 `pnpm run build` 后可运行 `pnpm run test:release`，检查搬离源码目录的部署产物，通过原生 Node 加载真实服务端入口并执行内存 HTTP 请求，禁止实际监听。结构和模拟 DOM 交互通过不等于真实像素、浏览器布局或系统桥接验收；实际 HMR 连接、Electron sandbox、iTerm2 授权、真实 Windows 上的 ConPTY / PowerShell、移动软键盘、实际 Antigravity 数据与跨网络连接需另行验证。Codex 已验收真实 App 发送与远程事件接收、远程消息在 App 无需刷新显示；完整更新后的 Client/Web 流程、公网访问与 App 升级兼容性仍待验收，见 Codex 接入文档。

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { codexAccess } from '../shared/codex.ts';
 import { connectInput, savedConfig, trustedPage, desktopDevelopmentUrl, type SavedConfig } from './config.ts';
@@ -15,6 +15,17 @@ import { MAX_BLOCK_ENTRIES, MAX_KICK_MINUTES, blockRules, describeBrowser, valid
 import { pathToFileURL } from 'node:url';
 import { PowerShellHost } from './terminal/powershell.ts';
 import { configureUploads } from './files/upload.ts';
+import { decryptCredential } from './credentials.ts';
+import { ClientUpdater } from './update/controller.ts';
+import { createUpdateBackend } from './update/backend.ts';
+import { UpdateSettings } from './update/storage.ts';
+import { fetchIndex } from './update/network.ts';
+import { markMacReady, readInstallFailure } from './update/mac.ts';
+import { PROJECT_URL } from '../shared/updates.ts';
+
+// Development loads the same .env as the publisher. Do not pass publishing
+// credentials to renderers, terminal sessions or plugin subprocesses.
+for (const key of ['R2_ENDPOINT', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'LINKDECK_UPDATE_PRIVATE_KEY']) delete process.env[key];
 
 const __dirname = import.meta.dirname;
 // Source runs from client/main.ts; the packaged bundle runs from dist/client/main.mjs inside app.asar.
@@ -41,7 +52,7 @@ async function bootstrap() {
   for (const artifact of devUrl ? [preload] : [preload, path.join(root, 'dist/desktop/desktop.html')]) {
     try { await readFile(artifact); }
     catch (error) {
-      if (errorCode(error) === 'ENOENT') throw new Error(devUrl ? '开发 preload 未就绪，请重新运行 npm run dev:client' : '桌面前端尚未构建，请先执行 npm run build:client', { cause: error });
+      if (errorCode(error) === 'ENOENT') throw new Error(devUrl ? '开发 preload 未就绪，请重新运行 pnpm run dev:client' : '桌面前端尚未构建，请先执行 pnpm run build:client', { cause: error });
       throw error;
     }
   }
@@ -54,11 +65,7 @@ async function bootstrap() {
   // Both are created here once, kept encrypted by the OS, and replaced when the
   // saved copy cannot belong to this machine.
   const machine = await machineInfo();
-  const decrypt = (value?: string) => {
-    if (!value) return '';
-    try { return safeStorage.decryptString(Buffer.from(value, 'base64')); }
-    catch { return ''; } // Encrypted on another machine or by another OS user.
-  };
+  const decrypt = (value?: string) => decryptCredential(value, bytes => safeStorage.decryptString(bytes), saved, machine);
   let identity: DeviceIdentity = { deviceId: saved.deviceId || '', secret: decrypt(saved.encryptedDeviceSecret), password: decrypt(saved.encryptedDevicePassword), machine: saved.deviceMachine ?? null };
   let identityNotice = '';
   const problem = identityProblem(identity, machine);
@@ -67,7 +74,7 @@ async function bootstrap() {
     identity = createIdentity(machine, { avoid: saved.deviceId ? [saved.deviceId] : [] });
   } else if (!identity.machine) identity = { ...identity, machine: machineDigest(machine) };
   let verifier = await createVerifier(identity.password);
-  let token = saved.encryptedToken ? safeStorage.decryptString(Buffer.from(saved.encryptedToken, 'base64')) : process.env.CLIENT_TOKEN || '';
+  let token = saved.encryptedToken ? decrypt(saved.encryptedToken) : process.env.CLIENT_TOKEN || '';
   delete process.env.CLIENT_TOKEN;
   delete process.env.WEB_TOKEN;
   let config = {
@@ -269,6 +276,37 @@ async function bootstrap() {
       catch (error) { return { ok: false, error: errorMessage(error) }; }
     });
   }
+  const showUpdateDialog = (options: Electron.MessageBoxOptions) => window && !window.isDestroyed()
+    ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
+  const updater = new ClientUpdater({
+    version: app.getVersion(), platform: process.platform, arch: process.arch,
+    enabled: app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32'),
+    settings: new UpdateSettings(path.join(dataPath, 'update-settings.json')),
+    readIndex: fetchIndex,
+    publicKey: () => readFile(path.join(app.isPackaged ? process.resourcesPath : root, app.isPackaged ? 'updates/public-key.pem' : 'electron/update-public-key.pem'), 'utf8'),
+    backend: createUpdateBackend({ platform: process.platform, userData: dataPath, executable: app.getPath('exe'),
+      helper: path.join(process.resourcesPath, 'updates/mac-install.sh'), quit: () => app.quit(), onError: error => updater.fail(error) }),
+    publish: state => { if (window && !window.isDestroyed()) window.webContents.send('client:update-state', state); },
+    confirmDownload: async release => (await showUpdateDialog({ type: 'info', title: '发现 LinkDeck 新版本',
+      message: `LinkDeck ${release.version} 已可用`, detail: release.notes.slice(0, 2000),
+      buttons: ['下载更新', '稍后'], defaultId: 0, cancelId: 1, noLink: true })).response === 0,
+    confirmInstall: async release => (await showUpdateDialog({ type: 'info', title: '更新已准备好',
+      message: `重启并安装 LinkDeck ${release.version}？`, detail: '重启会断开远程连接并关闭客户端托管的 PowerShell 会话。选择稍后可继续使用，应用不会自行退出安装。',
+      buttons: ['重启并安装', '稍后'], defaultId: 1, cancelId: 1, noLink: true })).response === 0,
+  });
+  let locallyReady = false;
+  handle('client:about', () => ({ name: 'LinkDeck', version: app.getVersion(), platform: process.platform, arch: process.arch, githubUrl: PROJECT_URL, packaged: app.isPackaged }));
+  handle('client:update-state', updater.getState);
+  handle('client:release-history', () => updater.history());
+  handle('client:check-update', () => updater.check());
+  handle('client:download-update', () => updater.download());
+  handle('client:install-update', () => updater.install());
+  handle<unknown>('client:auto-check-update', value => updater.setAutoCheck(value));
+  handle('client:open-github', () => shell.openExternal(PROJECT_URL));
+  handle('client:ready', async () => {
+    if (!locallyReady) throw new Error('客户端本地初始化尚未完成');
+    if (app.isPackaged && process.platform === 'darwin') await markMacReady(dataPath, app.getVersion());
+  });
   handle('client:state', state);
   handle('client:sessions-enabled', () => sessionsEnabled(configDir));
   let changingSessions = false;
@@ -391,12 +429,18 @@ async function bootstrap() {
   await persist();
   scheduleExpiry();
   createTray();
+  await updater.start().catch(error => updater.fail(error));
+  if (process.platform === 'darwin') {
+    try { const failure = await readInstallFailure(dataPath); if (failure) updater.fail(new Error(failure)); }
+    catch (error) { updater.fail(error); }
+  }
+  locallyReady = true;
   openWindow();
   autoConnect();
   app.on('second-instance', openWindow);
   app.on('activate', openWindow);
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { quitting = true; connection.stop(); });
+  app.on('before-quit', () => { quitting = true; updater.stop(); connection.stop(); });
   // The shells belong to this process; none is left running after it exits.
   app.on('will-quit', () => terminals?.dispose());
   powerMonitor.on('shutdown', () => { quitting = true; app.quit(); });

@@ -1,30 +1,29 @@
 # LinkDeck 客户端安装包
 
-沿用 AgentPilotClient 的 electron-builder 打包方式：macOS 为 Intel（x64）和 Apple 芯片（arm64）分别输出 DMG，Windows 为 x64 输出 NSIS 安装 EXE。本地命令将产物保存在本地 `release/`，不上传服务器或发布到 GitHub Releases；另保留手动触发的 GitHub Actions 打包工作流。构建不会启动 Client 或 Server。
+沿用 AgentPilotClient 的 electron-builder 打包方式：macOS 为 Intel（x64）和 Apple 芯片（arm64）分别输出 DMG 与 ZIP 更新包，Windows 为 x64 输出 NSIS 安装 EXE。本地命令将产物保存在本地 `release/`，不上传服务器或发布到 GitHub Releases；另保留手动触发的 GitHub Actions 打包工作流。构建不会启动 Client 或 Server。
 
 ## 打包命令
 
-先执行 `npm ci`。构建机需要 Node.js 22.13+；Mac 还需要 Python 3 和 pip、Xcode Command Line Tools。产物已自带运行环境，安装使用不需要 Node.js、Python 或源码。
+先执行 `pnpm install --frozen-lockfile`。构建机需要 Node.js 22.13+ 和 pnpm 11.18.0；Mac 还需要 Python 3 和 pip、Xcode Command Line Tools。产物已自带运行环境，安装使用不需要 Node.js、Python 或源码。
 
 | 命令 | 产物 |
 | --- | --- |
-| `npm run dist:mac` | 顺序生成 Intel 和 Apple 芯片的两个 DMG |
-| `npm run dist:mac:x64` | `release/mac-x64/LinkDeck-0.1.0-macos-x64.dmg` |
-| `npm run dist:mac:arm64` | `release/mac-arm64/LinkDeck-0.1.0-macos-arm64.dmg` |
-| `npm run dist:win` | `release/win-x64/LinkDeck-0.1.0-windows-x64-setup.exe` |
+| `pnpm run dist:mac` | 顺序生成 Intel 和 Apple 芯片的两个 DMG |
+| `pnpm run dist:mac:x64` | `release/mac-x64/LinkDeck-0.1.0-macos-x64.dmg` |
+| `pnpm run dist:mac:arm64` | `release/mac-arm64/LinkDeck-0.1.0-macos-arm64.dmg` |
+| `pnpm run dist:win` | `release/win-x64/LinkDeck-0.1.0-windows-x64-setup.exe` |
 
 版本号取根目录 `package.json`。Mac 安装包须在本地 macOS 构建，两种 CPU 均可交叉打包。Windows 推荐在本地 Windows 构建，也已验证可在 Mac 上生成安装器；Windows 原生模块加载及安装运行需在 Windows 验证。当前只提供 Windows x64 安装器。
 
-需要 GitHub 构建发布时，在仓库 **Actions → Build LinkDeck installers → Run workflow** 中选择分支并运行。工作流在 macOS 和 Windows Runner 上分别打包，全部构建和检查成功后，为本次实际构建的提交创建版本 Tag 和 GitHub Release，不部署到业务服务器。工作流仅支持 `workflow_dispatch`，提交代码或创建 Tag 不会自动触发。
+更新统一通过 Cloudflare R2 发布，使用用户已创建的 `linkdeck` 桶及 `updates.example.org`。本地打包不自动上传；构建完成后显式执行 `pnpm run release:r2 --notes <更新说明文件> [--artifacts <产物目录>]`。凭据配置、签名、8 GB / 10 版双重清理及发布恢复见 [客户端更新发布](client-updates.md)。
 
-- 版本号取所选提交的根目录 `package.json`，例如 `0.1.0` 对应 Tag `v0.1.0`、Release `LinkDeck v0.1.0`。下次发布前通过 `npm version patch --no-git-tag-version` 等命令更新 `package.json` 与 `package-lock.json`，提交并推送后再手动触发。
-- Release 附件包含 Intel DMG、Apple 芯片 DMG、Windows x64 安装 EXE 和 `SHA256SUMS`；安装包也保留在该次 Actions 的 artifacts 中。带 `-beta.1` 等预发布后缀的版本会标记为 Pre-release。
-- 发布先创建草稿，所有附件上传成功后才正式发布。同版本已有 Release 时明确失败；已有 Tag 指向其他提交时也失败，不会覆盖安装包或移动 Tag。若上传失败，草稿保留以供检查；删除失败草稿后，可重跑该次运行的失败任务，指向同一提交的 Tag 可复用。
-- 仅发布任务获得 `contents: write` 权限，使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需额外配置个人令牌。仓库或组织的 Tag 保护规则必须允许该工作流创建版本 Tag。
+可选的 **Actions → Build LinkDeck installers → Run workflow** 仅生成可下载 artifacts（Mac DMG/ZIP、Windows EXE），不再创建 GitHub Release 或版本 Tag。正式发布在本机使用同一套 R2 发布脚本。
 
 本地首次构建可能联网下载 Electron、便携 Python、依赖和打包工具；这些是依赖下载，不会上传源码或安装包。打包配置固定使用 `publish: null` 和 `publish: 'never'`。
 
-只检查应用目录时，可追加 `-- --dir`，例如 `npm run dist:mac:x64 -- --dir`。这仍然会显式编译客户端、准备资源、打包并校验签名，但不生成 DMG。
+为减少安装包体积，Electron 原生界面只保留英文、简体中文和繁体中文语言资源，其他语言的原生界面本地化不再随包提供；Unicode 编码、中文输入和 ICU 国际化数据仍保留。Mac 的 Python 移除 Tcl/Tk、IDLE、pip/ensurepip 等桥接程序不使用的工具，保留协议、网络、编码和其他运行依赖。DMG 使用 UDBZ 压缩；Mac 和 Windows 均使用全量更新，不生成 DMG / ZIP / EXE 的 blockmap 差分索引。ZIP 保留用于 Mac 自动更新，当前最大压缩级别仍会影响打包耗时。此配置不要求用户另装 Python。
+
+只检查应用目录时，可追加 `--dir`，例如 `pnpm run dist:mac:x64 --dir`。这仍然会显式编译客户端、准备资源、打包并校验签名，但不生成 DMG。
 
 Windows 安装器允许选择安装目录，默认安装到当前用户目录，创建桌面和开始菜单快捷方式；安装结束不自动启动应用，卸载保留用户配置。Mac 打开 DMG 后把 LinkDeck 拖入 Applications，再从 Applications 启动。
 
@@ -33,7 +32,7 @@ Windows 安装器允许选择安装目录，默认安装到当前用户目录，
 签名选择顺序为显式 `CSC_LINK` / `CSC_NAME`、钥匙串中有效的 Developer ID Application 证书、ad-hoc 自签名（`identity: '-'`）。显式证书无效或签名校验失败时构建失败，不会改为自签名。强制使用 ad-hoc 可执行：
 
 ```sh
-CSC_NAME=- npm run dist:mac
+CSC_NAME=- pnpm run dist:mac
 ```
 
 如使用已有 Apple 证书，可设置 `CSC_NAME`，或设置 `CSC_LINK`（P12 文件路径 / electron-builder 支持的证书内容）与 `CSC_KEY_PASSWORD`。带证书的构建启用 hardened runtime；无证书的构建显式使用 ad-hoc。主应用、Electron Helpers、内嵌 Python 二进制由 electron-builder 签名，完成后执行 `codesign --verify --deep --strict`。
@@ -51,6 +50,6 @@ Windows 默认未做 Authenticode 签名，系统可能显示未知发布者 / S
 - 首次打开需要填写自己的 Server 地址与 Client 密钥。Mac 仍需安装 iTerm2、启用 Python API 并允许连接；Windows 使用系统 PowerShell 或已安装的 PowerShell 7。
 - Antigravity 扩展运行编译后的独立 JS，使用应用自带 Electron 的 Node 模式；如果同名扩展是用户自定义配置，继续明确报错，避免覆盖。
 
-`dist/` 是构建中间产物，`release/` 是安装包及解包应用，均不提交 Git。打包不包含自动更新或发布服务。
+`dist/` 是构建中间产物，`release/` 是安装包及解包应用，均不提交 Git。客户端包含签名校验和自动更新控制器；打包不携带发布凭据，也不启动发布服务。
 
-构建客户端后可执行 `npm run test:release:client`：在没有源码或 node_modules 的临时目录加载主进程，用 Electron 替身阻止窗口和网络启动，检查编译产物导入及用户数据路径初始化。Windows 原生构建还会用安装包内 Electron 的 Node 模式加载 ConPTY 模块，确认原生模块可用，不创建终端会话。
+构建客户端后可执行 `pnpm run test:release:client`：在没有源码或 node_modules 的临时目录加载主进程，用 Electron 替身阻止窗口和网络启动，检查编译产物导入及用户数据路径初始化。Windows 原生构建还会用安装包内 Electron 的 Node 模式加载 ConPTY 模块，确认原生模块可用，不创建终端会话。

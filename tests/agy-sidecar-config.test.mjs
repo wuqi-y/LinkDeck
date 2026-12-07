@@ -82,3 +82,45 @@ test('refuses invalid settings or a conflicting manifest without enabling writes
   assert.equal(await sessionsEnabled(dir), false);
   assert.equal(await readFile(manifest, 'utf8'), '{"command":"custom"}');
 });
+
+test('upgrades manifests across dev checkouts and packaged/relocated builds while rejecting foreign entries', async t => {
+  const { dir, config, manifest } = await profile(t);
+  await setSessionsEnabled(dir, true);
+  const current = JSON.parse(await readFile(manifest, 'utf8'));
+  const settings = await readFile(config, 'utf8');
+
+  const variants = [
+    {
+      ...current,
+      command: '/Applications/LinkDeck.app/Contents/MacOS/LinkDeck',
+      args: ['/Applications/LinkDeck.app/Contents/Resources/agy-sidecar.mjs'],
+      env: { ELECTRON_RUN_AS_NODE: '1', REMOTE_SSH_SESSIONS_REVISION: 'pkg-mac' },
+    },
+    {
+      ...current,
+      command: 'C:\\Program Files\\LinkDeck\\LinkDeck.exe',
+      args: ['C:\\Program Files\\LinkDeck\\resources\\agy-sidecar.mjs'],
+      env: { ELECTRON_RUN_AS_NODE: '1', REMOTE_SSH_SESSIONS_REVISION: 'pkg-win' },
+    },
+    {
+      ...current,
+      command: '/opt/node/bin/node',
+      args: ['--import', 'file:///other/repo/node_modules/tsx/dist/loader.mjs', '/other/repo/client/agy/sidecar/main.ts'],
+      env: { REMOTE_SSH_SESSIONS_REVISION: 'other-checkout' },
+    },
+  ];
+  for (const variant of variants) {
+    await writeFile(manifest, JSON.stringify(variant));
+    await installSidecar(dir);
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')), current);
+    assert.equal(await readFile(config, 'utf8'), settings);
+  }
+
+  for (const foreign of [
+    { ...current, args: ['/custom/sidecar.mjs'] },
+    { ...current, cwd: '/tmp' },
+  ]) {
+    await writeFile(manifest, JSON.stringify(foreign));
+    await assert.rejects(installSidecar(dir), /同名扩展/);
+  }
+});

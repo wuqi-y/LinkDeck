@@ -1,3 +1,4 @@
+import type { AskQuestionEntry } from '../../shared/conversation.ts';
 /** Native Antigravity records. Only the display projection crosses the relay. */
 export interface ToolCall { name?: string; args?: Record<string, unknown>; argumentsJson?: string }
 export interface TranscriptRecord {
@@ -25,6 +26,8 @@ export interface TrajectoryStep {
   userInput?: { items?: { text?: string }[] };
   plannerResponse?: { response?: string; toolCalls?: ToolCall[] };
   systemMessage?: { renderInfo?: RenderInfo };
+  askQuestion?: { questions?: AskQuestionEntry[] };
+  requestedInteraction?: { askQuestion?: { questions?: AskQuestionEntry[] } };
 }
 export interface ConversationSummary {
   id: string; projectId: string; title: string; modified: string;
@@ -38,6 +41,7 @@ export interface NativeInput { userConfig?: UserConfig; userAgentSpec?: unknown 
 export interface SidecarCall {
   op?: string; id?: string; start?: number; projectId?: string; text?: string; model?: string;
   lastInput?: number; delivery?: string; messageId?: string;
+  stepIndex?: number; responses?: AskQuestionEntry[]; cancelled?: boolean;
   /** Host-side uploads, resolved by the Client; the phone never names a path. */
   attachments?: SidecarAttachment[];
 }

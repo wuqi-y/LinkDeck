@@ -80,6 +80,49 @@ async function replaceJson(file: string, previous: string | null, value: unknown
   } finally { await rm(temporary, { force: true }); }
 }
 
+const managedDescriptions = new Set(['从手机新建或继续本机项目会话', '将手机输入投递给本机已有会话']);
+const managedRestartPolicies = new Set(['always', 'on-failure']);
+const allowedManifestKeys = new Set(['display_name', 'description', 'command', 'args', 'restart_policy', 'env']);
+
+function normalizePath(value: string) {
+  return value.replaceAll('\\', '/');
+}
+
+function isManagedArgs(args: unknown, expectedArgs: string[]) {
+  if (!Array.isArray(args) || !args.every(item => typeof item === 'string')) return false;
+  if (isDeepStrictEqual(args, expectedArgs)) return true;
+  if (args.length === 1) {
+    const entry = normalizePath(args[0]);
+    return entry === normalizePath(script.replace(/\.ts$/, '.mjs'))
+      || /(?:^|\/)agy-sidecar\.mjs$/i.test(entry)
+      || /(?:^|\/)client\/agy\/sidecar\/main\.mjs$/i.test(entry);
+  }
+  if (args.length === 3 && args[0] === '--import') {
+    const loader = normalizePath(args[1]);
+    const entry = normalizePath(args[2]);
+    return /(?:^|\/)tsx(?:\/|$)/i.test(loader) && /(?:^|\/)client\/agy\/sidecar\/main\.ts$/i.test(entry);
+  }
+  return false;
+}
+
+function isManagedManifest(existing: Record<string, unknown>, manifest: { display_name: string; args: string[] }) {
+  for (const key of Object.keys(existing)) {
+    if (!allowedManifestKeys.has(key)) return false;
+  }
+  if (existing.display_name !== manifest.display_name) return false;
+  if (typeof existing.description !== 'string' || !managedDescriptions.has(existing.description)) return false;
+  if (typeof existing.restart_policy !== 'string' || !managedRestartPolicies.has(existing.restart_policy)) return false;
+  if (typeof existing.command !== 'string' || !existing.command) return false;
+  if (!isManagedArgs(existing.args, manifest.args)) return false;
+  if (existing.env !== undefined) {
+    const env = { ...object(existing.env, 'sidecar.json env') };
+    delete env[revisionKey];
+    const keys = Object.keys(env);
+    if (keys.length > 1 || (keys.length === 1 && env.ELECTRON_RUN_AS_NODE !== '1')) return false;
+  }
+  return true;
+}
+
 export async function installSidecar(dir: string) {
   const file = join(dir, 'sidecars', sidecarId, 'sidecar.json');
   const manifest: { display_name: string; description: string; command: string; args: string[]; restart_policy: string; env?: Record<string, string> } = {
@@ -98,18 +141,8 @@ export async function installSidecar(dir: string) {
   if (source !== null) {
     const existing = object(JSON.parse(source), 'sidecar.json');
     if (isDeepStrictEqual(existing, manifest)) return;
-    const previous = { ...existing };
-    if (previous.env) {
-      previous.env = { ...object(previous.env, 'sidecar.json env') };
-      delete (previous.env as Record<string, unknown>)[revisionKey];
-      if (!Object.keys(previous.env as object).length) delete previous.env;
-    }
-    // Only upgrade manifests previously written by this installer for this checkout.
-    const known = { ...manifest, command: String(existing.command) };
-    delete known.env;
-    const legacy = { ...known, description: '将手机输入投递给本机已有会话', restart_policy: 'on-failure' };
-    const candidates = [known, legacy].flatMap(value => [value, { ...value, args: [script.replace(/\.ts$/, '.mjs')] }]);
-    if (!candidates.flatMap(value => [value, { ...value, env: { ELECTRON_RUN_AS_NODE: '1' } }]).some(value => isDeepStrictEqual(value, previous))) {
+    // Allow upgrades across local dev checkouts and packaged/relocated LinkDeck builds.
+    if (!isManagedManifest(existing, manifest)) {
       throw new Error('同名扩展配置已存在，请检查：' + file);
     }
   }

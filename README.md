@@ -1,6 +1,6 @@
 # Remote SSH
 
-**Electron Client 主动连接自己的 Server，手机或电脑可访问 Mac 上的 iTerm2 终端、Windows 上的 PowerShell 终端，以及选定的 Antigravity / Codex 项目。**Web 和 Electron 配置页统一使用 React + TypeScript + React Router + Zustand；本地 `npm run dev` 自动编译并热更新，不需要手动构建。不依赖 tmux 或 SSH 入站端口。
+**Electron Client 主动连接自己的 Server，手机或电脑可访问 Mac 上的 iTerm2 终端、Windows 上的 PowerShell 终端，以及选定的 Antigravity / Codex 项目。**Web 和 Electron 配置页统一使用 React + TypeScript + React Router + Zustand；本地 `pnpm run dev` 自动编译并热更新，不需要手动构建。不依赖 tmux 或 SSH 入站端口。
 
 ```text
 Mac:     iTerm2 ← Python API → Electron Client ─┐
@@ -58,23 +58,25 @@ Client 从插件安装目录的 `mcp_config.json` 连接本地 stdio MCP 服务�
 - Windows 同样支持 App 直连：Client 依次从 `CODEX_APP_PATH`、正在运行的 Codex/ChatGPT 进程、`%LOCALAPPDATA%\Programs\Codex` 等官网安装位置找到 App。Microsoft Store 版安装在受保护的 WindowsApps 目录，无法由 Client 带参数重启，会给出手动启动步骤；也可设置 `CODEX_APP_PATH`。调试入口文件默认在 `%APPDATA%\Codex`（或 `%APPDATA%\ChatGPT`、Store 版的包目录），找不到时可用 `CODEX_APP_DATA_DIR` 指定。旧共享后台诊断（Unix socket）不支持 Windows。
 - 新增 Agent 只需实现 `AgentHost` 并注册在 `client/agents/registry.ts`；中转按设备、Provider、会话隔离权限、请求和结果。详见 [架构](docs/architecture.md)、[Codex 接入研究与限制](docs/codex-integration.md)。
 
-开发模式直接读取源码：`npm run dev` 同时启动 Web、Server 和 Electron，不需要手动 build。线上统一执行 `npm run build`，一次生成 `dist/server/`（服务端 JS）、`dist/workspace/`（三个 Web 入口）和 `dist/public/`（样式、图片、沙箱及 PDF 资源）。Electron 单独用 `npm run build:client` 生成 `dist/desktop/`（页面和 preload）和 `dist/client/`（主进程与独立 Sidecar）。可安装的 DMG / EXE 见「[客户端安装包](docs/client-packaging.md)」。
+开发模式直接读取源码：`pnpm run dev` 同时启动 Web、Server 和 Electron，不需要手动 build。线上统一执行 `pnpm run build`，一次生成 `dist/server/`（服务端 JS）、`dist/workspace/`（三个 Web 入口）和 `dist/public/`（样式、图片、沙箱及 PDF 资源）。Electron 单独用 `pnpm run build:client` 生成 `dist/desktop/`（页面和 preload）和 `dist/client/`（主进程与独立 Sidecar）。可安装的 DMG / EXE 见「[客户端安装包](docs/client-packaging.md)」。
 
-**Git 提交源码、配置和 `package-lock.json`，不提交 `dist/` 和 `release/`。**Web / Server 产物可由服务器或 CI 从源码生成；客户端本地打包命令将 DMG / EXE 保存在本地 `release/`，不上传服务器。另保留手动触发的 GitHub Actions 打包工作流，全部平台构建成功后按 `package.json` 版本创建 Tag 和 GitHub Release，附上两个 DMG、Windows 安装 EXE 及校验和，安装包同时保留为 Actions artifacts。普通 `npm run server` / `npm run client` 使用发布产物，缺失时明确报错；更新 Web 产物后需要重启/重载 Server。
+**Git 提交源码、配置和 `pnpm-lock.yaml`，不提交 `dist/` 和 `release/`。**Web / Server 产物可由服务器或 CI 从源码生成；客户端本地打包命令将 DMG / ZIP / EXE 保存在本地 `release/`，不自动上传。正式版本通过独立的 `pnpm run release:r2` 命令发布到 R2，提供关于页、版本历史和签名自动更新；上传前同时执行 8 GB 容量与 10 版安装包保留限制，详见 [更新发布说明](docs/client-updates.md)。手动 GitHub Actions 仅提供构建 artifacts，不再发布 GitHub Release。普通 `pnpm run server` / `pnpm run client` 使用发布产物，缺失时明确报错；更新 Web 产物后需要重启/重载 Server。
 
 页面、导航、表单和生命周期由 React 管理，业务状态由 Zustand 管理，WebSocket 鉴权、重连和请求关联共用一个通道实现。时间线、模型菜单、队列、文件预览及插件沙箱保留为已类型化的 DOM 渲染适配器，由 React 挂载和销毁，只管理指定内容区域；旧页面脚本已移除。原样式继续复用，具体维护边界见 [架构](docs/architecture.md)。
 
 ## 本机开始
 
-Mac 需要 macOS、Node.js 22.13+、npm、Python 3.9+，以及支持 Python API 的 iTerm2。
+Mac 需要 macOS、Node.js 22.13+、pnpm 11.18.0、Python 3.9+，以及支持 Python API 的 iTerm2。
 
-Windows 需要 Windows 10 1809 及以上（ConPTY）、Node.js 22.13+ 和 npm，不需要 Python 或 iTerm2。终端依赖 `node-pty`，`npm ci` 会下载对应的预编译包；安装失败时 Client 的 Antigravity 和 Codex 仍可使用，新建 PowerShell 会提示无法加载 node-pty。命令在 PowerShell 中执行即可。
+Windows 需要 Windows 10 1809 及以上（ConPTY）、Node.js 22.13+ 和 pnpm 11.18.0，不需要 Python 或 iTerm2。终端依赖 `node-pty`，`pnpm install --frozen-lockfile` 会安装对应的预编译包；安装失败时 Client 的 Antigravity 和 Codex 仍可使用，新建 PowerShell 会提示无法加载 node-pty。命令在 PowerShell 中执行即可。
+
+项目通过 `packageManager` 固定 pnpm 版本，提交 `pnpm-lock.yaml` 和 `pnpm-workspace.yaml`。后者明确允许 `esbuild`、`node-pty` 和 `electron-winstaller` 执行必要的安装脚本；新增需要安装脚本的依赖时，先检查脚本，再用 `pnpm approve-builds` 更新许可配置。
 
 在项目根目录执行：
 
 ```bash
-npm ci
-npm run setup
+pnpm install --frozen-lockfile
+pnpm run setup
 ```
 
 `setup` 只创建配置并安装 Python 依赖（Windows 跳过 Python 部分），不启动服务：
@@ -88,7 +90,7 @@ Mac：打开 iTerm2 → **Settings → General → Magic → Enable Python API**
 本地开发用一个终端启动 Server（同时提供 Web）和 Client。先退出已打开的 Client，并在旧 Server 的终端按 Ctrl+C，然后执行：
 
 ```bash
-npm run dev
+pnpm run dev
 ```
 
 在浏览器打开 `http://127.0.0.1:8787`，保存源码即可更新，不需要执行 build：
@@ -100,18 +102,18 @@ npm run dev
 
 修改 `.env` 后，在运行开发命令的终端按 Ctrl+C 再运行一次。开发模式会提供源码，仅用于开发调试；线上运行普通 Server。
 
-单独开发时可以用 `npm run dev:server`（含 Web）或 `npm run dev:client`；后者可单独连接远程 Server。普通运行方式如下，构建仅在首次运行或更新源码后执行：
+单独开发时可以用 `pnpm run dev:server`（含 Web）或 `pnpm run dev:client`；后者可单独连接远程 Server。普通运行方式如下，构建仅在首次运行或更新源码后执行：
 
 ```bash
 # 终端 1：Server 同时提供 Web 页面和 WebSocket 中转
-npm run build
-npm run server
+pnpm run build
+pnpm run server
 ```
 
 ```bash
 # 终端 2：Electron Client
-npm run build:client
-npm run client
+pnpm run build:client
+pnpm run client
 ```
 
 Client 默认读取 `.env` 中的 Server 地址和 `CLIENT_TOKEN`。点击“连接 Server”，然后允许 iTerm2 / macOS 出现的本机控制授权（Windows 没有这一步，可在「终端」页点「新建 PowerShell」）。连接成功后 Client 会显示本机会话数量。
@@ -156,14 +158,14 @@ Windows Client (设备 ID 987 654 321 + 密码) ─┼── Server ── Web�
 
 ```bash
 # 跳过 Electron 二进制下载，但保留 Vite 等构建依赖
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev
-npm run build
-npm run setup:server
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile
+pnpm run build
+pnpm run setup:server
 # 服务器尚未安装 PM2 时执行
-npm install -g pm2
+pnpm add -g pm2
 ```
 
-也可由 CI 执行相同安装/构建步骤，并运行 `npm run test:release` 检查产物。部署时携带 `dist/server/`、`dist/workspace/`、`dist/public/`、`package.json`、`package-lock.json` 和 `ecosystem.config.cjs`，保持目录结构；服务器执行 `npm ci --omit=dev`，并单独配置 `.env`。这种部署方式不需要业务 TS 源码、Vite 或 TS 加载器；运行依赖仍需安装。首次 `.env` 可在源码 checkout 中执行 `npm run setup:server` 生成，再安全放入部署目录，不进入 Git 或公共发布包。
+也可由 CI 执行相同安装/构建步骤，并运行 `pnpm run test:release` 检查产物。部署时携带 `dist/server/`、`dist/workspace/`、`dist/public/`、`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml` 和 `ecosystem.config.cjs`，保持目录结构；服务器执行 `pnpm install --prod --frozen-lockfile`，并单独配置 `.env`。这种部署方式不需要业务 TS 源码、Vite 或 TS 加载器；运行依赖仍需安装。首次 `.env` 可在源码 checkout 中执行 `pnpm run setup:server` 生成，再安全放入部署目录，不进入 Git 或公共发布包。
 
 构建产物传输不需要把 `dist` 提交回 Git。不要在构建前省略 devDependencies；Vite、TypeScript 和 esbuild 等工具位于其中。
 
@@ -182,7 +184,7 @@ pm2 start ecosystem.config.cjs
 pm2 save
 ```
 
-PM2 和 `npm run server` 都运行 `dist/server/index.mjs`。PM2 固定使用项目目录作为工作目录，每次启动都通过 Node 的 `--env-file=.env` 加载密钥、端口等配置，不把密钥写入 PM2 配置文件。进程环境中的同名变量优先于 `.env`；建议仅在 `.env` 管理这些变量，避免旧环境覆盖修改后的值。
+PM2 和 `pnpm run server` 都运行 `dist/server/index.mjs`。PM2 固定使用项目目录作为工作目录，每次启动都通过 Node 的 `--env-file=.env` 加载密钥、端口等配置，不把密钥写入 PM2 配置文件。进程环境中的同名变量优先于 `.env`；建议仅在 `.env` 管理这些变量，避免旧环境覆盖修改后的值。
 
 Server 的设备连接、Web 页面的设备授权和输入控制权保存在内存中（设备 ID 登记写入 `SERVER_DATA_DIR`），因此使用 **单实例 cluster 模式（`instances: 1`）**，通过 `wait_ready` 支持 `pm2 reload` 优雅重载；在未引入外部共享存储前，不要将实例数增加到 1 以上。配置启用崩溃自动重启、3 秒重启间隔、256 MiB 内存重启阈值，连续 10 次未稳定运行 10 秒则停止重试；关闭文件监听，并留出 5 秒退出时间。日志使用 PM2 默认目录，附带时间戳。
 
@@ -193,8 +195,8 @@ pm2 status remote-ssh-server
 pm2 logs remote-ssh-server --lines 100
 # 更新源码后，先重新安装依赖并构建，再重载
 git pull --ff-only
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev
-npm run build
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile
+pnpm run build
 # 仅修改 .env 或 PM2 配置时，直接重载即可
 # 首次从旧 server/index.ts 入口或 fork 模式迁移：先 delete，再 start 新配置
 # pm2 delete remote-ssh-server && pm2 start ecosystem.config.cjs
@@ -214,12 +216,12 @@ pm2 stop remote-ssh-server
 ## 验证
 
 ```bash
-npm run check
+pnpm run check
 ```
 
 包含 TypeScript 严格类型检查、ESLint、Node 原生测试和 Python unittest（仅 Mac 且已有 `.venv` 时运行，其他系统跳过）。测试覆盖：设备 ID 唯一性与冲突登记、密码校验与修改撤销、错误次数锁定、设备间目录隔离、远程浏览器列表、断开与禁止重连、拉黑与指纹匹配、Origin 校验、输入锁、跨设备路由、断线不重放、背压、屏幕大小限制、中文输入与 iTerm2 广播隔离、PowerShell 会话的屏幕/历史/新建关闭与 Server 重连后保留、Windows 路径与 Codex App 定位；另有 React 实际挂载交互测试、与迁移前 HTML 的结构对照、路由卸载清理、终端输入确认、Antigravity 实时历史/队列、桌面共享选择和 IPC 来源校验。
 
-测试使用内存连接、模拟 DOM、mock 的 iTerm2 API 和模拟的 PowerShell 进程，不监听端口、不启动前后端 / Electron，也不向本机终端执行命令。`check` 不含构建。显式构建后可运行 `npm run test:release`：把产物搬到无源码、无开发依赖的临时目录，用原生 Node 加载服务端入口并检查页面、资源、鉴权和沙箱 CSP；监听被替换为测试桩，不开放端口。结构和事件测试不能验证真实布局像素、手机软键盘或系统授权；真实 iTerm2 / PowerShell (ConPTY) / Antigravity、Electron 和跨网络链路仍需实际联调。
+测试使用内存连接、模拟 DOM、mock 的 iTerm2 API 和模拟的 PowerShell 进程，不监听端口、不启动前后端 / Electron，也不向本机终端执行命令。`check` 不含构建。显式构建后可运行 `pnpm run test:release`：把产物搬到无源码、无开发依赖的临时目录，用原生 Node 加载服务端入口并检查页面、资源、鉴权和沙箱 CSP；监听被替换为测试桩，不开放端口。结构和事件测试不能验证真实布局像素、手机软键盘或系统授权；真实 iTerm2 / PowerShell (ConPTY) / Antigravity、Electron 和跨网络链路仍需实际联调。
 
 ## 目录
 

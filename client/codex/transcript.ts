@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import type { CodexFileChangeSummary } from '../../shared/codex.ts';
+import type { CodexFileChangeSummary, CodexQuestionAnswer } from '../../shared/codex.ts';
 import { samePath, type HistoryRow } from '../storage/jsonl.ts';
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -103,12 +103,86 @@ function parseFileChanges(rawChanges: unknown, cwd?: string): CodexFileChangeSum
   return changes;
 }
 
+function parseRequestUserInputCall(payload: Record<string, unknown>, offset: number, at: number): HistoryRow | null {
+  if (payload.type !== 'function_call' || payload.name !== 'request_user_input' || typeof payload.arguments !== 'string') return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(payload.arguments); } catch { return null; }
+  const args = record(parsed);
+  if (!args || !Array.isArray(args.questions)) return null;
+  const qa: CodexQuestionAnswer[] = [];
+  for (const rawQ of args.questions.slice(0, 20)) {
+    const q = record(rawQ);
+    if (!q || typeof q.question !== 'string' || !q.question.trim()) continue;
+    const options = Array.isArray(q.options)
+      ? q.options.map(record).filter((o): o is Record<string, unknown> => Boolean(o && typeof o.label === 'string')).map(o => ({
+        label: String(o.label).slice(0, 2000),
+        ...(typeof o.description === 'string' && o.description && { description: o.description.slice(0, 2000) }),
+      }))
+      : undefined;
+    qa.push({
+      ...(typeof q.id === 'string' && q.id && { id: q.id.slice(0, 200) }),
+      ...(typeof q.header === 'string' && q.header && { header: q.header.slice(0, 200) }),
+      question: q.question.slice(0, 8000),
+      ...(options?.length && { options }),
+    });
+  }
+  if (!qa.length) return null;
+  const meta = record(payload.internal_chat_message_metadata_passthrough);
+  const turnId = typeof meta?.turn_id === 'string' && meta.turn_id ? meta.turn_id.slice(0, 200) : undefined;
+  const callId = typeof payload.call_id === 'string' ? payload.call_id.slice(0, 200) : typeof payload.id === 'string' ? payload.id.slice(0, 200) : '';
+  return {
+    offset,
+    role: '提问',
+    kind: 'userInput',
+    text: qa.map(q => q.question).join('\n').slice(0, 4000),
+    qa,
+    ...(callId && { callId }),
+    ...(turnId && { turnId }),
+    ...(Number.isFinite(at) && { at }),
+  };
+}
+
+function parseRequestUserInputOutput(payload: Record<string, unknown>, offset: number, at: number): HistoryRow | null {
+  if (payload.type !== 'function_call_output' || typeof payload.output !== 'string' || !payload.output.includes('"answers"')) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(payload.output); } catch { return null; }
+  const obj = record(parsed), rawAnswers = record(obj?.answers);
+  if (!rawAnswers) return null;
+  const answers: Record<string, string[]> = {};
+  for (const [key, val] of Object.entries(rawAnswers).slice(0, 20)) {
+    const entry = record(val);
+    if (entry && Array.isArray(entry.answers)) {
+      answers[key.slice(0, 200)] = entry.answers.filter((a): a is string => typeof a === 'string').map(a => a.slice(0, 8000));
+    } else if (Array.isArray(val)) {
+      answers[key.slice(0, 200)] = val.filter((a): a is string => typeof a === 'string').map(a => a.slice(0, 8000));
+    }
+  }
+  if (!Object.keys(answers).length) return null;
+  const meta = record(payload.internal_chat_message_metadata_passthrough);
+  const turnId = typeof meta?.turn_id === 'string' && meta.turn_id ? meta.turn_id.slice(0, 200) : undefined;
+  const callId = typeof payload.call_id === 'string' ? payload.call_id.slice(0, 200) : '';
+  return {
+    offset,
+    role: '回答',
+    kind: 'userInputAnswer',
+    text: '',
+    answers,
+    ...(callId && { callId }),
+    ...(turnId && { turnId }),
+    ...(Number.isFinite(at) && { at }),
+  };
+}
+
 // Only user-visible events are exported. response_item/turn_context/session_meta
 // can contain injected instructions, encrypted reasoning and account metadata.
 export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'paginated' = 'paginated', cwd?: string): HistoryRow | null {
   const event = record(value), payload = record(event?.payload);
-  if (event?.type !== 'event_msg' || !payload) return null;
+  if (!event || !payload) return null;
   const at = typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : NaN;
+  if (mode === 'paginated' && event.type === 'response_item') {
+    return parseRequestUserInputCall(payload, offset, at) || parseRequestUserInputOutput(payload, offset, at);
+  }
+  if (event.type !== 'event_msg') return null;
   const turnId = mode === 'paginated' && typeof payload.turn_id === 'string' && payload.turn_id ? payload.turn_id.slice(0, 200) : undefined;
   let role = '', text = '', phase: 'commentary' | 'final_answer' | undefined;
   if (mode === 'legacy' && payload.type === 'user_message' && typeof payload.message === 'string') { role = '你'; text = payload.message; }
@@ -141,8 +215,16 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
     } else if (item.type === 'CommandExecution') {
       role = '命令';
       text = [item.command, item.aggregated_output].filter(v => typeof v === 'string').join('\n');
-    } else if (item.type === 'Plan' && typeof item.text === 'string') { role = '计划'; text = item.text; }
-    else if (item.type === 'ContextCompaction') { role = '系统'; text = '上下文已自动压缩'; }
+    } else if (item.type === 'Plan' && typeof item.text === 'string') {
+      return {
+        offset,
+        role: '计划',
+        kind: 'plan',
+        text: item.text.length > 64_000 ? item.text.slice(0, 64_000) + '\n[内容过长，请在 Codex 桌面端查看完整记录]' : item.text,
+        ...(turnId && { turnId }),
+        ...(Number.isFinite(at) && { at }),
+      };
+    } else if (item.type === 'ContextCompaction') { role = '系统'; text = '上下文已自动压缩'; }
   }
   if (!role || !text) return null;
   return {

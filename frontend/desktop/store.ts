@@ -105,7 +105,7 @@ export function createDesktop(api: DesktopApi) {
     } finally { if (gen === generation) store.setState({ accessSaving: null }); }
   };
   return {
-    store, report, toast, readSessions, readCodexSharedMode, readPassword,
+    api, store, report, toast, readSessions, readCodexSharedMode, readPassword,
     kickWeb(browserId: string, minutes: number) {
       return changeAccess(browserId, () => api.kickWeb(browserId, minutes), minutes ? `已断开，${minutes} 分钟内不能重新连接` : '已断开，对方可重新进入');
     },

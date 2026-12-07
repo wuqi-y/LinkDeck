@@ -2,6 +2,7 @@ import type { Configuration } from 'electron-builder';
 import { join, resolve } from 'node:path';
 import { verifyMacSignature } from './macos-signing.ts';
 import { capture, run } from './package-utils.ts';
+import { verifyPythonRuntime } from './package-python.ts';
 
 export type PackagePlatform = 'mac' | 'win';
 export type PackageArch = 'x64' | 'arm64';
@@ -17,16 +18,22 @@ export function electronConfig({ platform, arch, staging, electronVersion, signi
     // directory dependency search from pulling the checkout's node_modules in.
     files: ['dist/**', 'web/logo.png', 'package.json', ...(platform === 'mac' ? ['!node_modules/**'] : [])],
     asar: true, asarUnpack: ['node_modules/node-pty/**'],
+    // Keep an English fallback plus both Chinese locales for native Chromium UI.
+    electronLanguages: ['en-US', 'zh-CN', 'zh-TW'],
+    compression: 'maximum',
     // node-pty 1.1.0 ships Node-API binaries. We copy and verify only the target
     // Windows prebuild; rebuilding on macOS would replace it with the host ABI.
     npmRebuild: false,
-    // Installers are local artifacts; no update or upload provider is configured.
+    // Runtime downloads use the signed R2 index; builds never publish implicitly.
     publish: null,
     extraResources: [{ from: resolve('dist/client/agy-sidecar.mjs'), to: 'agy-sidecar.mjs' },
+      { from: resolve('electron/update-public-key.pem'), to: 'updates/public-key.pem' },
+      ...(platform === 'win' ? [{ from: resolve('electron/app-update.yml'), to: 'app-update.yml' }] : []),
+      ...(platform === 'mac' ? [{ from: resolve('client/update/mac-install.sh'), to: 'updates/mac-install.sh' }] : []),
       ...(platform === 'mac' ? [{ from: join(staging, 'bridge'), to: 'bridge' }] : [])],
     forceCodeSigning: signing?.stable ?? false,
     mac: {
-      target: ['dmg'], artifactName: '${productName}-${version}-macos-${arch}.${ext}',
+      target: ['dmg', 'zip'], artifactName: '${productName}-${version}-macos-${arch}.${ext}',
       icon: resolve('web/logo.png'), category: 'public.app-category.developer-tools',
       identity: signing ? signing.identity : '-', hardenedRuntime: signing?.stable ?? false,
       gatekeeperAssess: false, notarize: false,
@@ -40,13 +47,28 @@ export function electronConfig({ platform, arch, staging, electronVersion, signi
         NSDownloadsFolderUsageDescription: 'LinkDeck 需要访问您选择共享的下载文件。',
       },
     },
-    dmg: { sign: false },
+    // R2 publishes complete files with its own signed index; DMG blockmaps are unused.
+    dmg: { sign: false, format: 'UDBZ', writeUpdateInfo: false },
     win: { target: ['nsis'], icon: resolve('web/logo.png'), artifactName: '${productName}-${version}-windows-${arch}-setup.${ext}' },
     nsis: { oneClick: false, allowToChangeInstallationDirectory: true, perMachine: false,
+      // The updater deliberately uses full downloads; retain compact solid archives.
+      differentialPackage: false,
       createDesktopShortcut: true, createStartMenuShortcut: true, shortcutName: 'LinkDeck',
       // An installer must not start a network-connected client as a side effect.
       runAfterFinish: false, deleteAppDataOnUninstall: false },
     afterPack: async context => {
+      if (context.electronPlatformName === 'darwin') {
+        for (const target of context.targets) {
+          if (target.name !== 'zip') continue;
+          // electron-builder 26 hardcodes ZIP update info with no config switch.
+          // Guard its internal flag so an upgrade cannot silently re-enable blockmaps.
+          if (!('isWriteUpdateInfo' in target) || typeof target.isWriteUpdateInfo !== 'boolean') {
+            throw new Error('electron-builder ZIP 接口已变化，无法关闭 blockmap；请检查打包配置');
+          }
+          target.isWriteUpdateInfo = false;
+        }
+        return;
+      }
       if (context.electronPlatformName !== 'win32' || process.platform !== 'win32') return;
       const native = join(context.appOutDir, 'resources/app.asar.unpacked/node_modules/node-pty/prebuilds/win32-x64');
       // Run only Electron's Node mode: validate native loading without a window,
@@ -65,7 +87,7 @@ export function electronConfig({ platform, arch, staging, electronVersion, signi
       for (const binary of [join(app, 'Contents/MacOS/LinkDeck'), python]) {
         run('/usr/bin/lipo', [binary, '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64']);
       }
-      if (arch === process.arch) run(python, ['-I', '-B', '-c', 'import iterm2, google.protobuf, websockets; print("安装包内 Python 依赖校验通过")']);
+      if (arch === process.arch) verifyPythonRuntime(join(app, 'Contents/Resources/bridge'));
     },
   };
 }

@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import { rendererUsageExpression } from '../client/agy/usage.ts';
 import { AgyHost } from '../client/agy/host.ts';
 import { checkAgyCall } from '../shared/agy.ts';
-import { resetLabel, usagePanel } from '../frontend/renderers/agy-usage.ts';
+import { resetLabel, selectModelQuota, usagePanel } from '../frontend/renderers/agy-usage.ts';
+import { roundedRectPath } from '../frontend/antigravity/ComposerQuotaBorder.tsx';
 import { modelPicker } from '../frontend/renderers/agy-models.ts';
 import { menuDom } from './helpers/menu-dom.mjs';
 
@@ -147,4 +148,70 @@ test('native refresh failures remain visible alongside the cached balance', asyn
   await panel.open();
   assert.match(menu.textContent, /0% 剩余/);
   assert.match(menu.textContent, /用量同步失败：App 离线/);
+});
+
+test('selectModelQuota maps model families to quota groups and clamps fractions', () => {
+  const usage = {
+    updatedAt: now,
+    plan: 'Google AI Pro',
+    groups: [
+      {
+        name: 'Gemini Models',
+        buckets: [
+          { name: 'weekly', window: 'weekly', remaining: 0.7, resetAt: now + 3600_000 },
+          { name: '5h', window: '5h', remaining: 0.67, resetAt: now + 1800_000 },
+        ],
+      },
+      {
+        name: 'Claude and GPT models',
+        buckets: [
+          { name: 'weekly', window: 'weekly', remaining: 1.5, resetAt: null },
+          { name: '5h', window: '5h', remaining: -0.2, resetAt: null },
+        ],
+      },
+    ],
+  };
+
+  assert.deepEqual(selectModelQuota(usage, { id: 'orch-neon', family: 'Orchestrator', variant: 'Neon' }), {
+    groupName: 'Gemini 模型',
+    weekly: 0.7,
+    fiveHour: 0.67,
+  });
+  assert.deepEqual(selectModelQuota(usage, { id: 'gemini-neon', family: 'Gemini Neon', variant: 'High' }), {
+    groupName: 'Gemini 模型',
+    weekly: 0.7,
+    fiveHour: 0.67,
+  });
+  assert.deepEqual(selectModelQuota(usage, { id: 'claude-sonnet', family: 'Claude Sonnet 4', variant: '' }), {
+    groupName: 'Claude 和 GPT 模型',
+    weekly: 1,
+    fiveHour: 0,
+  });
+  assert.deepEqual(selectModelQuota(usage, { id: 'gpt-5', family: 'GPT', variant: 'High' }), {
+    groupName: 'Claude 和 GPT 模型',
+    weekly: 1,
+    fiveHour: 0,
+  });
+  assert.deepEqual(selectModelQuota(usage, null), {
+    groupName: 'Gemini 模型',
+    weekly: 0.7,
+    fiveHour: 0.67,
+  });
+  assert.equal(selectModelQuota({ updatedAt: now, plan: '', groups: [] }, null), null);
+  assert.equal(selectModelQuota({
+    updatedAt: now,
+    plan: '',
+    groups: [{ name: 'Gemini Models', buckets: [{ name: 'weekly', window: 'weekly', remaining: null, resetAt: null }] }],
+  }, null), null);
+});
+
+test('roundedRectPath builds an open counter-clockwise SVG path from top-left with clamped radius', () => {
+  const normal = roundedRectPath(1, 1, 300, 80, 17);
+  assert.equal(normal.startsWith('M 18 1 A 17 17 0 0 0 1 18'), true);
+  assert.equal(normal.endsWith('H 18'), true);
+  assert.equal(normal.includes('Z'), false);
+
+  const clamped = roundedRectPath(4.75, 4.75, 10, 8, 13.25);
+  assert.equal(clamped.startsWith('M 8.75 4.75 A 4 4 0 0 0 4.75 8.75'), true);
+  assert.equal(clamped.endsWith('H 8.75'), true);
 });

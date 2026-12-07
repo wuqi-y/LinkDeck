@@ -1,4 +1,4 @@
-import type { ConversationRow, DisplayCall, PlanItem } from '../../shared/conversation.ts';
+import type { AskQuestionEntry, AskQuestionOption, ConversationRow, DisplayCall, PlanItem } from '../../shared/conversation.ts';
 import type { ToolCall, TranscriptRecord } from './types.ts';
 // Publish visible conversation and execution details. Planner thinking, editor
 // context and system instructions are not part of the displayed conversation.
@@ -28,6 +28,44 @@ export function parsePlan(value: unknown): PlanItem[] | undefined {
   return plan.length ? plan : undefined;
 }
 
+export function parseAskQuestions(value: unknown): AskQuestionEntry[] | undefined {
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); }
+    catch (error) { if (error instanceof SyntaxError) return; throw error; }
+  }
+  if (!Array.isArray(value)) return;
+  const entries: AskQuestionEntry[] = [];
+  for (const raw of value.slice(0, 20)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    if (typeof entry.question !== 'string' || !entry.question.trim()) continue;
+    const rawOptions = Array.isArray(entry.options) ? entry.options : [];
+    const options: AskQuestionOption[] = rawOptions.slice(0, 50).flatMap((opt, idx) => {
+      if (typeof opt === 'string') return [{ id: opt, text: excerpt(opt, 2000) }];
+      if (opt && typeof opt === 'object' && !Array.isArray(opt)) {
+        const o = opt as Record<string, unknown>;
+        const text = typeof o.text === 'string' ? o.text : typeof o.label === 'string' ? o.label : '';
+        if (!text) return [];
+        const id = typeof o.id === 'string' && o.id ? o.id : String(idx);
+        return [{ id: id.slice(0, 500), text: excerpt(text, 2000) }];
+      }
+      return [];
+    });
+    const selectedOptionIds = Array.isArray(entry.selectedOptionIds)
+      ? entry.selectedOptionIds.filter((v): v is string => typeof v === 'string').slice(0, 50).map(v => v.slice(0, 500))
+      : undefined;
+    entries.push({
+      question: excerpt(entry.question.trim(), 8000),
+      options,
+      ...(entry.isMultiSelect === true && { isMultiSelect: true }),
+      ...(selectedOptionIds?.length && { selectedOptionIds }),
+      ...(typeof entry.writeInResponse === 'string' && entry.writeInResponse && { writeInResponse: excerpt(entry.writeInResponse, 16000) }),
+      ...(entry.skipped === true && { skipped: true }),
+    });
+  }
+  return entries.length ? entries : undefined;
+}
+
 // This allowlist is shared by saved transcripts and live trajectory projections.
 // Tool arguments also contain prompts, credentials and file bodies, so never forward them whole.
 export function displayCall(tool: ToolCall, args = tool.args): DisplayCall {
@@ -36,13 +74,15 @@ export function displayCall(tool: ToolCall, args = tool.args): DisplayCall {
   const path = argument(args, 'Path');
   const plan = name === 'update_steps' ? parsePlan(args?.steps) : undefined;
   const focus = name === 'update_focus' ? argument(args, 'focus') : '';
+  const questions = name === 'ask_question' ? parseAskQuestions(args?.questions) : undefined;
   return {
     name,
-    title: excerpt(argument(args, 'toolSummary') || path.split(/[\\/]/).pop() || name, 220),
+    title: excerpt(argument(args, 'toolSummary') || path.split(/[\\/]/).pop() || (questions ? `${questions.length} 个问题` : name), 220),
     ...(command && { command: excerpt(command, 16384) }),
     ...(path && { path: excerpt(path, 4096) }),
     ...(plan && { plan }),
     ...(focus && { focus: excerpt(focus, 1000) }),
+    ...(questions && { questions }),
   };
 }
 

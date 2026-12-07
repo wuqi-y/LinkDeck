@@ -36,8 +36,8 @@ for (const arch of target.arches) {
     for (const file of ['package.json', 'LICENSE', 'lib', `prebuilds/win32-${arch}`]) {
       await cp(join(pty, file), join(destination, file), { recursive: true, filter: file => !/\.(?:map|pdb)$|\.test\.js$/.test(file) });
     }
-    // node-addon-api is a declared dependency of node-pty (headers only at runtime).
-    const napi = dirname(require.resolve('node-addon-api/package.json'));
+    // Resolve this transitive dependency from node-pty so pnpm's isolated layout works.
+    const napi = dirname(createRequire(join(pty, 'package.json')).resolve('node-addon-api/package.json'));
     await cp(napi, join(app, 'node_modules/node-addon-api'), { recursive: true });
     for (const file of ['conpty.node', 'conpty_console_list.node', 'pty.node', 'conpty/conpty.dll', 'conpty/OpenConsole.exe']) {
       const binary = await readFile(join(destination, `prebuilds/win32-${arch}`, file));
@@ -49,14 +49,12 @@ for (const arch of target.arches) {
   } else await preparePython(join(staging, 'bridge'), arch);
   await writeFile(join(app, 'package.json'), JSON.stringify({ name: 'linkdeck', productName: 'LinkDeck', version: metadata.version,
     description: metadata.description, author: 'LinkDeck', private: true, type: 'module', main: 'dist/client/main.mjs', dependencies }, null, 2) + '\n');
-  let config = electronConfig({ platform: target.platform, arch, staging, electronVersion: metadata.devDependencies.electron, signing });
-  // Reuse the installed runtime only for the exact platform/CPU; other builds download theirs.
-  if ((target.platform === 'mac' ? 'darwin' : 'win32') === process.platform && arch === process.arch) {
-    config = { ...config, electronDist: join(dirname(require.resolve('electron/package.json')), 'dist') };
-  }
+  // Electron downloads its development runtime lazily; clean installs have no dist.
+  // Let the builder fetch/cache the pinned version for each target architecture.
+  const config = electronConfig({ platform: target.platform, arch, staging, electronVersion: metadata.devDependencies.electron, signing });
   const platform = target.platform === 'mac' ? Platform.MAC : Platform.WINDOWS;
   // Keep publishing disabled even if the shell has CI or release credentials.
   const artifacts = await build({ projectDir: root, config, publish: 'never',
-    targets: platform.createTarget([target.directory ? 'dir' : target.platform === 'mac' ? 'dmg' : 'nsis'], arch === 'x64' ? Arch.x64 : Arch.arm64) });
+    targets: platform.createTarget(target.directory ? ['dir'] : target.platform === 'mac' ? ['dmg', 'zip'] : ['nsis'], arch === 'x64' ? Arch.x64 : Arch.arm64) });
   for (const artifact of artifacts) console.log(`已生成：${artifact}`);
 }

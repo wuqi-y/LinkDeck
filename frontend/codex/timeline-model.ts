@@ -20,6 +20,10 @@ export interface TurnFileEdit {
   diff: string;
 }
 
+export function stripCitationTokens(text: string): string {
+  return text.replace(/\s*\uE200[^\uE201]*\uE201/g, '');
+}
+
 export interface TurnView {
   id: string;
   /** Leading user messages. */
@@ -27,6 +31,7 @@ export interface TurnView {
   /** Everything between the user's message and the final answer, grouped. */
   work: Entry[];
   final: CodexMessage | null;
+  plan: CodexMessage | null;
   edits: TurnFileEdit[];
   running: boolean;
   stopped: boolean;
@@ -40,7 +45,7 @@ export interface TurnView {
 
 const legacyKinds: Record<string, CodexItemKind> = {
   你: 'user', user: 'user', 思考: 'reasoning', 文件修改: 'fileChange', 命令: 'command', 终端: 'command',
-  计划: 'plan', 工具: 'tool', 系统: 'compaction', 搜索: 'webSearch', 图像: 'imageView',
+  计划: 'plan', 工具: 'tool', 系统: 'compaction', 搜索: 'webSearch', 图像: 'imageView', 提问: 'userInput', 回答: 'userInputAnswer',
 };
 export function rowKind(row: CodexMessage): CodexItemKind {
   return row.kind || legacyKinds[row.role] || 'assistant';
@@ -67,8 +72,30 @@ function visible(row: CodexMessage) {
   const kind = rowKind(row);
   // A streaming thought feeds the live status; a finished one folds behind "已思考".
   if (kind === 'reasoning') return running(row) || Boolean(row.text.trim());
+  if (kind === 'userInput') return Boolean(row.qa?.length);
+  if (kind === 'userInputAnswer') return false;
   if (kind === 'assistant' || kind === 'user') return Boolean(row.text.trim()) || Boolean(row.images?.length);
   return true;
+}
+
+function pairUserInputs(rows: CodexMessage[]): CodexMessage[] {
+  const answerMap = new Map<string, Record<string, string[]>>();
+  for (const row of rows) {
+    if (rowKind(row) === 'userInputAnswer' && row.callId && row.answers) {
+      answerMap.set(row.callId, row.answers);
+    }
+  }
+  return rows.map(row => {
+    if (rowKind(row) !== 'userInput' || !row.qa?.length) return row;
+    const answers = row.callId ? answerMap.get(row.callId) : undefined;
+    const qa = row.qa.map((item, idx) => {
+      const vals = item.id && answers?.[item.id] ? answers[item.id] : answers ? Object.values(answers)[idx] : undefined;
+      const answer = vals?.filter(Boolean).join('、') || item.answer;
+      return answer ? { ...item, answer } : item;
+    });
+    const answered = Boolean(answers) || qa.some(item => Boolean(item.answer));
+    return { ...row, qa, status: answered ? 'completed' : 'inProgress' };
+  });
 }
 function segment(rows: CodexMessage[]) {
   const turns: { id: string; rows: CodexMessage[] }[] = [];
@@ -177,7 +204,7 @@ export function summarizeTurnEdits(rows: CodexMessage[]): TurnFileEdit[] {
 }
 
 export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, lastTurn?: CodexTurnInfo | null): TurnView[] {
-  return segment(rows.filter(visible)).map(({ id, rows: allRows }) => {
+  return segment(pairUserInputs(rows).filter(visible)).map(({ id, rows: allRows }) => {
     const active = Boolean(activeTurnId) && id === activeTurnId;
     const latest = allRows.at(-1);
     const thinking = active && latest && rowKind(latest) === 'reasoning' ? reasoningHeading(latest.text) : null;
@@ -187,7 +214,8 @@ export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, la
     while (lead < turnRows.length && rowKind(turnRows[lead]) === 'user') lead++;
     const rest = turnRows.slice(lead);
     const final = finalAnswer(rest, active);
-    const work = final ? rest.slice(0, -1) : rest;
+    const plan = [...allRows].reverse().find(r => rowKind(r) === 'plan' && r.text.trim()) ?? null;
+    const workRows = (final ? rest.slice(0, -1) : rest).filter(r => r !== plan);
     const info = lastTurn?.id === id ? lastTurn : undefined;
     const stopped = info?.status === 'interrupted';
     const starts = allRows.map(r => r.startedAt ?? r.completedAt).filter((v): v is number => typeof v === 'number');
@@ -195,8 +223,8 @@ export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, la
     const startedAt = info?.startedAt ?? (starts.length ? Math.min(...starts) : undefined);
     const completedAt = active ? undefined : info?.completedAt ?? (ends.length ? Math.max(...ends) : undefined);
     return {
-      id, lead: turnRows.slice(0, lead), work: groupEntries(work), final, edits: summarizeTurnEdits(allRows), running: active, stopped,
-      folded: Boolean(final) && !stopped && work.length > 0, thinking,
+      id, lead: turnRows.slice(0, lead), work: groupEntries(workRows), final, plan, edits: summarizeTurnEdits(allRows), running: active, stopped,
+      folded: Boolean(final) && !stopped && workRows.length > 0, thinking,
       ...(startedAt !== undefined && { startedAt }),
       ...(completedAt !== undefined && { completedAt }),
     };

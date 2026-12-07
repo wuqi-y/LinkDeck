@@ -24,6 +24,6 @@ export async function workspaceAssets(root = new URL(typeof __SERVER_BUILD__ !==
     }
   };
   await visit(root, '', entries);
-  if (!assets.has('/workspace/index.html')) throw new Error('Agent 前端产物不完整，请执行 npm run build');
+  if (!assets.has('/workspace/index.html')) throw new Error('Agent 前端产物不完整，请执行 pnpm run build');
   return assets;
 }

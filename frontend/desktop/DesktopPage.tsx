@@ -9,6 +9,7 @@ import { readPreference, replayAnimation, writePreference } from '../ui/preferen
 import type { TerminalSession } from '../../shared/terminal.ts';
 import { formatDeviceId } from '../../shared/device-auth.ts';
 import { BlockList, WebList } from './AccessPanel.tsx';
+import { AboutPanel } from './AboutPanel.tsx';
 const BUILTIN_AGENTS = ['antigravity', 'codex'] as const;
 type AgentProviderId = (typeof BUILTIN_AGENTS)[number];
 const names: Record<string, string> = { offline: '未连接', connecting: '连接中', online: '已连接', ready: '已连接', error: '连接失败' };
@@ -19,6 +20,7 @@ const workspaceMeta = (term: string, win: boolean): Record<string, [string, stri
   terminal: [`${term} 会话`, win ? '由客户端托管的 PowerShell，可在本机或网页新建与关闭' : '实时同步本机终端窗口、标签页与分屏'],
   access: ['远程访问', '查看正在使用本机的浏览器，断开或禁止访问'],
   connection: ['连接设置', '配置中转服务地址、本机名称与客户端密钥'],
+  about: ['关于 LinkDeck', '版本信息与软件更新'],
 });
 const pill = (value: string) => ['ready', 'online'].includes(value) ? 'online' : ['connecting', 'error'].includes(value) ? value : '';
 function hostPlatform() {
@@ -45,7 +47,7 @@ const checkIcon = <svg className="icon" viewBox="0 0 24 24"><polyline points="20
 export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const [client] = useState(() => supplied || createDesktop(window.remoteClient));
   const s = useStore(client.store), navigate = useNavigate(), location = useLocation();
-  const tab = ['agent', 'terminal', 'access', 'connection'].includes(location.pathname.slice(1)) ? location.pathname.slice(1) : 'overview';
+  const tab = ['agent', 'terminal', 'access', 'connection', 'about'].includes(location.pathname.slice(1)) ? location.pathname.slice(1) : 'overview';
   const [activeAgent, setActiveAgent] = useState<AgentProviderId>('antigravity');
   const [theme, setTheme] = useState(() => readPreference('remote-ssh-client-theme', 'dark'));
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(() => readDesktopSidebarWidth());
@@ -55,11 +57,21 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const [showToken, setShowToken] = useState(false), [query, setQuery] = useState(''), [copied, setCopied] = useState('');
   const [leaving, setLeaving] = useState(false), search = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
+  const focusCodexDirect = useRef(false);
+  const prevCodexBroken = useRef(false);
   const [platform] = useState(hostPlatform), mac = platform === 'darwin';
   const win = platform === 'win32', term = win ? 'PowerShell' : 'iTerm2';
   const platformName = mac ? 'Mac' : win ? 'Windows' : 'Linux', mod = mac ? '⌘' : 'Ctrl+';
   useEffect(() => { document.documentElement.dataset.platform = platform; document.title = `LinkDeck · ${platformName} 桥接端`; }, [platform, platformName]);
   useLayoutEffect(() => { if (tab === 'terminal' && focusSearch.current) { focusSearch.current = false; search.current?.focus(); search.current?.select(); } }, [tab]);
+  useLayoutEffect(() => {
+    if (tab === 'agent' && activeAgent === 'codex' && focusCodexDirect.current) {
+      focusCodexDirect.current = false;
+      const target = document.getElementById('codex-connect-backend') as HTMLButtonElement | null;
+      target?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      if (target && !target.disabled) target.focus();
+    }
+  }, [tab, activeAgent]);
   useEffect(() => {
     void client.start();
     const refresh = () => { void client.readSessions(); void client.readCodexSharedMode(); };
@@ -87,7 +99,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void client.connect(); }
       else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); commitCollapsed(value => !value); }
       else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); if (tab === 'terminal') { search.current?.focus(); search.current?.select(); } else { focusSearch.current = true; navigate('/terminal'); } }
-      else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && ['1', '2', '3', '4', '5'].includes(event.key)) { event.preventDefault(); navigate(['/overview', '/agent', '/terminal', '/access', '/connection'][Number(event.key) - 1]); }
+      else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && ['1', '2', '3', '4', '5', '6'].includes(event.key)) { event.preventDefault(); navigate(['/overview', '/agent', '/terminal', '/access', '/connection', '/about'][Number(event.key) - 1]); }
       else if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'r' && s.host?.relay === 'online') { event.preventDefault(); void client.action('retry'); }
       else if (event.key === 'Escape' && document.activeElement === search.current && query) { event.preventDefault(); setQuery(''); }
     };
@@ -105,6 +117,16 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const codexAuthorized = Boolean(remoteEnabled && host?.config.codexWriteEnabled && host.config.codexProjectIds?.length);
   const mode = s.codexSharedMode, switching = s.codexModeTarget !== null;
   const configuring = s.connecting || switching || s.codexRemoteSaving;
+  const codexWriteWanted = Boolean(s.codexWriteEnabled || host?.config.codexWriteEnabled);
+  const codexRelevant = Boolean(remoteEnabled && (s.selected.codex.length > 0 || (host?.config.codexProjectIds?.length ?? 0) > 0 || codexWriteWanted));
+  const codexBridgeBroken = Boolean(host?.agents.codex?.detail && /^Codex (?:续聊不可用|写入已断开)/.test(host.agents.codex.detail));
+  const codexNeedsReconnect = Boolean(remoteEnabled && mode?.status === 'enabled' && (s.codexReconnectRequired || (online && codexAuthorized && codexBridgeBroken)));
+  const codexDirectReady = Boolean(mode?.status === 'enabled' && !s.codexReconnectRequired && !codexBridgeBroken);
+  const codexWritePending = Boolean(online && codexAuthorized && !codexDirectReady && !s.codexModeReading && mode);
+  useEffect(() => {
+    if (codexBridgeBroken && !prevCodexBroken.current) void client.readCodexSharedMode();
+    prevCodexBroken.current = codexBridgeBroken;
+  }, [codexBridgeBroken, client]);
   const modeLabel = switching ? '正在接入…' : s.codexModeReading || !mode ? '检测中…'
     : ({ enabled: 'App 已接入', disabled: 'App 直连未启用', stopped: 'App 未运行', unknown: '状态未知' } as const)[mode.status];
   const modeError = Boolean(s.codexModeError || mode?.status === 'unknown');
@@ -113,13 +135,41 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     : !host.config.codexProjectIds?.length ? '远程授权已开启；请勾选项目并保存连接配置。'
     : !online ? '远程授权已开启；连接中转服务后生效。'
     : codexAuthorized ? '已授权远程查看、新建和续聊；后台连接状态见下方。' : '已授权远程查看；新建和续聊尚未授权。');
-  const agentPill = online && s.selected.project.length && s.sessions ? ['读写就绪', 'agent'] : online && codexAuthorized ? ['Codex 已授权', 'agent'] : online && total ? ['仅查看', 'online'] : total ? ['待连接', ''] : ['未共享', ''];
+  const agyWriteReady = Boolean(online && s.selected.project.length && s.sessions);
+  const agentPill: [string, string] = codexWritePending ? [codexNeedsReconnect ? 'Codex 待重连' : 'Codex 待直连', 'warning']
+    : agyWriteReady ? ['读写就绪', 'agent']
+    : online && codexAuthorized ? ['Codex 已授权', 'agent']
+    : online && total ? ['仅查看', 'online']
+    : total ? ['待连接', ''] : ['未共享', ''];
   // The Client reports Antigravity as `agy`; it is the same Agent as the built-in `antigravity` card.
   const agentCount = new Set<string>([...BUILTIN_AGENTS, ...Object.keys(host?.agents || {}).map(id => id === 'agy' ? 'antigravity' : id)]).size;
   const agyTotal = s.selected.project.length + s.selected.plugin.length;
   const agyStatus: [string, string] = online && s.selected.project.length && s.sessions ? ['读写就绪', 'online'] : online && agyTotal ? ['仅查看', 'agent'] : agyTotal ? ['待连接', ''] : ['未共享', ''];
-  const codexStatus: [string, string] = !remoteEnabled ? ['已关闭', ''] : online && codexAuthorized ? ['读写就绪', 'online'] : online && s.selected.codex.length ? ['仅查看', 'agent'] : mode?.status === 'enabled' ? ['App 已接入', 'online'] : mode?.status === 'stopped' ? ['App 未运行', ''] : s.selected.codex.length ? ['待连接', ''] : ['未共享', ''];
+  const codexStatus: [string, string] = !remoteEnabled ? ['已关闭', '']
+    : switching ? ['正在接入…', 'connecting']
+    : online && codexAuthorized ? (
+      codexDirectReady ? ['读写就绪', 'online']
+      : codexNeedsReconnect ? ['待重连生效', 'warning']
+      : s.codexModeReading || !mode ? ['检测中…', 'connecting']
+      : mode.status === 'disabled' ? ['未启用直连', 'warning']
+      : mode.status === 'stopped' ? ['App 未运行', 'warning']
+      : ['直连异常', 'error']
+    )
+    : online && s.selected.codex.length ? ['仅查看', 'agent']
+    : mode?.status === 'enabled' ? ['App 已接入', 'online']
+    : mode?.status === 'disabled' && codexWriteWanted ? ['未启用直连', 'warning']
+    : mode?.status === 'stopped' ? ['App 未运行', codexWriteWanted ? 'warning' : '']
+    : s.selected.codex.length ? ['待连接', ''] : ['未共享', ''];
   const openAgent = (agent: AgentProviderId) => { setActiveAgent(agent); navigate('/agent'); };
+  const openCodexDirect = () => { focusCodexDirect.current = true; setActiveAgent('codex'); navigate('/agent'); };
+  const codexNotice: { tone: 'warning' | 'error' | 'connecting'; title: string; desc: string; action: string; onAction: () => void; disabled?: boolean } | null = !host ? null
+    : switching ? { tone: 'connecting', title: '正在启用 Codex App 直连…', desc: '正在重启 App 并验证本机调试入口；如 App 显示退出提示，请在本机处理。', action: '查看进度', onAction: () => openAgent('codex') }
+    : codexNeedsReconnect ? { tone: 'warning', title: 'Codex App 直连已就绪，待保存并重连', desc: 'App 直连入口已验证，点击「保存并重连」后远程新建与续聊立即生效。', action: '保存并重连', onAction: () => { void client.connect(); }, disabled: !s.ready || configuring }
+    : !codexRelevant || s.codexModeReading || !mode ? null
+    : mode.status === 'disabled' ? { tone: 'warning', title: 'Codex App 直连未启用', desc: codexWriteWanted ? '当前远程仅可查看历史，新建与续聊不可用；前往开启 App 直连（首次会重启 App）后即可恢复。' : '当前仅可查看 Codex 本地历史；如需远程新建和续聊，请前往开启 App 直连。', action: '去开启', onAction: openCodexDirect }
+    : mode.status === 'stopped' ? { tone: 'warning', title: 'Codex App 未运行', desc: codexWriteWanted ? 'Codex App 未启动，远程新建与续聊不可用；前往启动并开启 App 直连后即可恢复。' : 'Codex App 未启动，当前仅可查看本地历史；前往开启 App 直连后即可远程新建和续聊。', action: '去开启', onAction: openCodexDirect }
+    : (mode.status === 'unknown' || Boolean(s.codexModeError)) && codexWriteWanted ? { tone: 'error', title: 'Codex App 直连状态异常', desc: s.codexModeError || mode.detail || '无法检测 Codex App 直连状态，请前往 Codex 设置检查。', action: '前往检查', onAction: openCodexDirect }
+    : null;
   const filtered = sessions.filter(item => !query.trim() || [item.tabTitle, item.title, item.cwd, `窗口 ${item.window}`, `标签 ${item.tab}`].some(v => v?.toLowerCase().includes(query.trim().toLowerCase())));
   const groups = new Map<string, TerminalSession[]>();
   for (const item of filtered) { const key = `${item.window}::${item.tab}`; groups.set(key, [...(groups.get(key) || []), item]); }
@@ -219,7 +269,9 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'agy-pane-pill': { className: 'status-pill ' + agyStatus[1] },
     'agent-card-codex-pill': { className: 'status-pill ' + codexStatus[1] },
     'codex-pane-pill': { className: 'status-pill ' + codexStatus[1] },
-    'overview-agent-pill': { className: 'status-pill ' + agentPill[1] }, 'overview-term-pill': { className: 'status-pill ' + pill(bridge) }, 'overview-write-pill': { className: 'status-pill' + (s.sessions || codexAuthorized ? ' agent' : '') },
+    'overview-agent-pill': { className: 'status-pill ' + agentPill[1] }, 'overview-term-pill': { className: 'status-pill ' + pill(bridge) }, 'overview-write-pill': { className: 'status-pill' + (codexWritePending ? ' warning' : s.sessions || codexAuthorized ? ' agent' : '') },
+    'overview-codex-notice': { hidden: !codexNotice, role: codexNotice?.tone === 'error' ? 'alert' : 'status', ...(codexNotice ? { 'data-tone': codexNotice.tone } : {}) } as DesktopViewBindings['overview-codex-notice'],
+    'overview-codex-action': { disabled: Boolean(codexNotice?.disabled), onClick: () => codexNotice?.onAction() },
     'codex-remote-enabled': { checked: remoteEnabled, disabled: !s.ready || configuring, 'aria-busy': s.codexRemoteSaving, onChange: e => void client.setCodexRemoteEnabled(e.target.checked) },
     'codex-remote-label': { className: 'status-pill ' + (s.codexRemoteSaving ? 'connecting' : remoteEnabled ? 'online' : '') },
     'codex-remote-status': { className: s.codexRemoteError ? 'error' : 'panel-card-note', role: s.codexRemoteError ? 'alert' : 'status' },
@@ -260,11 +312,13 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     agent: `Agent · ${agentCount} 个已接入 (${mod}2)`,
     terminal: `${term} · ${sessions.length} 个会话 (${mod}3)`,
     access: `远程访问 · ${webs.length} 个在线设备`,
-    connection: `连接设置 (${mod}4)`,
+    connection: `连接设置 (${mod}5)`,
+    about: `关于 (${mod}6)`,
   };
-  for (const value of ['overview', 'agent', 'terminal', 'access', 'connection'] as const) { bindings[`tab-${value}`] = { 'aria-selected': tab === value, title: tabTitles[value], onClick: () => navigate('/' + value) }; bindings[`panel-${value}`] = { hidden: tab !== value }; }
+  for (const value of ['overview', 'agent', 'terminal', 'access', 'connection', 'about'] as const) { bindings[`tab-${value}`] = { 'aria-selected': tab === value, title: tabTitles[value], onClick: () => navigate('/' + value) }; bindings[`panel-${value}`] = { hidden: tab !== value }; }
   for (const key of ['copy-url', 'overview-copy-url'] as const) bindings[key] = { className: (key === 'copy-url' ? 'input-trailing' : 'btn-ghost copy-url-btn') + (copied === key ? ' btn-copied' : ''), onClick: () => void copy(s.serverUrl.trim(), key, '已复制服务地址，可在手机浏览器打开') };
   const content: Partial<Record<keyof DesktopViewBindings, ReactNode>> = {
+    'panel-about': tab === 'about' ? <AboutPanel api={client.api} /> : null,
     'workspace-heading': heading,
     'workspace-subtitle': subtitle,
     'sidebar-server-hint': serverHost,
@@ -279,6 +333,9 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'theme-toggle': <><svg className="icon icon-sun" viewBox="0 0 24 24" {...{ hidden: theme === 'light' }}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></svg><svg className="icon icon-moon" viewBox="0 0 24 24" {...{ hidden: theme !== 'light' }}><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg></>,
     'toggle-token': <><svg className="icon icon-eye" viewBox="0 0 24 24" {...{ hidden: showToken }}><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg><svg className="icon icon-eye-off" viewBox="0 0 24 24" {...{ hidden: !showToken }}><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A11 11 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3.2 4.2M6.2 6.2A18 18 0 0 0 2 12s3.5 7 10 7a11 11 0 0 0 5.8-1.8" /></svg></>,
     'overview-agent-subtitle': `${agentCount} 个已接入 Agent · 独立管理`,
+    'overview-codex-notice-title': codexNotice?.title,
+    'overview-codex-notice-desc': codexNotice?.desc,
+    'overview-codex-action': codexNotice?.action,
     'overview-agent-pill': agentPill[0], 'agent-tab-count': String(agentCount), 'agent-roster-count': String(agentCount),
     'agent-card-agy-pill': agyStatus[0], 'agy-pane-pill': agyStatus[0],
     'agent-card-codex-pill': codexStatus[0], 'codex-pane-pill': codexStatus[0],
@@ -304,7 +361,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
         </div>
         <span className={'overview-agent-state ' + agyStatus[1]}>{agyStatus[0]}</span>
       </div>
-      <div className="overview-agent-item" role="button" tabIndex={0} title="管理 Codex 接入与共享项目" onClick={() => openAgent('codex')} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openAgent('codex'); } }}>
+      <div className={'overview-agent-item' + (codexStatus[1] === 'warning' ? ' is-warning' : codexStatus[1] === 'error' ? ' is-error' : '')} role="button" tabIndex={0} title="管理 Codex 接入与共享项目" onClick={() => openAgent('codex')} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openAgent('codex'); } }}>
         <div className="overview-agent-left">
           <span className="overview-agent-dot is-codex" aria-hidden="true"></span>
           <strong>Codex</strong>
@@ -313,7 +370,11 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
         <span className={'overview-agent-state ' + codexStatus[1]}>{codexStatus[0]}</span>
       </div>
     </>,
-    'overview-write-pill': codexAuthorized ? s.sessions ? 'Antigravity / Codex 已授权续聊' : 'Codex 已授权续聊' : s.sessions ? 'Antigravity 可新建和续聊' : '手机仅查看历史',
+    'overview-write-pill': codexAuthorized
+      ? codexWritePending
+        ? (s.sessions ? 'Antigravity 可续聊 · Codex 待直连' : codexNeedsReconnect ? 'Codex 待保存并重连' : 'Codex 待启用直连')
+        : (s.sessions ? 'Antigravity / Codex 已授权续聊' : 'Codex 已授权续聊')
+      : s.sessions ? 'Antigravity 可新建和续聊' : '手机仅查看历史',
     'session-write-note': s.sessionError || (s.sessionSaving ? '正在保存…' : s.sessions ? '已开启。Antigravity 扩展就绪后，手机端可新建和续聊。' : '已关闭。手机端仅可查看已共享项目的历史对话。'),
     'toggle-all-projects': s.choices.project.length && s.choices.project.every(c => s.selected.project.includes(c.id)) ? '清空' : '全选',
     'agy-projects': choices('project', '未发现本地 Antigravity 项目'), 'agy-plugins': choices('plugin', '未发现声明 MCP 服务的本地插件'),

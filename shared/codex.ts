@@ -19,7 +19,29 @@ export function codexAccess(data: Record<string, unknown>): CodexAccess {
   // an explicit false revokes all Codex access without losing project choices.
   return { codexRemoteEnabled: data.codexRemoteEnabled !== false, codexWriteEnabled: data.codexWriteEnabled === true };
 }
-export type CodexItemKind = 'user' | 'assistant' | 'reasoning' | 'command' | 'fileChange' | 'plan' | 'webSearch' | 'imageView' | 'tool' | 'compaction';
+export type CodexItemKind = 'user' | 'assistant' | 'reasoning' | 'command' | 'fileChange' | 'plan' | 'webSearch' | 'imageView' | 'tool' | 'compaction' | 'userInput' | 'userInputAnswer';
+export type CodexCollaborationMode = 'default' | 'plan';
+export interface CodexQuestionAnswer {
+  id?: string;
+  header?: string;
+  question: string;
+  answer?: string;
+  options?: { label: string; description?: string }[];
+}
+export interface CodexMcpServerStatus {
+  name: string;
+  authStatus?: string;
+  toolCount: number;
+  resourceCount: number;
+}
+export interface CodexStatusReport {
+  threadId: string;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  collaborationMode?: CodexCollaborationMode;
+  tokenUsage?: CodexTokenUsage | null;
+  rateLimits?: Record<string, unknown> | null;
+}
 export interface CodexCommandAction {
   type: 'read' | 'listFiles' | 'search' | 'unknown';
   command: string;
@@ -48,6 +70,9 @@ export interface CodexMessage {
   filePath?: string;
   query?: string;
   toolName?: string;
+  callId?: string;
+  qa?: CodexQuestionAnswer[];
+  answers?: Record<string, string[]>;
   /** User-attached images: local paths are previewable; inline images only counted. */
   images?: { path?: string }[];
   /** Turn that produced the row; history rows without one are segmented by user messages. */
@@ -74,7 +99,7 @@ export interface CodexQueuedMessage { id: string; clientUserMessageId?: string; 
 export interface CodexTokenUsage { used: number; limit: number | null; total: number }
 export interface CodexGitChange { path: string; status: string; additions: number; deletions: number }
 export interface CodexGitSummary { branch: string; additions: number; deletions: number; files: CodexGitChange[] }
-export interface CodexQuestion { id: string; question: string; options: { label: string; description: string }[]; secret: boolean }
+export interface CodexQuestion { id: string; header?: string; question: string; options: { label: string; description: string }[]; secret: boolean }
 export interface CodexRequest {
   id: string; kind: 'approval' | 'input'; title: string; details: string;
   decisions: string[]; questions: CodexQuestion[];
@@ -90,6 +115,7 @@ export interface CodexActivity {
   tokenUsage?: CodexTokenUsage | null;
   turnDiff?: string;
   git?: CodexGitSummary | null;
+  collaborationMode?: CodexCollaborationMode;
 }
 export interface CodexCreateResult { sessionId: string; sent: boolean; error?: string }
 

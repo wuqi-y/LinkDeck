@@ -9,8 +9,8 @@ import { decodeFileHref, isLocalFile } from '../renderers/file-links.ts';
 import { citationOpen } from './file-citation.ts';
 import {
   buildTurns, explorationLines, groupIcon, groupSummary, isExploration, isGroupable, liveHeader,
-  rowKind, splitMentionedFiles, thoughtLabel, workedForLabel, type ActivityIcon, type Entry, type LiveHeader,
-  type TurnFileEdit, type TurnView,
+  rowKind, splitMentionedFiles, stripCitationTokens, thoughtLabel, workedForLabel, type ActivityIcon, type Entry,
+  type LiveHeader, type TurnFileEdit, type TurnView,
 } from './timeline-model.ts';
 
 export type OpenFile = (path: string, view?: 'file' | 'diff' | 'preview') => void;
@@ -63,7 +63,8 @@ const basename = (path: string) => path.split('/').filter(Boolean).at(-1) || pat
 
 function Markdown({ text, className = '', onOpenFile }: { text: string; className?: string; onOpenFile?: OpenFile }) {
   const { copy } = useClipboard();
-  const html = useMemo(() => markdown.render(text), [text]);
+  const clean = useMemo(() => stripCitationTokens(text), [text]);
+  const html = useMemo(() => markdown.render(clean), [clean]);
   return (
     <div
       className={`cx-markdown markdown-body ${className}`}
@@ -531,10 +532,83 @@ function AssistantMessage({ row, final, onOpenFile, after }: { row: CodexMessage
   );
 }
 
+function UserInputRow({ row }: { row: CodexMessage }) {
+  const qa = row.qa || [];
+  if (!qa.length) return null;
+  if (row.status === 'inProgress') {
+    return (
+      <div className="cx-qa-pending" role="status">
+        <div className="cx-qa-pending-line">
+          <Icon name="question" size={15} className="cx-row-icon" />
+          <Shimmer>正在提问（{qa.length} 个问题）</Shimmer>
+        </div>
+        <div className="cx-qa-pending-sub">
+          <Icon name="sliders" size={14} className="cx-row-icon" />
+          <span>正在等待你的回答</span>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <Disclosure
+      className="cx-tool-row cx-qa-summary"
+      chevron="always"
+      defaultOpen
+      summary={
+        <span className="cx-row-label">
+          <Icon name="question" size={15} className="cx-row-icon" />
+          <span className="cx-row-text">已询问 {qa.length} 个问题</span>
+        </span>
+      }
+    >
+      <ul className="cx-qa-list">
+        {qa.map((item, idx) => (
+          <li key={item.id || idx} className="cx-qa-item">
+            <p className="cx-qa-q">{item.question}</p>
+            {item.answer && <p className="cx-qa-a">{item.answer}</p>}
+          </li>
+        ))}
+      </ul>
+    </Disclosure>
+  );
+}
+
+function PlanCard({ row, onOpenFile, defaultOpen = true }: { row: CodexMessage; onOpenFile?: OpenFile; defaultOpen?: boolean }) {
+  const [expanded, setExpanded] = useState(defaultOpen);
+  const { copy, copied } = useClipboard();
+  return (
+    <section className="cx-plan-card" aria-label="方案计划">
+      <header className="cx-plan-head">
+        <div className="cx-plan-head-left">
+          <Icon name="sparkle" size={15} className="cx-row-icon" />
+          <span>计划</span>
+        </div>
+        <div className="cx-plan-head-actions">
+          <button type="button" className="icon-button" aria-label="复制计划" title="复制计划" onClick={() => void copy(row.text, '计划已复制')}>
+            <Icon name={copied ? 'check' : 'copy'} size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={expanded ? '收起计划' : '展开计划'}
+            aria-expanded={expanded}
+            title={expanded ? '收起计划' : '展开计划'}
+            onClick={() => setExpanded(v => !v)}
+          >
+            <Icon name="chevron" size={14} className={`cx-plan-chevron${expanded ? ' open' : ''}`} />
+          </button>
+        </div>
+      </header>
+      {expanded && <Markdown className="cx-plan-body" text={row.text} onOpenFile={onOpenFile} />}
+    </section>
+  );
+}
+
 function StandaloneRow({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: OpenFile }) {
   const kind = rowKind(row);
   if (kind === 'user') return <UserMessage row={row} onOpenFile={onOpenFile} />;
   if (kind === 'assistant') return <AssistantMessage row={row} final={false} onOpenFile={onOpenFile} />;
+  if (kind === 'userInput') return <UserInputRow row={row} />;
   if (kind === 'compaction') return <div className="cx-divider"><span>{row.text || '上下文已自动压缩'}</span></div>;
   if (kind === 'imageView') {
     const path = row.filePath || row.text;
@@ -549,13 +623,7 @@ function StandaloneRow({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: Op
       </div>
     );
   }
-  if (kind === 'plan') {
-    return (
-      <Disclosure className="cx-tool-row" summary={<span className="cx-row-label"><span className="cx-row-text">计划</span></span>}>
-        <Markdown className="cx-plan-body" text={row.text} onOpenFile={onOpenFile} />
-      </Disclosure>
-    );
-  }
+  if (kind === 'plan') return <PlanCard row={row} onOpenFile={onOpenFile} />;
   return <ToolRow row={row} onOpenFile={onOpenFile} />;
 }
 
@@ -578,7 +646,7 @@ function useNow(enabled: boolean) {
   return now;
 }
 
-function TurnBlock({ turn, now, onOpenFile }: { turn: TurnView; now: number; onOpenFile?: OpenFile }) {
+function TurnBlock({ turn, now, isLastTurn, onOpenFile }: { turn: TurnView; now: number; isLastTurn: boolean; onOpenFile?: OpenFile }) {
   const last = turn.work.at(-1);
   const owner = turn.running && !turn.final && last && (last.type === 'group' || isGroupable(last.row)) ? last : null;
   const ownerRows = owner ? entryRows(owner) : null;
@@ -601,6 +669,7 @@ function TurnBlock({ turn, now, onOpenFile }: { turn: TurnView; now: number; onO
         work.length > 0 && <div className="cx-work">{work}</div>
       )}
       {status && <div className={`cx-live-status${turn.thinking ? ' now' : ''}`} role="status"><Shimmer>{status}</Shimmer></div>}
+      {turn.plan && <PlanCard row={turn.plan} onOpenFile={onOpenFile} defaultOpen={isLastTurn} />}
       {turn.final ? <AssistantMessage row={turn.final} final onOpenFile={onOpenFile} after={editsCard} /> : editsCard}
     </section>
   );
@@ -615,7 +684,7 @@ export function CodexTranscript({
   const waiting = Boolean(activeTurnId) && !turns.some(turn => turn.id === activeTurnId);
   return (
     <div className="cx-transcript" aria-live="polite">
-      {turns.map(turn => <TurnBlock key={turn.id} turn={turn} now={now} onOpenFile={onOpenFile} />)}
+      {turns.map((turn, idx) => <TurnBlock key={turn.id} turn={turn} now={now} isLastTurn={idx === turns.length - 1} onOpenFile={onOpenFile} />)}
       {waiting && <div className="cx-live-status" role="status"><Shimmer>正在思考</Shimmer></div>}
     </div>
   );

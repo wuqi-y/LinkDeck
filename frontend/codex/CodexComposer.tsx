@@ -1,8 +1,9 @@
-import { useId, useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useState, type FormEvent, type RefObject } from 'react';
 import type { CodexModelInfo, CodexTokenUsage } from '../../shared/codex.ts';
 import { Icon } from '../components/Icon.tsx';
 import { ErrorNotice } from '../components/ErrorNotice.tsx';
 import { CodexModelPicker } from './CodexModelPicker.tsx';
+import { CodexSlashMenu, type CodexSlashCommand } from './CodexSlashMenu.tsx';
 import { AttachButton, AttachmentTray } from '../components/AttachmentTray.tsx';
 import { pastedFiles, type Attachment } from '../ui/attachments.ts';
 
@@ -72,6 +73,10 @@ export function CodexComposer({
   onAddFiles,
   onRemoveAttachment,
   onPreviewAttachment,
+  planMode = false,
+  onTogglePlanMode,
+  slashCommands = [],
+  onSlashCommand,
 }: {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
@@ -101,18 +106,50 @@ export function CodexComposer({
   onAddFiles?: (files: File[]) => void;
   onRemoveAttachment?: (localId: string) => void;
   onPreviewAttachment?: (item: Attachment) => void;
+  planMode?: boolean;
+  onTogglePlanMode?: () => void;
+  slashCommands?: CodexSlashCommand[];
+  onSlashCommand?: (command: CodexSlashCommand) => void;
 }) {
   const hasDraft = Boolean(draft.trim()) || attachments.length > 0;
   const [dragging, setDragging] = useState(false);
+  const [slashPickerOpen, setSlashPickerOpen] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   const attachDisabled = pending || !writable || !canAttach || !onAddFiles;
   const showSendButton = !active || hasDraft;
   const sendLabel = creating ? '新建并发送' : active ? (canQueue ? '加入队列' : '补充当前任务') : '发送消息';
 
+  const typedSlash = draft.startsWith('/') && !draft.includes('\n');
+  const slashQuery = typedSlash ? draft.slice(1).trim().toLowerCase() : '';
+  const filteredCommands = useMemo(() => {
+    if (!slashCommands.length) return [];
+    if (!typedSlash && !slashPickerOpen) return [];
+    return slashCommands.filter(cmd => !slashQuery || cmd.name.includes(slashQuery) || cmd.label.toLowerCase().includes(slashQuery));
+  }, [slashCommands, typedSlash, slashPickerOpen, slashQuery]);
+  const menuOpen = (typedSlash || slashPickerOpen) && filteredCommands.length > 0 && writable && !pending;
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashQuery, filteredCommands.length]);
+
+  const executeSlash = (cmd: CodexSlashCommand) => {
+    setSlashPickerOpen(false);
+    if (typedSlash) onDraftChange('');
+    onSlashCommand?.(cmd);
+  };
+
   return (
     <div className="cx-composer-wrap">
       <ErrorNotice message={error || attachmentNotice} />
+      {menuOpen && (
+        <CodexSlashMenu
+          commands={filteredCommands}
+          selectedIndex={Math.min(slashIndex, filteredCommands.length - 1)}
+          onSelect={executeSlash}
+        />
+      )}
       <form
-        className={`cx-composer codex-composer${dragging ? ' dragging' : ''}`}
+        className={`cx-composer codex-composer${dragging ? ' dragging' : ''}${planMode ? ' plan-mode' : ''}`}
         onSubmit={onSubmit}
         onDragOver={event => {
           if (attachDisabled || !event.dataTransfer.types.includes('Files')) return;
@@ -137,7 +174,10 @@ export function CodexComposer({
           rows={2}
           value={draft}
           disabled={pending}
-          onChange={event => onDraftChange(event.target.value)}
+          onChange={event => {
+            if (slashPickerOpen && !event.target.value.startsWith('/')) setSlashPickerOpen(false);
+            onDraftChange(event.target.value);
+          }}
           onPaste={event => {
             if (attachDisabled) return;
             const files = pastedFiles(event);
@@ -146,15 +186,64 @@ export function CodexComposer({
             onAddFiles!(files);
           }}
           onKeyDown={event => {
+            if (menuOpen) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setSlashIndex(i => (i + 1) % filteredCommands.length);
+                return;
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setSlashIndex(i => (i - 1 + filteredCommands.length) % filteredCommands.length);
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setSlashPickerOpen(false);
+                return;
+              }
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                const picked = filteredCommands[Math.min(slashIndex, filteredCommands.length - 1)];
+                if (picked) executeSlash(picked);
+                return;
+              }
+            }
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();
           }}
-          placeholder={canTakeover ? '加入会话后，和 Codex 一起工作' : active ? (canQueue ? '输入下一条消息（回车加入队列）…' : '补充要求，调整当前任务…') : '和 Codex 一起工作'}
+          placeholder={canTakeover ? '加入会话后，和 Codex 一起工作' : planMode ? '描述你想规划的功能或方案（计划模式 · 只读分析）…' : active ? (canQueue ? '输入下一条消息（回车加入队列）…' : '补充要求，调整当前任务…') : '和 Codex 一起工作，或输入 / 查看命令'}
         />
         <div className="cx-composer-bar">
           <div className="cx-composer-left">
             {canAttach && <AttachButton className="cx-attach-btn" onFiles={files => onAddFiles?.(files)} disabled={attachDisabled} />}
+            {slashCommands.length > 0 && writable && (
+              <button
+                type="button"
+                className={`cx-slash-trigger${slashPickerOpen ? ' active' : ''}`}
+                aria-label="快捷命令"
+                aria-expanded={menuOpen}
+                title="快捷命令（输入 /）"
+                disabled={pending}
+                onClick={() => setSlashPickerOpen(v => !v)}
+              >
+                /
+              </button>
+            )}
+            {onTogglePlanMode && writable && (
+              <button
+                type="button"
+                className={`cx-plan-toggle-pill${planMode ? ' active' : ''}`}
+                aria-pressed={planMode}
+                title="切换计划模式（先对齐方案，不改动代码）"
+                disabled={pending}
+                onClick={onTogglePlanMode}
+              >
+                <Icon name="sparkle" size={13} />
+                <span>计划</span>
+              </button>
+            )}
             <span className={`cx-access-label${writable ? ' writable' : ''}`} title={status}>
               {writable ? '完全访问' : '只读'}
             </span>

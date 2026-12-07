@@ -1,6 +1,7 @@
 import type { CodexAccess } from './codex.ts';
 import type { ConnectionState } from '../client/connection.ts';
 import type { BlockEntry } from './web-access.ts';
+import type { AboutInfo, ReleaseEntry, UpdateState } from './updates.ts';
 export interface ClientConfig extends CodexAccess { serverUrl: string; name: string; tokenConfigured: boolean; projectIds: string[] | null; pluginIds: string[] | null; codexProjectIds: string[] | null }
 export interface ClientState extends ConnectionState {
   config: ClientConfig; deviceId: string; identityNotice?: string;
@@ -14,6 +15,16 @@ export interface Choice { id: string; name: string; root?: string }
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 export interface CodexSharedMode { status: 'enabled' | 'disabled' | 'stopped' | 'unknown'; detail: string }
 export interface DesktopApi {
+  about(): Promise<Result<AboutInfo>>;
+  updateState(): Promise<Result<UpdateState>>;
+  releaseHistory(): Promise<Result<ReleaseEntry[]>>;
+  checkUpdate(): Promise<Result<UpdateState>>;
+  downloadUpdate(): Promise<Result<UpdateState>>;
+  installUpdate(): Promise<Result<UpdateState>>;
+  setAutoCheckUpdate(value: boolean): Promise<Result<UpdateState>>;
+  openGithub(): Promise<Result<void>>;
+  ready(): Promise<Result<void>>;
+  onUpdateState(callback: (state: UpdateState) => void): () => void;
   /** Host OS from the sandboxed preload; absent in tests and plain browsers. */
   platform?: string;
   getState(): Promise<Result<ClientState>>;

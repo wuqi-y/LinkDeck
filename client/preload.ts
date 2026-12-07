@@ -1,10 +1,25 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { IpcRendererEvent } from 'electron';
 import type { ClientState, DesktopApi } from '../shared/desktop.ts';
+import type { UpdateState } from '../shared/updates.ts';
 
 // Expose only the client actions; renderer code never receives Node or the saved
 // Client token. The device password is returned only when the page asks to show or copy it.
 const api: DesktopApi = {
+  about: () => ipcRenderer.invoke('client:about'),
+  updateState: () => ipcRenderer.invoke('client:update-state'),
+  releaseHistory: () => ipcRenderer.invoke('client:release-history'),
+  checkUpdate: () => ipcRenderer.invoke('client:check-update'),
+  downloadUpdate: () => ipcRenderer.invoke('client:download-update'),
+  installUpdate: () => ipcRenderer.invoke('client:install-update'),
+  setAutoCheckUpdate: value => ipcRenderer.invoke('client:auto-check-update', value),
+  openGithub: () => ipcRenderer.invoke('client:open-github'),
+  ready: () => ipcRenderer.invoke('client:ready'),
+  onUpdateState: callback => {
+    const listener = (_event: IpcRendererEvent, state: UpdateState) => callback(state);
+    ipcRenderer.on('client:update-state', listener);
+    return () => ipcRenderer.removeListener('client:update-state', listener);
+  },
   platform: process.platform,
   getState: () => ipcRenderer.invoke('client:state'),
   sessionsEnabled: () => ipcRenderer.invoke('client:sessions-enabled'),

@@ -5,9 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { object, errorMessage } from '../../shared/agents.ts';
 import { requireString } from '../../shared/protocol.ts';
 import type {
-  CodexActivity, CodexCommandAction, CodexCreateResult, CodexFileChangeSummary,
-  CodexMessage, CodexModelInfo, CodexModelsResponse, CodexQueuedMessage,
-  CodexRequest, CodexTokenUsage,
+  CodexActivity, CodexCollaborationMode, CodexCommandAction, CodexCreateResult, CodexFileChangeSummary,
+  CodexMcpServerStatus, CodexMessage, CodexModelInfo, CodexModelsResponse, CodexQueuedMessage,
+  CodexRequest, CodexStatusReport, CodexTokenUsage,
 } from '../../shared/codex.ts';
 import { type CodexRpc, type RpcFactory, type RpcId } from './rpc.ts';
 import { AppBridgeRpc } from './app-rpc.ts';
@@ -17,7 +17,7 @@ import { codexInput } from './input.ts';
 import type { StoredAttachment } from '../files/upload.ts';
 import { countLines, diffStats, relativeToProject, syntheticDiff } from './transcript.ts';
 
-export interface SendOptions { model?: string; effort?: string; attachments?: StoredAttachment[] }
+export interface SendOptions { model?: string; effort?: string; attachments?: StoredAttachment[]; collaborationMode?: CodexCollaborationMode }
 
 /** Windows paths compare without letter case; realpath may change only the drive or name case there. */
 export const samePath = (a: string, b: string, platform: string = process.platform) => platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -183,6 +183,8 @@ export class CodexControl {
   private tokenUsage = new Map<string, CodexTokenUsage>();
   private turnDiffs = new Map<string, string>();
   private modelsCache?: { at: number; value: CodexModelsResponse };
+  private collabCache?: { at: number; presets: Record<string, Record<string, unknown>> };
+  private threadModes = new Map<string, CodexCollaborationMode>();
   private busy = new Set<string>();
   private joined = new Set<string>();
   private joining = new Map<string, Promise<void>>();
@@ -197,6 +199,7 @@ export class CodexControl {
         this.failed = true;
         this.available = false; this.requests.clear(); this.incoming.clear(); this.live.clear(); this.reasoningParts.clear();
         this.tokenUsage.clear(); this.turnDiffs.clear(); this.modelsCache = undefined;
+        this.collabCache = undefined; this.threadModes.clear();
         this.joined.clear(); this.joining.clear();
         this.detail = `Codex 写入已断开：${error.message}；请在 Client 保存并重连`;
         if (!this.closed) this.changed();
@@ -374,7 +377,87 @@ export class CodexControl {
       requests: [...this.requests.values()].filter(r => r.threadId === threadId).map(r => r.view), notice,
       model: thread.model, reasoningEffort: thread.reasoningEffort, gitBranch: thread.gitBranch,
       tokenUsage: this.tokenUsage.get(threadId) ?? null,
+      collaborationMode: this.threadModes.get(threadId) ?? 'default',
       ...(this.turnDiffs.has(threadId) && { turnDiff: this.turnDiffs.get(threadId) }),
+    };
+  }
+  private async resolveCollaborationMode(mode: CodexCollaborationMode, model?: string | null, effort?: string | null) {
+    let preset: Record<string, unknown> | undefined;
+    try {
+      if (!this.collabCache || Date.now() - this.collabCache.at >= 60_000) {
+        const res = await this.rpc.request('collaborationMode/list', {});
+        const presets: Record<string, Record<string, unknown>> = {};
+        for (const entry of Array.isArray(res.data) ? res.data : []) {
+          const item = object(entry);
+          const key = typeof item.mode === 'string' ? item.mode : typeof item.name === 'string' ? item.name.toLowerCase() : '';
+          if (key) presets[key] = item;
+        }
+        this.collabCache = { at: Date.now(), presets };
+      }
+      preset = this.collabCache.presets[mode];
+    } catch {
+      // Fall back to canonical Codex collaborationMode shape when app-server omits list.
+    }
+    const baseSettings = preset?.settings && typeof preset.settings === 'object' && !Array.isArray(preset.settings)
+      ? { ...object(preset.settings) }
+      : { developer_instructions: null };
+    return {
+      mode,
+      settings: {
+        ...baseSettings,
+        ...(model ? { model } : {}),
+        ...(effort ? { reasoning_effort: effort } : {}),
+      },
+    };
+  }
+  async compact(threadId: string) {
+    const thread = await this.authorize(threadId, true), turn = await this.latestTurn(threadId);
+    if (!['idle', 'systemError'].includes(thread.status) || turn?.status === 'inProgress') throw new Error('请先等待当前任务完成再压缩上下文');
+    await this.rpc.request('thread/compact/start', { threadId });
+    return { compacted: true };
+  }
+  async archive(threadId: string) {
+    const thread = await this.authorize(threadId, true), turn = await this.latestTurn(threadId);
+    if (!['idle', 'systemError'].includes(thread.status) || turn?.status === 'inProgress') throw new Error('请先停止当前任务再归档会话');
+    await this.rpc.request('thread/archive', { threadId });
+    this.released.add(threadId);
+    this.joined.delete(threadId); this.threads.delete(threadId); this.live.delete(threadId);
+    this.tokenUsage.delete(threadId); this.turnDiffs.delete(threadId); this.threadModes.delete(threadId);
+    for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
+    for (const [key, request] of this.requests) if (request.threadId === threadId) this.requests.delete(key);
+    return { archived: true };
+  }
+  async mcpStatus(): Promise<{ servers: CodexMcpServerStatus[] }> {
+    this.assertReady();
+    const res = await this.rpc.request('mcpServerStatus/list', { limit: 100 });
+    const servers: CodexMcpServerStatus[] = (Array.isArray(res.data) ? res.data : []).map(entry => {
+      const server = object(entry);
+      const tools = server.tools && typeof server.tools === 'object' && !Array.isArray(server.tools)
+        ? Object.keys(server.tools).length : Array.isArray(server.tools) ? server.tools.length : 0;
+      const resources = Array.isArray(server.resources) ? server.resources.length : 0;
+      return {
+        name: display(server.name) || display(server.id) || 'MCP',
+        ...(typeof server.authStatus === 'string' && server.authStatus && { authStatus: server.authStatus }),
+        toolCount: tools,
+        resourceCount: resources,
+      };
+    });
+    return { servers };
+  }
+  async threadStatus(threadId: string): Promise<CodexStatusReport> {
+    const thread = await this.authorize(threadId);
+    let rateLimits: Record<string, unknown> | null = null;
+    try {
+      const res = await this.rpc.request('account/rateLimits/read', {});
+      if (res.rateLimits && typeof res.rateLimits === 'object' && !Array.isArray(res.rateLimits)) rateLimits = object(res.rateLimits);
+    } catch { /* optional rate-limit info */ }
+    return {
+      threadId: thread.id,
+      model: thread.model,
+      reasoningEffort: thread.reasoningEffort,
+      collaborationMode: this.threadModes.get(threadId) ?? 'default',
+      tokenUsage: this.tokenUsage.get(threadId) ?? null,
+      rateLimits,
     };
   }
   async models(): Promise<CodexModelsResponse> {
@@ -504,7 +587,7 @@ export class CodexControl {
     if (!['unsubscribed', 'notLoaded'].includes(String(result.status))) throw new Error('此连接没有持有会话订阅，未确认释放');
     this.released.add(threadId);
     this.joined.delete(threadId); this.threads.delete(threadId); this.live.delete(threadId);
-    this.tokenUsage.delete(threadId); this.turnDiffs.delete(threadId);
+    this.tokenUsage.delete(threadId); this.turnDiffs.delete(threadId); this.threadModes.delete(threadId);
     for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
     for (const [key, request] of this.requests) if (request.threadId === threadId) this.requests.delete(key);
     return { released: true };
@@ -518,11 +601,18 @@ export class CodexControl {
       await this.rpc.request('turn/steer', { threadId, expectedTurnId, input: codexInput(text, options?.attachments) });
     } else {
       if (!['idle', 'systemError'].includes(thread.status) || active) throw new Error('会话正在执行，请使用“补充当前任务”或先停止');
+      const currentMode = this.threadModes.get(threadId) ?? 'default';
+      const requestedMode = options?.collaborationMode;
+      const collaborationMode = requestedMode && (requestedMode === 'plan' || currentMode === 'plan')
+        ? await this.resolveCollaborationMode(requestedMode, options?.model ?? thread.model, options?.effort ?? thread.reasoningEffort)
+        : undefined;
       await this.rpc.request('turn/start', {
         threadId, input: codexInput(text, options?.attachments),
         ...(options?.model && { model: options.model }),
         ...(options?.effort && { effort: options.effort }),
+        ...(collaborationMode && { collaborationMode }),
       });
+      if (requestedMode) this.threadModes.set(threadId, requestedMode);
       if (options?.model) thread.model = options.model;
       if (options?.effort) thread.reasoningEffort = options.effort;
       this.unstarted.delete(threadId);
@@ -629,6 +719,7 @@ export class CodexControl {
     if (rows.size) this.live.set(threadId, rows);
   }
   private async serverRequest(wireId: RpcId, method: string, params: Record<string, unknown>) {
+    if ([...this.requests.values()].some(r => r.wireId === wireId) || this.incoming.has(wireId)) return;
     const threadId = display(params.threadId);
     const token = Symbol();
     this.incoming.set(wireId, { threadId, token });
@@ -652,7 +743,9 @@ export class CodexControl {
         view.decisions = params.grantRoot ? ['decline', 'cancel'] : ['accept', 'decline', 'cancel'];
       } else if (method === 'item/tool/requestUserInput') {
         view.kind = 'input'; view.title = 'Codex 需要你的回答';
-        view.questions = list(params.questions).map(q => ({ id: requireString(q.id, '问题 ID', 200), question: requireString(q.question, '问题', 8000),
+        view.questions = list(params.questions).map(q => ({ id: requireString(q.id, '问题 ID', 200),
+          ...(typeof q.header === 'string' && q.header && { header: q.header.slice(0, 200) }),
+          question: requireString(q.question, '问题', 8000),
           options: q.options == null ? [] : list(q.options).map(o => ({ label: requireString(o.label, '选项', 2000), description: display(o.description) })), secret: q.isSecret === true }));
         if (!view.questions.length || view.questions.length > 20 || new Set(view.questions.map(q => q.id)).size !== view.questions.length) throw new Error('问题数量或 ID 无效');
       } else throw new Error(`尚不支持 ${method}，请在本机处理`);
@@ -678,9 +771,14 @@ export class CodexControl {
     if (request.view.kind === 'approval') {
       if (!request.view.decisions.includes(String(args.decision))) throw new Error('此审批不接受该决定');
       result = { decision: args.decision };
+    } else if (args.skip === true) {
+      result = { answers: {} };
     } else {
       const answers = object(args.answers);
       if (Object.keys(answers).some(key => !request.view.questions.some(q => q.id === key))) throw new Error('回答包含未知问题');
+      if (request.view.questions.some(q => answers[q.id] === undefined || !String(answers[q.id]).trim())) {
+        throw new Error('请回答所有问题，或点击跳过');
+      }
       result = { answers: Object.fromEntries(request.view.questions.map(q => [q.id, { answers: [requireString(answers[q.id], '回答', 16000)] }])) };
     }
     await this.rpc.respond(request.wireId, result); this.requests.delete(request.view.id);
@@ -690,6 +788,6 @@ export class CodexControl {
   close() {
     this.closed = true; this.available = false; this.requests.clear(); this.incoming.clear();
     this.live.clear(); this.reasoningParts.clear(); this.tokenUsage.clear(); this.turnDiffs.clear();
-    this.modelsCache = undefined; this.rpc.close();
+    this.modelsCache = undefined; this.collabCache = undefined; this.threadModes.clear(); this.rpc.close();
   }
 }

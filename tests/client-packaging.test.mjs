@@ -1,12 +1,63 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build, transform } from 'esbuild';
 import test from 'node:test';
 import { packageTargets, electronConfig } from '../scripts/electron-config.ts';
 import { macSigning } from '../scripts/macos-signing.ts';
+
+test('packaging lets the builder provision Electron for native and cross-architecture targets', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'linkdeck-packaging-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const metadata = await readFile('package.json', 'utf8');
+  // Run the real entry point without downloads, builds, signing, or checkout writes.
+  // Simulating an x64 Mac also exercises the native-runtime branch on other hosts.
+  const stubs = {
+    'electron-builder': `
+      export const calls = [];
+      export async function build(options) { calls.push(options); return []; }
+      const target = { createTarget: (targets, arch) => ({ targets, arch }) };
+      export const Platform = { MAC: target, WINDOWS: target };
+      export const Arch = { x64: 'x64', arm64: 'arm64' };
+    `,
+    'node:fs/promises': `
+      export async function readFile() { return ${JSON.stringify(metadata)}; }
+      export async function cp() {}
+      export async function mkdir() {}
+      export async function rm() {}
+      export async function writeFile() {}
+    `,
+    './package-python.ts': 'export async function preparePython() {} export function verifyPythonRuntime() {}',
+    './package-utils.ts': 'export function run() {} export function capture() { return ""; }',
+    './macos-signing.ts': 'export function macSigning() { return { identity: "-", stable: false }; } export function verifyMacSignature() {}',
+  };
+  const outfile = join(dir, 'packaging.mjs');
+  await build({
+    stdin: { contents: 'import "./scripts/package-client.ts"; export { calls } from "electron-builder";', resolveDir: resolve('.') },
+    outfile, bundle: true, platform: 'node', format: 'esm',
+    banner: { js: 'function skipChdir() {}' },
+    define: {
+      'process.argv': JSON.stringify(['node', 'package-client.ts', '--mac']),
+      'process.platform': '"darwin"', 'process.arch': '"x64"', 'process.chdir': 'skipChdir',
+      'import.meta.url': JSON.stringify(new URL('../scripts/package-client.ts', import.meta.url).href),
+      'import.meta.dirname': JSON.stringify(resolve('scripts')),
+    },
+    plugins: [{ name: 'isolate-packaging-side-effects', setup(build) {
+      build.onResolve({ filter: /.*/ }, ({ path }) => Object.hasOwn(stubs, path) ? { path, namespace: 'stub' } : undefined);
+      build.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path }) => ({ contents: stubs[path], loader: 'js' }));
+    } }],
+  });
+  const { calls } = await import(pathToFileURL(outfile));
+  assert.deepEqual(calls.map(call => call.targets.arch), ['x64', 'arm64']);
+  for (const { config, publish } of calls) {
+    assert.equal(config.electronDist, undefined, 'a clean install need not contain a local Electron dist');
+    assert.equal(config.electronVersion, JSON.parse(metadata).devDependencies.electron);
+    assert.equal(publish, 'never');
+  }
+});
 
 test('release target selection rejects ambiguous and unsupported CPUs', () => {
   assert.deepEqual(packageTargets(['--mac']).arches, ['x64', 'arm64']);
@@ -19,7 +70,7 @@ test('release target selection rejects ambiguous and unsupported CPUs', () => {
   assert.equal(mac.mac.identity, '-');
   assert.equal(mac.mac.hardenedRuntime, false);
   assert.equal(mac.forceCodeSigning, false);
-  assert.deepEqual(mac.mac.target, ['dmg']);
+  assert.deepEqual(mac.mac.target, ['dmg', 'zip']);
   const certificate = electronConfig({ platform: 'mac', arch: 'x64', staging: '/stage', electronVersion: '45.5.0', signing: { stable: true } });
   assert.equal(certificate.mac.identity, undefined, 'let electron-builder find the imported P12 identity');
   assert.equal(certificate.forceCodeSigning, true);
@@ -29,6 +80,22 @@ test('release target selection rejects ambiguous and unsupported CPUs', () => {
   assert.equal(win.nsis.allowToChangeInstallationDirectory, true);
   assert.equal(win.nsis.deleteAppDataOnUninstall, false);
   assert.equal(win.extraResources.some(resource => resource.to === 'bridge'), false);
+});
+
+test('full-package updates disable blockmaps on the installed builder targets', async () => {
+  const require = createRequire(import.meta.url);
+  const builderRequire = createRequire(require.resolve('electron-builder/package.json'));
+  const { MacPackager } = builderRequire('app-builder-lib');
+  const config = electronConfig({ platform: 'mac', arch: 'x64', staging: '/stage', electronVersion: '45.5.0' });
+  const targets = [];
+  // Use the dependency's real target factory to detect changes to the ZIP hook contract.
+  MacPackager.prototype.createTargets.call({ config }, ['dmg', 'zip'], (_name, create) => targets.push(create('/output')));
+  await config.afterPack({ electronPlatformName: 'darwin', targets });
+  assert.equal(targets.find(target => target.name === 'dmg').options.writeUpdateInfo, false);
+  assert.equal(targets.find(target => target.name === 'zip').isWriteUpdateInfo, false);
+  await assert.rejects(config.afterPack({ electronPlatformName: 'darwin', targets: [{ name: 'zip' }] }), /ZIP 接口已变化/);
+  const win = electronConfig({ platform: 'win', arch: 'x64', staging: '/stage', electronVersion: '45.5.0' });
+  assert.equal(win.nsis.differentialPackage, false);
 });
 
 test('signing honors explicit identities and does not downgrade invalid certificates', () => {
@@ -61,6 +128,24 @@ test('installed sidecar manifest works without source files or tsx and rejects f
   await installSidecar(dir);
   const second = JSON.parse(await readFile(file, 'utf8'));
   assert.notEqual(second.env.REMOTE_SSH_SESSIONS_REVISION, first.env.REMOTE_SSH_SESSIONS_REVISION);
+  for (const previous of [
+    {
+      ...second,
+      command: '/Users/dev/.nvm/versions/node/v22.22.1/bin/node',
+      args: ['--import', 'file:///Users/dev/remote-ssh/node_modules/tsx/dist/loader.mjs', '/Users/dev/remote-ssh/client/agy/sidecar/main.ts'],
+      env: { REMOTE_SSH_SESSIONS_REVISION: 'dev-rev' },
+    },
+    {
+      ...second,
+      command: '/old/LinkDeck.app/Contents/MacOS/LinkDeck',
+      args: ['/old/LinkDeck.app/Contents/Resources/agy-sidecar.mjs'],
+      env: { ELECTRON_RUN_AS_NODE: '1', REMOTE_SSH_SESSIONS_REVISION: 'old-pkg-rev' },
+    },
+  ]) {
+    await writeFile(file, JSON.stringify(previous));
+    await installSidecar(dir);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), second);
+  }
   await writeFile(file, JSON.stringify({ ...second, args: ['/custom/sidecar.mjs'] }));
   await assert.rejects(installSidecar(dir), /同名扩展/);
 });

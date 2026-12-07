@@ -439,6 +439,80 @@ test('Codex sidebar shows spinner without timestamp for running states and read-
   assert.equal(dom.document.querySelector('.cx-live-status'), null);
 });
 
+test('CodexQuestionPanel supports multi-step option selection, skip, PlanImplementPanel, and slash commands', async t => {
+  const multiReq = {
+    id: 'req-multi',
+    kind: 'input',
+    title: 'Codex 需要你的回答',
+    details: '',
+    decisions: [],
+    questions: [
+      { id: 'q1', header: '方式', question: '选哪种打包方式？', options: [{ label: '本地打包（推荐）', description: '更快' }, { label: 'CI 打包', description: '远程' }], secret: false },
+      { id: 'q2', header: '域名', question: '使用哪个域名？', options: [{ label: 'updates.example.org', description: 'R2 绑定' }], secret: false },
+    ],
+  };
+  const f = await fixture(t, {
+    item: { ...chat, operations: ['activity', 'message', 'steer', 'stop', 'respond', 'compact', 'mcp', 'status', 'fork', 'archive'] },
+    draft: '',
+    activity: {
+      ...idle,
+      collaborationMode: 'plan',
+      messages: [
+        { id: 't1:u', turnId: 't1', role: '你', kind: 'user', text: '规划自动更新' },
+        { id: 't1:plan', turnId: 't1', role: '计划', kind: 'plan', text: '# 自动更新方案\n使用 R2 存储。' },
+        { id: 't1:f', turnId: 't1', role: 'Codex', kind: 'assistant', phase: 'final_answer', text: '请确认方案' },
+      ],
+      requests: [multiReq],
+    },
+    handler: async op => {
+      if (op === 'mcp') return { servers: [{ name: 'github', authStatus: 'connected', toolCount: 3, resourceCount: 0 }] };
+      if (op === 'status') return { threadId: 'chat', model: 'gpt-5', reasoningEffort: 'high', collaborationMode: 'plan' };
+      return { accepted: true };
+    },
+  });
+
+  // Stepper starts at 1 of 2; clicking option 1 advances to 2 of 2; clicking option on 2 submits both.
+  assert.match(f.dom.document.querySelector('.cx-q-count').textContent, /1 of 2/);
+  await f.dom.click('.cx-q-option');
+  assert.match(f.dom.document.querySelector('.cx-q-count').textContent, /2 of 2/);
+  await f.dom.click('.cx-q-option');
+  assert.deepEqual(f.calls.find(c => c.op === 'respond').args, {
+    id: 'req-multi',
+    answers: { q1: '本地打包（推荐）', q2: 'updates.example.org' },
+  });
+
+  // With no active request and an unconfirmed plan in plan mode, PlanImplementPanel renders.
+  f.workspace.call = async (op, args = {}) => {
+    f.calls.push({ op, args });
+    if (op === 'activity') return {
+      ...idle,
+      collaborationMode: 'plan',
+      messages: [
+        { id: 't1:u', turnId: 't1', role: '你', kind: 'user', text: '规划自动更新' },
+        { id: 't1:plan', turnId: 't1', role: '计划', kind: 'plan', text: '# 自动更新方案\n使用 R2 存储。' },
+        { id: 't1:f', turnId: 't1', role: 'Codex', kind: 'assistant', phase: 'final_answer', text: '请确认方案' },
+      ],
+      requests: [],
+    };
+    if (op === 'mcp') return { servers: [{ name: 'github', authStatus: 'connected', toolCount: 3, resourceCount: 0 }] };
+    if (op === 'status') return { threadId: 'chat', model: 'gpt-5', reasoningEffort: 'high', collaborationMode: 'plan' };
+    return { accepted: true };
+  };
+  await f.render(false);
+  await f.render(true);
+  assert.match(f.dom.document.querySelector('.cx-plan-confirm .cx-q-title').textContent, /实施此计划\?/);
+  await f.dom.click('.cx-plan-implement-opt');
+  const implCall = f.calls.find(c => c.op === 'message');
+  assert.equal(implCall.args.collaborationMode, 'default');
+
+  // Slash command menu opens via "/" trigger and invokes /mcp.
+  await f.dom.click('.cx-slash-trigger');
+  assert.ok(f.dom.document.querySelector('.cx-slash-menu'));
+  const mcpBtn = [...f.dom.document.querySelectorAll('.cx-slash-item')].find(el => el.textContent?.includes('/mcp'));
+  await f.dom.act(async () => mcpBtn.dispatchEvent(new f.dom.window.Event('mousedown', { bubbles: true })));
+  assert.match(f.dom.document.querySelector('.cx-command-card').textContent, /github/);
+});
+
 test('dragging the sidebar edge resizes within bounds, folds it past the threshold and pulls it back open', async t => {
   const dom = await reactDom(t);
   const socket = new Socket();

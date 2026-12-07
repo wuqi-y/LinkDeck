@@ -2,7 +2,7 @@ import { errorMessage } from '../../../shared/errors.ts';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { ipcDir, pipeName, privateDirectory, publishPipe } from './ipc.ts';
-import { cancelCascade, createConversation, deleteQueuedMessage, modelOptions, probeRuntime, queuedMessages, sendMessage, stepActivity } from './message.ts';
+import { cancelCascade, createConversation, deleteQueuedMessage, modelOptions, probeRuntime, queuedMessages, respondInteraction, sendMessage, stepActivity } from './message.ts';
 
 await privateDirectory(true);
 const server = createServer(socket => {
@@ -20,10 +20,11 @@ const server = createServer(socket => {
       let value;
       if (message.ping === true) {
         await probeRuntime();
-        value = { userTurns: true, create: true, media: true, dataDir: process.env.ANTIGRAVITY_APP_DATA_DIR };
+        value = { userTurns: true, create: true, media: true, interactions: true, dataDir: process.env.ANTIGRAVITY_APP_DATA_DIR };
       } else if (message.op === 'create') value = await createConversation(message);
       else if (message.op === 'message') value = await sendMessage(message);
       else if (message.op === 'stop') value = await cancelCascade(message);
+      else if (message.op === 'respond') value = await respondInteraction(message);
       else if (message.op === 'queue') value = await queuedMessages(message);
       else if (message.op === 'dequeue') value = await deleteQueuedMessage(message);
       else if (message.op === 'activity') value = await stepActivity(message);

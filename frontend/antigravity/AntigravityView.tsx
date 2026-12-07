@@ -97,7 +97,7 @@ export interface AntigravityViewBindings {
 "toast"?: ComponentProps<'div'>;
 }
 // Preserve the established element order, IDs and classes; behavior is supplied by the page.
-export function AntigravityView({ bindings = {}, content = {} }: { bindings?: AntigravityViewBindings; content?: Partial<Record<keyof AntigravityViewBindings, ReactNode>> }) {
+export function AntigravityView({ bindings = {}, content = {}, questionPanel, composeOverlay }: { bindings?: AntigravityViewBindings; content?: Partial<Record<keyof AntigravityViewBindings, ReactNode>>; questionPanel?: ReactNode; composeOverlay?: ReactNode }) {
 return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hidden={"true"}><symbol id={"i-folder"} viewBox={"0 0 24 24"} {...bindings["i-folder"]}>{content["i-folder"] ?? <><path d={"M3 18V6a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v2M3 19l3-9h15l-3 9z"}></path>
 </>}</symbol>
 <symbol id={"i-search"} viewBox={"0 0 24 24"} {...bindings["i-search"]}>{content["i-search"] ?? <><circle cx={"10.5"} cy={"10.5"} r={"6"}></circle>
@@ -269,6 +269,7 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 <footer><div className={"composer-alerts"}><p id={"status"} role={"status"} {...bindings["status"]}>{content["status"] ?? <></>}</p>
 <p id={"error"} role={"alert"} {...bindings["error"]}>{content["error"] ?? <></>}</p>
 </div>
+{questionPanel}
 <section id={"queue"} className={"queue-card"} hidden {...bindings["queue"]}>{content["queue"] ?? <><button id={"queue-toggle"} type={"button"} className={"queue-heading"} aria-expanded={"true"} aria-controls={"queue-list"} {...bindings["queue-toggle"]}>{content["queue-toggle"] ?? <><span>{"后续消息"}</span>
 <span id={"queue-count"} className={"queue-count"} {...bindings["queue-count"]}>{content["queue-count"] ?? <>{"0"}</>}</span>
 <small>{"当前任务完成后自动发送"}</small>
@@ -277,7 +278,7 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 </>}</button>
 <ul id={"queue-list"} {...bindings["queue-list"]}>{content["queue-list"] ?? <></>}</ul>
 </>}</section>
-<form id={"compose"} {...bindings["compose"]}>{content["compose"] ?? <><div id={"attachments"} className={"compose-attachments"} {...bindings["attachments"]}>{content["attachments"] ?? <></>}</div>
+<form id={"compose"} {...bindings["compose"]}>{composeOverlay}{content["compose"] ?? <><div id={"attachments"} className={"compose-attachments"} {...bindings["attachments"]}>{content["attachments"] ?? <></>}</div>
 <textarea id={"prompt"} aria-label={"消息"} rows={1} maxLength={16384} placeholder={"输入消息…"} disabled {...bindings["prompt"]}></textarea>
 <div className={"compose-tools"}><span id={"attach"} className={"compose-attach"} {...bindings["attach"]}>{content["attach"] ?? <></>}</span>
 <div id={"destination"} className={"destination"} {...bindings["destination"]}>{content["destination"] ?? <><button id={"target"} type={"button"} aria-label={"新会话所属项目"} aria-controls={"target-menu"} {...bindings["target"]}>{content["target"] ?? <><svg className={"icon"}><use href={"#i-folder"}></use>

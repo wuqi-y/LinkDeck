@@ -277,3 +277,186 @@ test('React Router switches all Web surfaces and releases inactive connections a
   await dom.act(async () => dom.root.render(null)); assert.equal(opened, closed); assert.equal(dom.document.querySelector('link[rel="stylesheet"]'), null);
   assert.equal(dom.document.documentElement.dataset.styling, undefined);
 });
+
+test('overview surfaces Codex direct-connect notice, reflects accurate status, and jumps to enable or reconnect', async t => {
+  const dom = await reactDom(t);
+  let mode = { status: 'disabled', detail: 'App 直连尚未启用；首次启用需要重启 App。' };
+  let connected = 0;
+  const host = {
+    deviceId: 'mac', relay: 'online', bridge: 'offline', detail: '',
+    agents: { codex: { detail: 'Codex 续聊不可用：App 调试端口未监听；请在 Client 检查 App 直连状态后保存并重连' } },
+    sessions: [], pluginReports: [],
+    config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', tokenConfigured: true, projectIds: [], pluginIds: [], codexProjectIds: ['p'], codexRemoteEnabled: true, codexWriteEnabled: true },
+  };
+  const ok = value => Promise.resolve({ ok: true, value });
+  const client = createDesktop({
+    getState: () => ok(host),
+    projects: () => ok([]),
+    plugins: () => ok([]),
+    codexProjects: () => ok([{ id: 'p', name: 'Project' }]),
+    codexSharedMode: () => ok(mode),
+    connectCodexBackend: () => {
+      mode = { status: 'enabled', detail: 'App 本机入口已验证；保存并重连后检查消息桥、Codex Home 与后台进程。' };
+      return ok(mode);
+    },
+    connect: value => {
+      connected++;
+      host.config = { ...host.config, ...value };
+      host.agents = { codex: { detail: 'Codex 本机连接已验证 · 支持查看、继续会话、停止与审批' } };
+      return ok(host);
+    },
+    setCodexRemoteEnabled: enabled => {
+      host.config = { ...host.config, codexRemoteEnabled: enabled };
+      return ok(host);
+    },
+    sessionsEnabled: () => ok(false),
+    onState: () => () => {},
+  });
+  await dom.render(routed(createElement(DesktopPage, { client })));
+  const notice = dom.document.getElementById('overview-codex-notice');
+  const action = dom.document.getElementById('overview-codex-action');
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.getAttribute('data-tone'), 'warning');
+  assert.match(dom.document.getElementById('overview-codex-notice-title').textContent, /App 直连未启用/);
+  assert.equal(action.textContent, '去开启');
+  const codexOverviewState = dom.document.querySelectorAll('#overview-agent-meta .overview-agent-state')[1];
+  assert.equal(codexOverviewState.textContent, '未启用直连');
+  assert.equal(codexOverviewState.classList.contains('warning'), true);
+  assert.equal(dom.document.getElementById('agent-card-codex-pill').textContent, '未启用直连');
+  assert.equal(dom.document.getElementById('overview-agent-pill').textContent, 'Codex 待直连');
+  assert.equal(dom.document.getElementById('overview-write-pill').textContent, 'Codex 待启用直连');
+
+  await dom.click('#overview-codex-action');
+  assert.equal(dom.document.getElementById('panel-agent').hidden, false);
+  assert.equal(dom.document.getElementById('agent-pane-codex').hidden, false);
+  assert.equal(dom.document.activeElement, dom.document.getElementById('codex-connect-backend'));
+
+  await dom.click('#codex-connect-backend');
+  await dom.click('#tab-overview');
+  assert.equal(notice.hidden, false);
+  assert.match(dom.document.getElementById('overview-codex-notice-title').textContent, /待保存并重连/);
+  assert.equal(action.textContent, '保存并重连');
+
+  await dom.click('#overview-codex-action');
+  assert.equal(connected, 1);
+  assert.equal(notice.hidden, true);
+  assert.equal(codexOverviewState.textContent, '读写就绪');
+  assert.equal(codexOverviewState.classList.contains('online'), true);
+
+  mode = { status: 'disabled', detail: 'App 直连尚未启用' };
+  await dom.click('#tab-agent');
+  await dom.click('#refresh-codex');
+  await dom.click('#tab-overview');
+  assert.equal(notice.hidden, false);
+
+  await dom.click('#tab-agent');
+  const remoteToggle = dom.document.getElementById('codex-remote-enabled');
+  await dom.act(async () => {
+    remoteToggle.checked = false;
+    remoteToggle.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+  });
+  await dom.click('#tab-overview');
+  assert.equal(notice.hidden, true);
+
+  await dom.act(async () => {
+    remoteToggle.checked = true;
+    remoteToggle.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+  });
+  await dom.act(async () => {
+    client.store.setState(s => ({
+      codexWriteEnabled: false,
+      selected: { ...s.selected, codex: [] },
+      host: { ...s.host, config: { ...s.host.config, codexProjectIds: [], codexWriteEnabled: false } },
+    }));
+  });
+  assert.equal(notice.hidden, true);
+  await dom.act(async () => dom.root.render(null));
+});
+
+test('Antigravity composer renders dual quota rings matching selected model and falls back cleanly on usage errors', async t => {
+  const dom = await reactDom(t), socket = new Socket(), client = createAntigravity(environment(socket));
+  const usagePayload = {
+    updatedAt: Date.now(),
+    plan: 'Google AI Pro',
+    groups: [
+      {
+        name: 'Gemini Models',
+        buckets: [
+          { name: 'weekly', window: 'weekly', remaining: 0.7, resetAt: Date.now() + 3600_000 },
+          { name: '5h', window: '5h', remaining: 0.67, resetAt: Date.now() + 1800_000 },
+        ],
+      },
+      {
+        name: 'Claude and GPT models',
+        buckets: [
+          { name: 'weekly', window: 'weekly', remaining: 0.4, resetAt: Date.now() + 7200_000 },
+          { name: '5h', window: '5h', remaining: 0, resetAt: Date.now() + 900_000 },
+        ],
+      },
+    ],
+  };
+  let failUsage = false;
+  socket.handler = async op => {
+    if (op === 'models') {
+      return {
+        selected: 'orch-neon',
+        models: [
+          { id: 'orch-neon', family: 'Orchestrator', variant: 'Neon', tag: '' },
+          { id: 'claude-4', family: 'Claude', variant: '', tag: '' },
+        ],
+      };
+    }
+    if (op === 'usage') {
+      if (failUsage) throw new Error('Antigravity 离线');
+      return usagePayload;
+    }
+    if (op === 'history') return { version: '1:100:1', end: 100, before: null, messages: [] };
+    if (op === 'queue') return [];
+    return {};
+  };
+  await dom.render(routed(createElement(AntigravityPage, { client })));
+  await dom.act(async () => {
+    socket.onopen();
+    socket.receive({
+      type: 'catalog',
+      devices: [{ id: 'mac', name: 'Mac', agy: [{ id: 'chat', project: 'Project', title: 'Chat', kind: 'chat', writable: true }] }],
+    });
+  });
+  await dom.click('#tree .sessions .row');
+  await dom.act(async () => socket.receive({ type: 'attached', deviceId: 'mac', sessionId: 'chat' }));
+
+  const compose = dom.document.getElementById('compose');
+  assert.equal(compose.classList.contains('has-quota-ring'), true);
+  let ring = compose.querySelector('.compose-quota-ring');
+  assert.ok(ring);
+  assert.equal(ring.getAttribute('data-weekly'), '70');
+  assert.equal(ring.getAttribute('data-5h'), '67');
+  assert.equal(ring.querySelector('.quota-arc-weekly').getAttribute('stroke-dasharray'), '70 100');
+  assert.equal(ring.querySelector('.quota-arc-weekly').getAttribute('stroke-dashoffset'), '0');
+  assert.equal(ring.querySelector('.quota-glow-weekly').getAttribute('stroke-dasharray'), '70 100');
+  assert.equal(ring.querySelector('.quota-glow-weekly').getAttribute('stroke-dashoffset'), '0');
+  assert.equal(ring.querySelector('.quota-arc-5h').getAttribute('stroke-dasharray'), '67 100');
+  assert.equal(ring.querySelector('.quota-arc-5h').getAttribute('stroke-dashoffset'), '0');
+  assert.equal(ring.querySelector('.quota-glow-5h').getAttribute('stroke-dasharray'), '67 100');
+  assert.equal(ring.querySelector('.quota-glow-5h').getAttribute('stroke-dashoffset'), '0');
+
+  await dom.act(async () => client.selectModel('claude-4'));
+  ring = compose.querySelector('.compose-quota-ring');
+  assert.equal(ring.getAttribute('data-weekly'), '40');
+  assert.equal(ring.getAttribute('data-5h'), '0');
+  assert.equal(ring.querySelector('.quota-arc-weekly').getAttribute('stroke-dasharray'), '40 100');
+  assert.equal(ring.querySelector('.quota-arc-weekly').getAttribute('stroke-dashoffset'), '0');
+  assert.equal(ring.querySelector('.quota-arc-5h'), null);
+  assert.equal(ring.querySelector('.quota-glow-5h'), null);
+
+  failUsage = true;
+  await dom.act(async () => {
+    client.store.setState({ usage: null });
+    await client.syncUsage();
+  });
+  assert.equal(dom.document.getElementById('error').textContent, '');
+  assert.equal(compose.classList.contains('has-quota-ring'), false);
+  assert.equal(compose.querySelector('.compose-quota-ring'), null);
+
+  await dom.act(async () => dom.root.render(null));
+});

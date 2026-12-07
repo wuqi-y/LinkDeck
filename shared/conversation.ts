@@ -1,4 +1,13 @@
 export interface PlanItem { title: string; status: string }
+export interface AskQuestionOption { id: string; text: string }
+export interface AskQuestionEntry {
+  question: string;
+  options: AskQuestionOption[];
+  isMultiSelect?: boolean;
+  selectedOptionIds?: string[];
+  writeInResponse?: string;
+  skipped?: boolean;
+}
 export interface DisplayCall {
   name: string;
   title: string;
@@ -6,6 +15,7 @@ export interface DisplayCall {
   path?: string;
   plan?: PlanItem[];
   focus?: string;
+  questions?: AskQuestionEntry[];
   index?: number;
 }
 export interface Timing {
@@ -27,6 +37,8 @@ export interface ConversationRow extends Timing {
   call?: DisplayCall;
   plan?: PlanItem[];
   focus?: string;
+  questions?: AskQuestionEntry[];
+  waitingInteraction?: boolean;
   file?: string;
   added?: number;
   removed?: number;

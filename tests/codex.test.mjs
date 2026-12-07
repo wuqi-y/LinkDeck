@@ -568,3 +568,39 @@ test('codexRow and codexHistory parse FileChange add, update, and delete entries
     payload: { type: 'item_completed', item: { type: 'FileChange', changes: { 'a.txt': { type: 'add', content: 'hi\n' } } } },
   }, 0, 'legacy', f.root), null);
 });
+
+test('codexRow parses response_item request_user_input calls and answers for history timelines', () => {
+  const callRow = codexRow({
+    type: 'response_item',
+    timestamp: '2026-12-07T08:00:00Z',
+    payload: {
+      type: 'function_call',
+      call_id: 'call_abc',
+      name: 'request_user_input',
+      arguments: JSON.stringify({
+        questions: [
+          { id: 'dist', header: '分发', question: '是否公开安装包？', options: [{ label: '公开安装包（推荐）', description: '免登录' }] },
+        ],
+      }),
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-qa-1' },
+    },
+  }, 10);
+  assert.equal(callRow?.kind, 'userInput');
+  assert.equal(callRow?.callId, 'call_abc');
+  assert.equal(callRow?.turnId, 'turn-qa-1');
+  assert.equal(callRow?.qa?.[0].question, '是否公开安装包？');
+
+  const answerRow = codexRow({
+    type: 'response_item',
+    timestamp: '2026-12-07T08:00:10Z',
+    payload: {
+      type: 'function_call_output',
+      call_id: 'call_abc',
+      output: JSON.stringify({ answers: { dist: { answers: ['公开安装包（推荐）'] } } }),
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-qa-1' },
+    },
+  }, 20);
+  assert.equal(answerRow?.kind, 'userInputAnswer');
+  assert.equal(answerRow?.callId, 'call_abc');
+  assert.deepEqual(answerRow?.answers, { dist: ['公开安装包（推荐）'] });
+});

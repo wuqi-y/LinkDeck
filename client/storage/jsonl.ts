@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { relative, isAbsolute, sep, resolve } from 'node:path';
-import type { CodexFileChangeSummary } from '../../shared/codex.ts';
+import type { CodexFileChangeSummary, CodexQuestionAnswer } from '../../shared/codex.ts';
 export interface HistoryRow {
   offset: number;
   role: string;
@@ -11,6 +11,9 @@ export interface HistoryRow {
   turnId?: string;
   phase?: 'commentary' | 'final_answer';
   changes?: CodexFileChangeSummary[];
+  callId?: string;
+  qa?: CodexQuestionAnswer[];
+  answers?: Record<string, string[]>;
 }
 const PAGE_BYTES = 96 * 1024;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;

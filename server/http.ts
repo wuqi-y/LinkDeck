@@ -94,7 +94,7 @@ export function createHandler({ files, publicOrigin = '', frontend }: { files: M
           });
         }
         const asset = files?.get(key);
-        if (!asset) return reply(response, page ? 503 : 404, { error: page ? '前端尚未构建，请执行 npm run build 后重新启动' : '未找到资源' });
+        if (!asset) return reply(response, page ? 503 : 404, { error: page ? '前端尚未构建，请执行 pnpm run build 后重新启动' : '未找到资源' });
         response.writeHead(200, { 'Content-Type': asset.type });
         response.end(asset.body);
         return;

@@ -10,7 +10,7 @@ export function tokenMatches(actual: unknown, expected: unknown) {
 export class ClientAuth {
   readonly clientToken: string;
   constructor(clientToken: string | undefined) {
-    if (!clientToken || clientToken.length < 32) throw new Error('需要至少 32 位的 CLIENT_TOKEN；请先运行 npm run setup');
+    if (!clientToken || clientToken.length < 32) throw new Error('需要至少 32 位的 CLIENT_TOKEN；请先运行 pnpm run setup');
     this.clientToken = clientToken;
   }
   matches(authorization: unknown) { return tokenMatches(authorization, `Bearer ${this.clientToken}`); }

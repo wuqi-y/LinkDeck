@@ -1,8 +1,8 @@
 import { requireId, requireString } from './protocol.ts';
 import { validateAgentOperation } from './agent-policy.ts';
 
-export const AGENT_OPERATIONS = ['history', 'file', 'usage', 'models', 'queue', 'message', 'create', 'stop', 'dequeue', 'tool', 'launch', 'panel', 'tools', 'activity', 'steer', 'respond', 'takeover', 'fork', 'release', 'upload'] as const;
-export const AGENT_LEASE_OPERATIONS: readonly string[] = ['message', 'create', 'stop', 'dequeue', 'steer', 'respond', 'takeover', 'fork', 'release', 'upload'];
+export const AGENT_OPERATIONS = ['history', 'file', 'usage', 'models', 'queue', 'message', 'create', 'stop', 'dequeue', 'tool', 'launch', 'panel', 'tools', 'activity', 'steer', 'respond', 'takeover', 'fork', 'release', 'upload', 'compact', 'archive', 'mcp', 'status'] as const;
+export const AGENT_LEASE_OPERATIONS: readonly string[] = ['message', 'create', 'stop', 'dequeue', 'steer', 'respond', 'takeover', 'fork', 'release', 'upload', 'compact', 'archive'];
 export type AgentOperation = typeof AGENT_OPERATIONS[number];
 export type AgentKind = 'chat' | 'project' | 'plugin';
 export interface AgentItem {

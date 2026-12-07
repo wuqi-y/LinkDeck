@@ -58,7 +58,7 @@ export function loadPty(): SpawnPty {
   let pty: { spawn: SpawnPty };
   try { pty = createRequire(import.meta.url)('node-pty') as { spawn: SpawnPty }; }
   catch (error) {
-    const help = typeof __CLIENT_BUILD__ !== 'undefined' && __CLIENT_BUILD__ ? '请重新安装 LinkDeck' : '请在项目目录重新运行 npm ci';
+    const help = typeof __CLIENT_BUILD__ !== 'undefined' && __CLIENT_BUILD__ ? '请重新安装 LinkDeck' : '请在项目目录重新运行 pnpm install --frozen-lockfile';
     throw new Error(`无法加载 node-pty，${help}：${errorMessage(error)}`, { cause: error });
   }
   return (file, args, options) => pty.spawn(file, args, options);

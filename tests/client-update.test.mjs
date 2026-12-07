@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { signIndex, verifyIndex, updateFile, compareVersions, verifyFile } from '../client/update/manifest.ts';
+import { downloadFile, fetchIndex } from '../client/update/network.ts';
+import { ClientUpdater, CHECK_INTERVAL_MS, STARTUP_CHECK_MS } from '../client/update/controller.ts';
+import { UpdateSettings } from '../client/update/storage.ts';
+import { decryptCredential } from '../client/credentials.ts';
+import { machineDigest } from '../client/identity.ts';
+import { keys, releaseFixture, indexOf } from './helpers/updates.mjs';
+
+async function directory(t) { const dir = await mkdtemp(join(tmpdir(), 'linkdeck-update-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
+test('signed index binds all platform files, notes and version; rejects substitution and downgrade formats', () => {
+  const key = keys(), { release } = releaseFixture();
+  const signed = signIndex(indexOf(release), key.privateKey);
+  assert.equal(verifyIndex(signed, key.publicKey).releases[0].version, release.version);
+  assert.throws(() => verifyIndex(signed, keys().publicKey), /签名/);
+  const changed = JSON.parse(signed); changed.payload = changed.payload.replace('Changes', 'Tampered');
+  assert.throws(() => verifyIndex(Buffer.from(JSON.stringify(changed)), key.publicKey), /签名/);
+  assert.equal(updateFile(release, 'darwin', 'arm64').arch, 'arm64');
+  assert.throws(() => updateFile(release, 'win32', 'arm64'), /架构/);
+  assert.throws(() => signIndex(indexOf({ ...release, files: [{ ...release.files[0], path: '../../escape' }, ...release.files.slice(1)] }), key.privateKey), /路径/);
+  assert.throws(() => signIndex(indexOf(release, release), key.privateKey), /重复/);
+  assert.equal(compareVersions('0.10.0', '0.9.9'), 1);
+  for (const version of ['0.2.0-beta.1', '1.2', '01.2.3', '1.2.3/../../x']) assert.throws(() => compareVersions(version, '0.1.0'));
+});
+test('single-platform indexes require complete artifact pairs and retain signature checks', () => {
+  const key = keys(), { release } = releaseFixture();
+  for (const [platform, arch] of [['darwin', 'x64'], ['darwin', 'arm64'], ['win32', 'x64']]) {
+    const files = release.files.filter(file => file.platform === platform && file.arch === arch);
+    const signed = signIndex(indexOf({ ...release, files }), key.privateKey);
+    const verified = verifyIndex(signed, key.publicKey).releases[0];
+    assert.equal(verified.files.length, 2);
+    assert.equal(updateFile(verified, platform, arch).kind, platform === 'darwin' ? 'zip' : 'exe');
+    for (const file of files) assert.throws(() => signIndex(indexOf({ ...release, files: [file] }), key.privateKey), /同时包含/);
+    const changed = JSON.parse(signed); changed.payload = changed.payload.replace('Changes', 'Tampered');
+    assert.throws(() => verifyIndex(Buffer.from(JSON.stringify(changed)), key.publicKey), /签名/);
+  }
+  assert.throws(() => signIndex(indexOf({ ...release, files: [] }), key.privateKey), /至少一个平台/);
+  assert.throws(() => signIndex(indexOf({ ...release, files: [release.files[0], release.files[3]] }), key.privateKey), /同时包含/);
+});
+test('download resumes interrupted bodies, restarts when Range is ignored and checks complete cached files', async t => {
+  const dir = await directory(t), { objects } = releaseFixture(), { file, data } = objects[1];
+  const destination = join(dir, 'update.zip'); let requests = 0, range;
+  await assert.rejects(downloadFile(file, destination, () => {}, async () => {
+    requests++; let sent = false;
+    return new Response(new ReadableStream({ pull(controller) { if (sent) { controller.error(new Error('connection reset')); return; } sent = true; controller.enqueue(data.subarray(0, 5)); } }));
+  }), /connection reset/);
+  await downloadFile(file, destination, () => {}, async (_url, options) => {
+    requests++; range = options.headers.Range; return new Response(data); // Server does not support Range.
+  });
+  assert.equal(range, 'bytes=5-'); assert.deepEqual(await readFile(destination), data);
+  await downloadFile(file, destination, () => {}, () => assert.fail('valid cache should not download'));
+  assert.equal(requests, 2); await verifyFile(destination, file);
+});
+test('download rejects corrupted bytes, unsafe partial ranges, HTTP errors and unsigned index responses', async t => {
+  const dir = await directory(t), { file, data } = releaseFixture().objects[1];
+  await assert.rejects(downloadFile(file, join(dir, 'bad.zip'), () => {}, async () => new Response(Buffer.alloc(data.length))), /SHA-512/);
+  await assert.rejects(downloadFile(file, join(dir, 'range.zip'), () => {}, async () => new Response(data, { status: 206, headers: { 'content-range': 'bytes 1-3/4' } })), /续传范围/);
+  await assert.rejects(downloadFile(file, join(dir, 'missing.zip'), () => {}, async () => new Response('', { status: 404 })), /HTTP 404/);
+  await assert.rejects(fetchIndex(async () => new Response('', { status: 503 })), /HTTP 503/);
+});
+test('download timeout preserves retry and a valid ranged response resumes exact bytes', async t => {
+  const dir = await directory(t), { file, data } = releaseFixture().objects[1], destination = join(dir, 'resume.zip');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let requested;
+  const started = new Promise(resolve => { requested = resolve; });
+  const pending = downloadFile(file, destination, () => {}, async (_url, { signal }) => {
+    requested();
+    return new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); });
+  });
+  const rejected = assert.rejects(pending, /超时/);
+  await started; t.mock.timers.tick(30_000); await rejected;
+  const partial = `${destination}.${file.sha512.slice(0, 16).replace(/[/+]/g, '_')}.partial`;
+  await writeFile(partial, data.subarray(0, 5));
+  await downloadFile(file, destination, () => {}, async (_url, { headers }) => {
+    assert.equal(headers.Range, 'bytes=5-');
+    return new Response(data.subarray(5), { status: 206, headers: { 'content-range': `bytes 5-${data.length - 1}/${data.length}` } });
+  });
+  assert.deepEqual(await readFile(destination), data);
+});
+async function fixture(t, overrides = {}) {
+  const dir = await directory(t), key = keys(), { release } = releaseFixture();
+  const settings = new UpdateSettings(join(dir, 'settings.json'));
+  const calls = { checks: 0, downloads: 0, verifies: 0, installs: 0, available: 0, restart: 0 };
+  let now = 100_000;
+  const options = { version: '0.1.0', platform: 'darwin', arch: 'arm64', enabled: true, settings,
+    readIndex: async () => { calls.checks++; return signIndex(indexOf(release), key.privateKey); }, publicKey: async () => key.publicKey,
+    backend: { download: async (_release, _file, progress) => { calls.downloads++; progress(10, 10); }, verify: async () => { calls.verifies++; }, install: async () => { calls.installs++; } },
+    publish() {}, confirmDownload: async () => { calls.available++; return false; }, confirmInstall: async () => { calls.restart++; return false; }, now: () => now, ...overrides };
+  const updater = new ClientUpdater(options); await updater.start(); t.after(() => updater.stop());
+  return { updater, options, calls, settings, key, release, advance: ms => { now += ms; } };
+}
+test('automatic prompts are persisted and deduplicated daily while manual checks still prompt', async t => {
+  const f = await fixture(t);
+  await f.updater.check(false); await f.updater.check(false); assert.equal(f.calls.available, 1);
+  f.advance(24 * 60 * 60 * 1000); await f.updater.check(false); assert.equal(f.calls.available, 2);
+  await f.updater.check(true); assert.equal(f.calls.available, 3);
+  const other = new UpdateSettings(f.settings.file); await other.read(); assert.equal(other.value.lastPromptVersion, '0.2.0');
+});
+test('Intel-only release supports version history and update checks without other platform files', async t => {
+  const f = await fixture(t, { arch: 'x64' });
+  const release = { ...f.release, files: f.release.files.filter(file => file.platform === 'darwin' && file.arch === 'x64') };
+  f.options.readIndex = async () => signIndex(indexOf(release), f.key.privateKey);
+  assert.deepEqual(await f.updater.history(), [release]);
+  assert.equal((await f.updater.check()).status, 'available');
+  await f.updater.download();
+  assert.equal(f.calls.downloads, 1);
+  assert.equal(f.updater.getState().status, 'ready');
+  assert.throws(() => updateFile(release, 'darwin', 'arm64'), /架构/);
+  f.options.version = release.version;
+  const current = new ClientUpdater(f.options);
+  assert.equal((await current.check()).status, 'current');
+});
+test('automatic scheduling respects startup delay, interval and persisted opt-out', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = await fixture(t); const tick = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  t.mock.timers.tick(STARTUP_CHECK_MS - 1); await tick(); assert.equal(f.calls.checks, 0);
+  t.mock.timers.tick(1); await tick(); assert.equal(f.calls.checks, 1);
+  await f.updater.setAutoCheck(false);
+  t.mock.timers.tick(CHECK_INTERVAL_MS * 2); await tick(); assert.equal(f.calls.checks, 1);
+  await f.updater.check(); assert.equal(f.calls.checks, 2);
+  await assert.rejects(f.updater.setAutoCheck('true'), /布尔/);
+});
+test('downloads deduplicate, require confirmation, verify twice and do not install on quit', async t => {
+  let complete;
+  const f = await fixture(t); f.options.backend.download = async () => { f.calls.downloads++; await new Promise(resolve => { complete = resolve; }); };
+  await f.updater.check(); const first = f.updater.download(); await f.updater.download();
+  assert.equal(f.calls.downloads, 1); complete(); await first;
+  assert.equal(f.updater.getState().status, 'ready'); assert.equal(f.calls.installs, 0);
+  f.options.confirmInstall = async () => true;
+  await f.updater.install(); assert.equal(f.calls.verifies, 2); assert.equal(f.calls.installs, 1);
+});
+test('verification failures never install; retry is explicit and network failure is not latest', async t => {
+  const f = await fixture(t); await f.updater.check();
+  f.options.backend.verify = async () => { throw new Error('invalid digest'); };
+  await assert.rejects(f.updater.download(), /invalid digest/); assert.equal(f.calls.installs, 0); assert.equal(f.updater.getState().status, 'error');
+  f.options.readIndex = async () => { throw new Error('offline'); };
+  await assert.rejects(f.updater.check(), /offline/); assert.equal(f.updater.getState().status, 'error');
+  const dev = await fixture(t, { enabled: false }); await dev.updater.check(); assert.equal(dev.calls.checks, 0);
+  await assert.rejects(dev.updater.download(), /开发模式/);
+});
+test('same releases do not download and older feeds fail visibly; history cannot replace a newer verified feed', async t => {
+  const f = await fixture(t, { version: '0.2.0' }); await f.updater.check(); assert.equal(f.updater.getState().status, 'current');
+  await assert.rejects(f.updater.download(), /先检查/);
+  f.options.readIndex = async () => signIndex(indexOf(releaseFixture('0.1.0').release), f.key.privateKey);
+  await assert.rejects(f.updater.history(), /倒退/);
+  const newer = await fixture(t, { version: '0.3.0' });
+  await assert.rejects(newer.updater.check(), /倒退/); assert.equal(newer.updater.getState().status, 'error');
+});
+test('disabling automatic checks suppresses a pending response dialog while manual checks still work', async t => {
+  const f = await fixture(t); let complete;
+  f.options.readIndex = () => new Promise(resolve => { complete = () => resolve(signIndex(indexOf(f.release), f.key.privateKey)); });
+  const pending = f.updater.check(false);
+  await f.updater.setAutoCheck(false); complete(); await pending;
+  assert.equal(f.calls.available, 0); assert.equal(f.updater.getState().status, 'available');
+  f.options.readIndex = async () => signIndex(indexOf(f.release), f.key.privateKey);
+  await f.updater.check(); assert.equal(f.calls.available, 1);
+});
+test('corrupt settings and same-machine credential errors remain visible without regenerating identity', async t => {
+  const dir = await directory(t), file = join(dir, 'settings.json'); await writeFile(file, '{broken');
+  await assert.rejects(new UpdateSettings(file).read());
+  const machine = { machineId: 'original-machine', platform: 'darwin' }, saved = { deviceMachine: machineDigest(machine) };
+  const deny = () => { throw new Error('Keychain denied'); };
+  assert.throws(() => decryptCredential('YWJj', deny, saved, machine), /原配置和设备身份未修改/);
+  assert.equal(decryptCredential('YWJj', deny, saved, { ...machine, machineId: 'another-machine' }), '');
+  assert.equal(decryptCredential('YWJj', bytes => bytes.toString(), saved, machine), 'abc');
+});

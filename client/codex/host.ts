@@ -2,7 +2,7 @@ import { checkAgentCall, errorMessage } from '../../shared/agents.ts';
 import type { AgentHost, AgentItem, AgentEvent, AgentCall } from '../../shared/agents.ts';
 import { codexHome, codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, type RolloutProbeEntry } from './store.ts';
 import { readLocalFile, readGitSummary } from '../files/read.ts';
-import { codexAccess, type CodexAccess, type CodexGitSummary } from '../../shared/codex.ts';
+import { codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { CodexControl } from './control.ts';
 import type { RpcFactory } from './rpc.ts';
@@ -85,12 +85,12 @@ export class CodexHost implements AgentHost {
           const item: AgentItem = { id: thread.id, kind: 'chat', title: thread.title, project: project.name, projectId: project.id,
             writable: thread.writable, runStatus: thread.status,
             ...(updatedAt !== undefined && Number.isSafeInteger(updatedAt) && { updatedAt }),
-            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue', 'upload'] as const : ['takeover', 'fork'] as const)] };
+            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue', 'upload', 'compact', 'archive', 'mcp', 'status'] as const : ['takeover', 'fork'] as const)] };
           if (index < 0) items.push(item); else items[index] = item;
         }
       }
       if (this.control) for (const project of projects.filter(p => this.ids.includes(p.id))) items.unshift({ id: project.id, kind: 'project',
-        title: '新建 Codex 会话', project: project.name, projectId: project.id, writable: this.control.ready, operations: this.control.ready ? ['create', 'models', 'upload'] : [] });
+        title: '新建 Codex 会话', project: project.name, projectId: project.id, writable: this.control.ready, operations: this.control.ready ? ['create', 'models', 'upload', 'mcp', 'status'] : [] });
       if (items.length > 512) throw new Error('Codex 共享目录超过 512 项，请减少共享项目');
       if (this.closed) return;
       this.items = new Map(items.map(item => [item.id, item]));
@@ -106,7 +106,7 @@ export class CodexHost implements AgentHost {
     }
   }
   async handle(call: AgentCall) {
-    if (['create', 'takeover', 'fork', 'release'].includes(call.op)) return this.withCatalog(() => this.handleCall(call));
+    if (['create', 'takeover', 'fork', 'release', 'archive'].includes(call.op)) return this.withCatalog(() => this.handleCall(call));
     return this.handleCall(call);
   }
   private async handleCall(call: AgentCall) {
@@ -115,10 +115,12 @@ export class CodexHost implements AgentHost {
       if (!item || this.closed) throw new Error('Codex 共享入口已关闭');
       const write = checkAgentCall(item, call.op, call.args);
       const control = this.control;
-      if (control && ['create', 'message', 'steer', 'stop', 'respond', 'activity', 'takeover', 'fork', 'release', 'models', 'queue', 'dequeue', 'upload'].includes(call.op)) {
+      if (control && ['create', 'message', 'steer', 'stop', 'respond', 'activity', 'takeover', 'fork', 'release', 'models', 'queue', 'dequeue', 'upload', 'compact', 'archive', 'mcp', 'status'].includes(call.op)) {
         const action = async () => {
           // The browser cannot supply a cwd, endpoint, sandbox override or arbitrary RPC.
           if (call.op === 'models') return control.models();
+          if (call.op === 'mcp') return control.mcpStatus();
+          if (call.op === 'status') return control.threadStatus(item.id);
           if (call.op === 'upload') return this.files.chunk(call.args);
           const attachments = this.files.resolve(call.args.attachments);
           if (call.op === 'queue') return control.queue(item.id);
@@ -127,6 +129,7 @@ export class CodexHost implements AgentHost {
             return control.create(item.id, String(call.args.text), {
               ...(typeof call.args.model === 'string' && { model: call.args.model }),
               ...(typeof call.args.effort === 'string' && { effort: call.args.effort }),
+              ...(typeof call.args.collaborationMode === 'string' && { collaborationMode: call.args.collaborationMode as CodexCollaborationMode }),
               attachments,
             });
           }
@@ -137,6 +140,8 @@ export class CodexHost implements AgentHost {
             return call.op === 'takeover' ? control.takeover(saved) : control.fork(saved);
           }
           if (call.op === 'release') return control.release(item.id);
+          if (call.op === 'compact') return control.compact(item.id);
+          if (call.op === 'archive') return control.archive(item.id);
           if (call.op === 'activity') {
             const activity = await control.activity(item.id, call.args.cursor as string | undefined);
             if (!call.args.cursor) {
@@ -151,6 +156,7 @@ export class CodexHost implements AgentHost {
           return control.message(item.id, String(call.args.text), call.op === 'steer' ? String(call.args.expectedTurnId) : undefined, {
             ...(typeof call.args.model === 'string' && { model: call.args.model }),
             ...(typeof call.args.effort === 'string' && { effort: call.args.effort }),
+            ...(typeof call.args.collaborationMode === 'string' && { collaborationMode: call.args.collaborationMode as CodexCollaborationMode }),
             attachments,
           });
         };
@@ -160,7 +166,7 @@ export class CodexHost implements AgentHost {
         this.result(call.requestId, value);
         // A never-started thread may disappear on unsubscribe; acknowledge before
         // catalog removal detaches its viewer and cancels outstanding requests.
-        if (['create', 'takeover', 'fork', 'release'].includes(call.op)) await this.refreshCatalog();
+        if (['create', 'takeover', 'fork', 'release', 'archive'].includes(call.op)) await this.refreshCatalog();
         return;
       }
       const thread = (await codexThreads(this.home, this.ids)).find(t => t.id === call.sessionId);

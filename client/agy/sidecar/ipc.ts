@@ -1,5 +1,5 @@
 import type { SidecarCall } from '../types.ts';
-export interface Endpoint { path: string; userTurns: boolean; media?: boolean }
+export interface Endpoint { path: string; userTurns: boolean; media?: boolean; interactions?: boolean }
 import { errorCode } from '../../../shared/errors.ts';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -85,9 +85,9 @@ export async function endpoint(dataDir: string): Promise<Endpoint | null> {
   let legacy, failure;
   for (const path of await candidates()) {
     try {
-      const capabilities = await exchange<{ dataDir?: string; userTurns?: boolean; media?: boolean }>(path, { ping: true }, 2500);
+      const capabilities = await exchange<{ dataDir?: string; userTurns?: boolean; media?: boolean; interactions?: boolean }>(path, { ping: true }, 2500);
       if (capabilities?.dataDir && !samePath(capabilities.dataDir, dataDir)) continue;
-      if (capabilities?.userTurns) return { path, userTurns: true, media: capabilities.media === true };
+      if (capabilities?.userTurns) return { path, userTurns: true, media: capabilities.media === true, interactions: capabilities.interactions === true };
       legacy = { path, userTurns: false };
     } catch (error) {
       // A stale `.pipe` file of an exited sidecar points at a pipe that no longer exists.
