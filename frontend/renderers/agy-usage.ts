@@ -16,10 +16,10 @@ function clampFraction(value: number | null | undefined): number | null {
 
 export function selectModelQuota(
   usage: Usage | null | undefined,
-  model?: Pick<ModelOption, 'id' | 'family' | 'variant'> | null,
+  model?: Pick<ModelOption, 'id' | 'family' | 'variant' | 'planner'> | null,
 ): ModelQuota | null {
   if (!usage?.groups?.length) return null;
-  const haystack = [model?.id, model?.family, model?.variant].filter(Boolean).join(' ').toLowerCase();
+  const haystack = [model?.id, model?.planner || model?.family, model?.variant].filter(Boolean).join(' ').toLowerCase();
   let group: Usage['groups'][number] | undefined;
   if (/\b(claude|sonnet|opus|haiku|gpt|openai)\b|gpt-/.test(haystack)) {
     group = usage.groups.find(g => /claude|gpt/i.test(g.name));

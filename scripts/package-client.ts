@@ -1,5 +1,5 @@
 import { build, Platform, Arch } from 'electron-builder';
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { electronConfig, packageTargets } from './electron-config.ts';
@@ -27,26 +27,30 @@ for (const arch of target.arches) {
   await cp('dist/client/main.mjs', join(app, 'dist/client/main.mjs'));
   await cp('dist/desktop', join(app, 'dist/desktop'), { recursive: true });
   await cp('web/logo.png', join(app, 'web/logo.png'));
-  const dependencies: Record<string, string> = {};
+  const pty = dirname(require.resolve('node-pty/package.json'));
+  const dependencies = { 'node-pty': JSON.parse(await readFile(join(pty, 'package.json'), 'utf8')).version };
+  const destination = join(app, 'node_modules/node-pty');
+  const prebuild = `prebuilds/${target.platform === 'win' ? 'win32' : 'darwin'}-${arch}`;
+  await mkdir(destination, { recursive: true });
+  for (const file of ['package.json', 'LICENSE', 'lib', prebuild]) {
+    await cp(join(pty, file), join(destination, file), { recursive: true, filter: file => !/\.(?:map|pdb)$|\.test\.js$/.test(file) });
+  }
+  // Resolve this transitive dependency from node-pty so pnpm's isolated layout works.
+  const napi = dirname(createRequire(join(pty, 'package.json')).resolve('node-addon-api/package.json'));
+  await cp(napi, join(app, 'node_modules/node-addon-api'), { recursive: true });
   if (target.platform === 'win') {
-    const pty = dirname(require.resolve('node-pty/package.json'));
-    dependencies['node-pty'] = JSON.parse(await readFile(join(pty, 'package.json'), 'utf8')).version;
-    const destination = join(app, 'node_modules/node-pty');
-    await mkdir(destination, { recursive: true });
-    for (const file of ['package.json', 'LICENSE', 'lib', `prebuilds/win32-${arch}`]) {
-      await cp(join(pty, file), join(destination, file), { recursive: true, filter: file => !/\.(?:map|pdb)$|\.test\.js$/.test(file) });
-    }
-    // Resolve this transitive dependency from node-pty so pnpm's isolated layout works.
-    const napi = dirname(createRequire(join(pty, 'package.json')).resolve('node-addon-api/package.json'));
-    await cp(napi, join(app, 'node_modules/node-addon-api'), { recursive: true });
     for (const file of ['conpty.node', 'conpty_console_list.node', 'pty.node', 'conpty/conpty.dll', 'conpty/OpenConsole.exe']) {
-      const binary = await readFile(join(destination, `prebuilds/win32-${arch}`, file));
+      const binary = await readFile(join(destination, prebuild, file));
       const offset = binary.readUInt32LE(0x3c);
       if (binary.toString('ascii', 0, 2) !== 'MZ' || binary.toString('ascii', offset, offset + 4) !== 'PE\0\0' || binary.readUInt16LE(offset + 4) !== 0x8664) {
         throw new Error(`node-pty 不是 Windows x64 二进制：${file}`);
       }
     }
-  } else await preparePython(join(staging, 'bridge'), arch);
+  } else {
+    // The npm archive can ship the helper without an executable bit.
+    await chmod(join(destination, prebuild, 'spawn-helper'), 0o755);
+    await preparePython(join(staging, 'bridge'), arch);
+  }
   await writeFile(join(app, 'package.json'), JSON.stringify({ name: 'linkdeck', productName: 'LinkDeck', version: metadata.version,
     description: metadata.description, author: 'LinkDeck', private: true, type: 'module', main: 'dist/client/main.mjs', dependencies }, null, 2) + '\n');
   // Electron downloads its development runtime lazily; clean installs have no dist.

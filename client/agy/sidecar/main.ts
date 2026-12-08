@@ -1,7 +1,7 @@
 import { errorMessage } from '../../../shared/errors.ts';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { ipcDir, pipeName, privateDirectory, publishPipe } from './ipc.ts';
+import { ipcDir, pipeName, privateDirectory, publishPipe, submissionTimeout } from './ipc.ts';
 import { cancelCascade, createConversation, deleteQueuedMessage, modelOptions, probeRuntime, queuedMessages, respondInteraction, sendMessage, stepActivity } from './message.ts';
 
 await privateDirectory(true);
@@ -17,6 +17,7 @@ const server = createServer(socket => {
     socket.off('data', receive);
     try {
       const message = JSON.parse(input);
+      if (message.op === 'create' || message.op === 'message') socket.setTimeout(submissionTimeout(message) + 5_000);
       let value;
       if (message.ping === true) {
         await probeRuntime();

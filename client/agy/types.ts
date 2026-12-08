@@ -36,9 +36,18 @@ export interface ConversationSummary {
 }
 export interface ModelReference { model?: string; alias?: string }
 export interface NativeModel { modelId: string; disabled?: boolean; modelOrAlias: ModelReference; label?: string; tagTitle?: string }
-export interface ModelConfig { errorMessage?: string; clientModelConfigs?: NativeModel[]; defaultOverrideModelConfig?: { modelOrAlias?: ModelReference } }
-export interface UserConfig { plannerConfig?: { planModel?: string; requestedModel?: ModelReference; modelName?: string; [key: string]: unknown }; [key: string]: unknown }
-export interface NativeInput { userConfig?: UserConfig; userAgentSpec?: unknown }
+export interface ModelConfig {
+  errorMessage?: string; clientModelConfigs?: NativeModel[]; defaultOverrideModelConfig?: { modelOrAlias?: ModelReference };
+  groupedModels?: Record<string, { displayName: string; supportedThinkingLevels?: { thinkingSuffix: string; thinkingDisplayName: string }[] }>;
+}
+export interface UserConfig {
+  plannerConfig?: { planModel?: string; requestedModel?: ModelReference; modelName?: string; planExecuteConfig?: { executionModel?: string }; [key: string]: unknown };
+  [key: string]: unknown;
+}
+export interface NativeInput {
+  userConfig?: UserConfig;
+  userAgentSpec?: { builtinAgent?: { defaultAgent?: { planExecute?: boolean; [key: string]: unknown }; [key: string]: unknown }; [key: string]: unknown };
+}
 export interface SidecarCall {
   op?: string; id?: string; start?: number; projectId?: string; text?: string; model?: string;
   lastInput?: number; delivery?: string; messageId?: string;

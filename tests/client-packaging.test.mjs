@@ -25,7 +25,12 @@ test('packaging lets the builder provision Electron for native and cross-archite
     `,
     'node:fs/promises': `
       export const writes = [];
-      export async function readFile() { return ${JSON.stringify(metadata)}; }
+      export async function readFile(path) {
+        const metadata = ${JSON.stringify(metadata)};
+        if (path.endsWith('node-pty/package.json')) return JSON.stringify({ version: JSON.parse(metadata).optionalDependencies['node-pty'] });
+        return metadata;
+      }
+      export async function chmod() {}
       export async function cp() {}
       export async function mkdir() {}
       export async function rm() {}
@@ -55,6 +60,7 @@ test('packaging lets the builder provision Electron for native and cross-archite
   assert.deepEqual(calls.map(call => call.targets.arch), ['x64', 'arm64']);
   for (const [, data] of writes) {
     const pkg = JSON.parse(data);
+    assert.equal(pkg.dependencies['node-pty'], JSON.parse(metadata).optionalDependencies['node-pty']);
     assert.equal('ip2region' in (pkg.dependencies || {}), false, 'desktop installer must not include ip2region');
   }
   for (const { config, publish } of calls) {

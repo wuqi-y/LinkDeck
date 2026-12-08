@@ -1362,6 +1362,9 @@
   color: var(--text-primary);
 }
 
+.terminal-source-tab { border: 0; }
+.terminal-source-tab:not(.active) { background: transparent; }
+
 .mode-tab.active {
   background: var(--bg-elevated);
   color: var(--text-primary);

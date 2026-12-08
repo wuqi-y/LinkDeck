@@ -14,15 +14,12 @@ export function electronConfig({ platform, arch, staging, electronVersion, signi
   return {
     appId: 'com.linkdeck.client', productName: 'LinkDeck', electronVersion,
     directories: { app: join(staging, 'app'), output: resolve('release', `${platform}-${arch}`), buildResources: resolve('electron') },
-    // The Mac JS dependencies are bundled. Prevent electron-builder's parent
-    // directory dependency search from pulling the checkout's node_modules in.
-    files: ['dist/**', 'web/logo.png', 'package.json', ...(platform === 'mac' ? ['!node_modules/**'] : [])],
+    files: ['dist/**', 'web/logo.png', 'package.json'],
     asar: true, asarUnpack: ['node_modules/node-pty/**'],
     // Keep an English fallback plus both Chinese locales for native Chromium UI.
     electronLanguages: ['en-US', 'zh-CN', 'zh-TW'],
     compression: 'maximum',
-    // node-pty 1.1.0 ships Node-API binaries. We copy and verify only the target
-    // Windows prebuild; rebuilding on macOS would replace it with the host ABI.
+    // Use the staged Node-API prebuild for the target, including when cross-compiling.
     npmRebuild: false,
     // Runtime downloads use the signed R2 index; builds never publish implicitly.
     publish: null,
@@ -83,8 +80,10 @@ export function electronConfig({ platform, arch, staging, electronVersion, signi
       const app = join(context.appOutDir, 'LinkDeck.app');
       verifyMacSignature(app, signing?.stable ?? false);
       const python = join(app, 'Contents/Resources/bridge/python/bin/python3.12');
-      run('/usr/bin/codesign', ['--verify', '--strict', python]);
-      for (const binary of [join(app, 'Contents/MacOS/LinkDeck'), python]) {
+      const native = join(app, `Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-${arch}`);
+      const dependencies = [python, join(native, 'pty.node'), join(native, 'spawn-helper')];
+      for (const binary of dependencies) run('/usr/bin/codesign', ['--verify', '--strict', binary]);
+      for (const binary of [join(app, 'Contents/MacOS/LinkDeck'), ...dependencies]) {
         run('/usr/bin/lipo', [binary, '-verify_arch', arch === 'x64' ? 'x86_64' : 'arm64']);
       }
       if (arch === process.arch) verifyPythonRuntime(join(app, 'Contents/Resources/bridge'));

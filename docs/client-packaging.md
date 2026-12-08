@@ -56,9 +56,9 @@ Windows 默认未做 Authenticode 签名，系统可能显示未知发布者 / S
 
 - 主进程、桌面页面、preload 和 Antigravity Sidecar 独立编译；不携带 `.env`、用户数据、服务端、源码目录、开发 TS 加载器。
 - Mac 内嵌对应 CPU 的便携 CPython 3.12.12（python-build-standalone 20251120，下载和缓存均校验固定 SHA-256），以及 `client/bridge/requirements.txt` 中锁定的纯 Python 依赖。构建时执行架构检查，在同架构机器上验证依赖可导入。依赖包自带许可证随 Python 一同保留。
-- Windows 内嵌 node-pty 1.1.0 的 Node-API x64 预编译模块及 ConPTY 辅助程序，全部放到 `app.asar.unpacked`。构建验证必需二进制的 PE 架构，不把 Mac 原生模块混入 Windows 包。
+- 安装包将目标架构的 node-pty 1.1.0 预编译模块和辅助程序放到 `app.asar.unpacked`。Mac 校验 PTY 模块与 `spawn-helper` 的架构和签名，Windows 校验 ConPTY 文件的 PE 架构。
 - 安装版的配置和附件写入 `~/Library/Application Support/LinkDeck`（Mac）或 `%APPDATA%\LinkDeck`（Windows）；开发版继续使用项目的 `.client-data`。应用资源保持只读。
-- 首次打开需要填写自己的 Server 地址与 Client 密钥。Mac 仍需安装 iTerm2、启用 Python API 并允许连接；Windows 使用系统 PowerShell 或已安装的 PowerShell 7。
+- 首次远程连接需填写自己的 Server 地址与 Client 密钥。Mac 的本机终端使用登录 Shell。只有同步现有 iTerm2 会话时才需安装 iTerm2，启用 Python API 并允许连接。Windows 使用系统 PowerShell 或已安装的 PowerShell 7。
 - Antigravity 扩展运行编译后的独立 JS，使用应用自带 Electron 的 Node 模式；如果同名扩展是用户自定义配置，继续明确报错，避免覆盖。
 
 `dist/` 是构建中间产物，`release/` 是安装包及解包应用，均不提交 Git。客户端包含签名校验和自动更新控制器；打包不携带发布凭据，也不启动发布服务。

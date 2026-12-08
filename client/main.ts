@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { MAX_BLOCK_ENTRIES, MAX_KICK_MINUTES, blockRules, describeBrowser, validateBrowserId, type BlockEntry } from '../shared/web-access.ts';
 import { pathToFileURL } from 'node:url';
 import { PowerShellHost } from './terminal/powershell.ts';
+import { MacTerminalHost } from './terminal/mac.ts';
 import { configureUploads } from './files/upload.ts';
 import { decryptCredential } from './credentials.ts';
 import { ClientUpdater } from './update/controller.ts';
@@ -100,14 +101,14 @@ async function bootstrap() {
   // Browsers the owner blocked, and lockouts after a kick. Kept in the config, sent with every hello.
   let blocklist: BlockEntry[] = (saved.webBlocklist ?? []).filter(entry => entry.until === null || entry.until > Date.now());
   const activeBlocks = () => blocklist.filter(entry => entry.until === null || entry.until > Date.now());
-  // Windows has no iTerm2: the Client hosts PowerShell sessions itself, for as long as it runs.
-  const terminals = process.platform === 'win32' ? new PowerShellHost() : null;
+  const mac = process.platform === 'darwin';
+  const terminals = process.platform === 'win32' ? new PowerShellHost() : mac ? new MacTerminalHost() : null;
   const bridge = app.isPackaged && process.platform === 'darwin' ? {
     command: path.join(process.resourcesPath, 'bridge/python/bin/python3.12'),
     // Isolated mode ignores PYTHONPATH/user packages; -B keeps signed resources read-only.
     args: ['-I', '-B', '-u', path.join(process.resourcesPath, 'bridge/iterm_bridge.py')], cwd: dataPath,
   } : undefined;
-  const connection = new Connection({ root, identity: () => ({ deviceId: identity.deviceId, secret: identity.secret, verifier }), blocklist: () => blockRules(blocklist), terminals, bridge });
+  const connection = new Connection({ root, identity: () => ({ deviceId: identity.deviceId, secret: identity.secret, verifier }), blocklist: () => blockRules(blocklist), terminals, bridge, enableITerm2: mac });
   let window: BrowserWindow | null = null;
   let tray: Tray | null = null;
   // Closing the window only hides it; real exits go through app.quit() (tray menu, ⌘Q, OS shutdown).
@@ -308,7 +309,7 @@ async function bootstrap() {
       message: `LinkDeck ${release.version} 已可用`, detail: release.notes.slice(0, 2000),
       buttons: ['下载更新', '稍后'], defaultId: 0, cancelId: 1, noLink: true })).response === 0,
     confirmInstall: async release => (await showUpdateDialog({ type: 'info', title: '更新已准备好',
-      message: `重启并安装 LinkDeck ${release.version}？`, detail: '重启会断开远程连接并关闭客户端托管的 PowerShell 会话。选择稍后可继续使用，应用不会自行退出安装。',
+      message: `重启并安装 LinkDeck ${release.version}？`, detail: '重启会断开远程连接并关闭客户端托管的终端会话。选择稍后可继续使用，应用不会自行退出安装。',
       buttons: ['重启并安装', '稍后'], defaultId: 1, cancelId: 1, noLink: true })).response === 0,
   });
   let locallyReady = false;

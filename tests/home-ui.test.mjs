@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { reactDom } from './helpers/react-dom.mjs';
 import { Socket } from './helpers/transport.mjs';
 import { createVault } from '../frontend/state/devices.ts';
@@ -18,7 +18,9 @@ async function fixture(t, saved = []) {
   for (const device of saved) vault.save(device);
   const sockets = [];
   const env = { socket: () => { const socket = new Socket(); sockets.push(socket); return socket; }, credentials: () => vault.credentials('all') };
-  await dom.render(createElement(MemoryRouter, null, createElement(HomePage, { vault, env })));
+  let location;
+  function Home() { location = useLocation(); return createElement(HomePage, { vault, env }); }
+  await dom.render(createElement(MemoryRouter, null, createElement(Home)));
   const $ = selector => dom.document.querySelector(selector);
   const type = (selector, value) => dom.act(async () => {
     const input = $(selector);
@@ -33,8 +35,32 @@ async function fixture(t, saved = []) {
     socket.receive({ type: 'auth-result', deviceId: devices[0].deviceId, ...reply });
     await new Promise(resolve => setImmediate(resolve));
   });
-  return { dom, vault, sockets, $, type, submit, answer };
+  return { dom, vault, sockets, $, type, submit, answer, location: () => location };
 }
+
+test('the home card offers a direct iTerm2 shortcut only for the Mac device', async t => {
+  const f = await fixture(t, [
+    { id: '111111111', password: 'mac-password', name: '办公室电脑' },
+    { id: '222222222', password: 'win-password', name: 'MacBook' },
+  ]);
+  const shortcuts = id => [...f.dom.document.querySelectorAll(`.device-card:nth-child(${id}) .device-shortcuts button`)].map(button => button.textContent);
+  assert.deepEqual(shortcuts(1), ['终端', 'Antigravity', 'Codex']);
+  const home = f.sockets[0];
+  await f.dom.act(async () => {
+    home.onopen();
+    home.receive({ type: 'auth-result', deviceId: '111111111', status: 'ok', name: '办公室电脑', supportsITerm2: true });
+    home.receive({ type: 'auth-result', deviceId: '222222222', status: 'ok', name: 'MacBook', supportsITerm2: false });
+  });
+  assert.deepEqual(shortcuts(1), ['终端', 'iTerm2', 'Antigravity', 'Codex']);
+  assert.deepEqual(shortcuts(2), ['终端', 'Antigravity', 'Codex']);
+  await f.dom.act(async () => f.vault.reload());
+  assert.equal(f.vault.find('111111111').supportsITerm2, true);
+  await f.dom.click('.device-card:first-child .device-shortcuts button:nth-child(2)');
+  assert.equal(f.vault.store.getState().active, '111111111');
+  assert.equal(f.location().pathname + f.location().search, '/terminal?source=iterm2');
+  await f.dom.click('.device-card:first-child .device-shortcuts button:first-child');
+  assert.equal(f.location().pathname + f.location().search, '/terminal');
+});
 
 test('an empty device list offers to add a client and verifies the password before saving it', async t => {
   const f = await fixture(t);

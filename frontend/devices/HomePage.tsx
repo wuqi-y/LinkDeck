@@ -11,7 +11,8 @@ import { errorMessage } from '../../shared/errors.ts';
 import { deviceStatus, type HomeState } from './access.tsx';
 import { verifyDevice } from './verify.ts';
 
-const WORKSPACES = [['/terminal', '终端'], ['/agy', 'Antigravity'], ['/codex', 'Codex']] as const;
+const ITERM2_PATH = '/terminal?source=iterm2';
+const WORKSPACES = [['/terminal', '终端'], [ITERM2_PATH, 'iTerm2'], ['/agy', 'Antigravity'], ['/codex', 'Codex']] as const;
 const LAST_WORKSPACE = 'linkdeck-last-workspace';
 const icon = (path: ReactNode) => <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">{path}</svg>;
 const icons = {
@@ -61,7 +62,7 @@ function DeviceDialog({ dialog, vault, env, onClose, onSaved }: { dialog: Dialog
     try {
       const result = await verifyDevice({ deviceId, password }, env);
       if (refused(result.status)) { setError(result.reason || '设备密码不正确'); return; }
-      const device = vault.save({ id: deviceId, password, name: result.name || name });
+      const device = vault.save({ id: deviceId, password, name: result.name || name, supportsITerm2: result.supportsITerm2 });
       onSaved(device, result.status === 'offline' ? '设备当前离线，已保存。设备上线后即可进入。' : editing ? '密码已更新' : '已添加客户端');
     } catch (failure) { setError(errorMessage(failure)); }
     finally { setWorking(false); }
@@ -117,7 +118,7 @@ function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose(): void
 
 export function HomePage({ vault = defaultVault, env = homeEnvironment, channel: supplied }: { vault?: Vault; env?: ChannelEnvironment; channel?: Channel }) {
   // Only checks passwords: device owners do not see the list as a remote session.
-  const [channel] = useState(() => supplied || createChannel({ ...env, probe: true }));
+  const [channel] = useState(() => supplied || createChannel({ ...env, probe: true }, vault));
   const { devices, active, storageError } = useStore(vault.store);
   const { auth, connection } = useStore(channel.store);
   const navigate = useNavigate(), location = useLocation();
@@ -138,8 +139,10 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
     // The owner disconnected or blocked this browser; a temporary lockout may have ended.
     if (status === 'kicked' || status === 'blocked') { channel.refresh(); setToast('正在重新检查'); return; }
     vault.activate(device.id);
-    if (WORKSPACES.some(([route]) => route === path)) writePreference(LAST_WORKSPACE, path);
-    navigate(path);
+    const supportsITerm2 = auth[device.id]?.supportsITerm2 ?? device.supportsITerm2;
+    const destination = path === ITERM2_PATH && !supportsITerm2 ? '/terminal' : path;
+    if (WORKSPACES.some(([route]) => route === destination)) writePreference(LAST_WORKSPACE, destination);
+    navigate(destination);
   };
   const remove = (device: SavedDevice) => setConfirm({
     title: `删除「${device.name || formatDeviceId(device.id)}」？`, action: '删除',
@@ -177,6 +180,7 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
         <ul className="device-grid" aria-label="已添加的客户端">
           {devices.map(device => {
             const status = deviceStatus(auth[device.id], connection), title = device.name || '未命名设备';
+            const supportsITerm2 = auth[device.id]?.supportsITerm2 ?? device.supportsITerm2;
             return <li key={device.id} className={`device-card ${status.tone}${device.id === active ? ' current' : ''}`}>
               <div className="device-card-head">
                 <span className="device-card-icon">{icons.device}</span>
@@ -198,7 +202,8 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
                   {ownerRefused(auth[device.id]?.status) ? '重新检查' : status.tone === 'error' ? '更新密码' : '进入'}{status.tone !== 'error' && icons.arrow}
                 </button>
                 <div className="device-shortcuts" role="group" aria-label={`直接进入「${title}」的工作区`}>
-                  {WORKSPACES.map(([path, label]) => <button key={path} type="button" className="btn-ghost" disabled={status.tone === 'error'} onClick={() => enter(device, path)}>{label}</button>)}
+                  {WORKSPACES.filter(([path]) => path !== ITERM2_PATH || supportsITerm2).map(([path, label]) =>
+                    <button key={path} type="button" className="btn-ghost" disabled={status.tone === 'error'} onClick={() => enter(device, path)}>{label}</button>)}
                 </div>
               </div>
             </li>;

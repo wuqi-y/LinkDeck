@@ -59,5 +59,10 @@ export interface ConversationPage {
   timingError?: string;
 }
 export interface QueuedMessage { id: string; text: string; delivery?: string }
-export interface ModelOption { id: string; family: string; variant: string; tag: string }
+export interface ModelOption {
+  id: string; family: string; variant: string; tag: string;
+  /** Planner name for variants shown under the Orchestrator menu. */
+  planner?: string;
+  preferred?: boolean;
+}
 export interface ModelOptions { models: ModelOption[]; selected: string }

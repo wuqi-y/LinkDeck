@@ -1,3 +1,15 @@
+export const MAX_HOSTED_TERMINALS = 16;
+export type TerminalKind = 'iterm2' | 'powershell' | 'shell';
+export interface ITerm2Status { status: 'offline' | 'connecting' | 'ready' | 'error'; detail: string }
+
+export function isHostedTerminal(kind: TerminalKind | undefined) {
+  return kind === 'powershell' || kind === 'shell';
+}
+
+export function terminalLabel(kind: TerminalKind = 'iterm2') {
+  return kind === 'powershell' ? 'PowerShell' : kind === 'shell' ? '终端' : 'iTerm2';
+}
+
 export interface TerminalSession {
   id: string;
   title: string;
@@ -5,6 +17,8 @@ export interface TerminalSession {
   tab: string;
   tabTitle?: string;
   cwd?: string;
+  /** Present for iTerm2 panes shared alongside a Mac's hosted terminals. */
+  source?: 'iterm2';
   /** Last output or local focus, in ms, rounded down to 15 s. */
   activeAt?: number;
 }

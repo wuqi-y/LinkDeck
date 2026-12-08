@@ -101,6 +101,45 @@ test('Codex renders a real thumbnail for a desktop image and hides its duplicate
   assert.ok(f.calls.some(c => c.op === 'file' && c.args.path === path && c.args.view === 'preview'));
 });
 
+test('Codex shows a sent Web upload as a thumbnail and opens it in the file viewer', async t => {
+  const dom = await reactDom(t);
+  const path = '/client/uploads/12345678-1234-4234-8234-123456789abc/截图.png';
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=';
+  const requests = [];
+  const workspace = createWorkspace(environment(new Socket()));
+  const saved = { ...chat, writable: false, operations: ['history', 'file'] };
+  const message = { offset: 1, role: '你', images: [{ path }],
+    text: '# Files mentioned by the user:\n\n## notes.txt: /client/uploads/notes.txt\n\n## My request:\n' };
+  workspace.store.setState({
+    authenticated: true,
+    devices: [{ id: 'mac', name: 'Mac', agents: [{ id: 'codex', name: 'Codex', detail: '', items: [saved] }] }],
+  });
+  workspace.call = async (op, args) => {
+    if (op === 'history') return { version: '1', before: null, end: 2, messages: [message] };
+    requests.push([op, args]);
+    return { path, view: 'preview', size: Buffer.from(data, 'base64').length, version: 'b'.repeat(64), offset: 0, mime: 'image/png', data };
+  };
+  await dom.render(createElement(WorkspaceContext.Provider, { value: workspace },
+    createElement(MemoryRouter, { initialEntries: ['/codex/mac/chat'] },
+      createElement(Routes, null, createElement(Route, { path: '/codex/:deviceId/:sessionId', element: createElement(CodexConversation) })))));
+  const dialog = dom.document.querySelector('.file-viewer');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  await dom.act(async () => workspace.store.setState({ attached: true }));
+
+  const thumb = dom.document.querySelector('.cx-user-image img');
+  assert.match(thumb?.getAttribute('src') ?? '', /^blob:/);
+  assert.equal(thumb.alt, '截图.png');
+  assert.equal(dom.document.querySelector('.cx-user-att:not(.cx-user-image)').textContent, 'notes.txt');
+  const request = ['file', { path, view: 'preview', offset: 0 }];
+  assert.deepEqual(requests, [request]);
+
+  await dom.click('.cx-user-image');
+  assert.equal(dialog.open, true);
+  assert.match(dialog.querySelector('.file-preview-media')?.getAttribute('src') ?? '', /^blob:/);
+  assert.deepEqual(requests, [request, request]);
+});
+
 test('active Codex uses steering when queue unsupported and stop never masquerades as completed', async t => {
   const f = await fixture(t, { activity: { ...idle, runStatus: 'active', turnId: 'turn-one' } });
   await f.submit();

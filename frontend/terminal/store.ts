@@ -1,15 +1,16 @@
 import { createStore } from 'zustand/vanilla';
 import { createChannel, RequestTimeoutError, type ChannelEnvironment } from '../state/channel.ts';
-import type { Scrollback, ScrollbackPage, TerminalSession, TerminalScreen } from '../../shared/terminal.ts';
-import { MAX_SCROLL_STEPS, validateInput, validateScreen, validateScrollbackPage, validateSessions, requireId, requireString } from '../../shared/protocol.ts';
+import { terminalLabel, type ITerm2Status, type Scrollback, type ScrollbackPage, type TerminalKind, type TerminalSession, type TerminalScreen } from '../../shared/terminal.ts';
+import { MAX_SCROLL_STEPS, terminalKind, validateInput, validateITerm2Status, validateScreen, validateScrollbackPage, validateSessions, requireId, requireString } from '../../shared/protocol.ts';
 import { errorMessage } from '../../shared/errors.ts';
 import { MAX_RETAINED_LINES, mergeHistory, prependHistory } from './scrollback.ts';
 import { normalizeInput } from './keyboard.ts';
 
-/** `powershell`: a Windows Client hosts the shells, so pages may open and close them. */
-export type TerminalKind = 'iterm2' | 'powershell';
-export interface TerminalDevice { id: string; name: string; status: string; detail: string; terminal: TerminalKind; sessions: TerminalSession[] }
-export const terminalName = (device?: Pick<TerminalDevice, 'terminal'> | null) => device?.terminal === 'powershell' ? 'PowerShell' : 'iTerm2';
+export interface TerminalDevice {
+  id: string; name: string; status: string; detail: string; terminal: TerminalKind; sessions: TerminalSession[];
+  iterm2?: ITerm2Status;
+}
+export const terminalName = (device?: TerminalDevice, session?: TerminalSession) => terminalLabel(session?.source ?? device?.terminal);
 export interface TerminalSelection { deviceId: string; sessionId: string }
 export interface TerminalState {
   devices: TerminalDevice[]; selected: TerminalSelection | null; attached: boolean; owned: boolean; busy: boolean;
@@ -17,7 +18,7 @@ export interface TerminalState {
   draft: string; commands: string[]; historyIndex: number; draftBeforeHistory: string;
   /** An older scrollback page is on its way. */
   loadingOlder: boolean;
-  /** The oldest row iTerm2 still keeps, once a page has reported it. */
+  /** The oldest row the host still keeps, once a page has reported it. */
   historyFloor: number | null;
 }
 const SCROLL_IN_FLIGHT = 3;
@@ -61,7 +62,8 @@ export function createTerminal(env?: ChannelEnvironment) {
       case 'catalog': {
         if (!Array.isArray(message.devices)) throw new Error('设备目录无效');
         const devices = message.devices.map(d => ({ id: requireId(d.id), name: requireString(d.name, '设备名', 120),
-          status: String(d.status), detail: String(d.detail || ''), terminal: d.terminal === 'powershell' ? 'powershell' as const : 'iterm2' as const, sessions: validateSessions(d.sessions) }));
+          status: String(d.status), detail: String(d.detail || ''), terminal: terminalKind(d.terminal), sessions: validateSessions(d.sessions),
+          ...(d.iterm2 !== undefined && { iterm2: validateITerm2Status(d.iterm2) }) }));
         store.setState({ devices }); attach(); break;
       }
       case 'attached': if (matches) { attaching = false; store.setState({ attached: true, error: '' }); } break;
@@ -91,8 +93,9 @@ export function createTerminal(env?: ChannelEnvironment) {
       void pending.then(() => {
         if (generation !== current) return;
         inputCount--;
-        const device = store.getState().devices.find(d => d.id === store.getState().selected?.deviceId);
-        store.setState({ inputStatus: inputCount ? `等待确认 ${inputCount}` : `输入已交给 ${terminalName(device)}` });
+        const device = state.devices.find(d => d.id === state.selected?.deviceId);
+        const session = device?.sessions.find(s => s.id === state.selected?.sessionId);
+        store.setState({ inputStatus: inputCount ? `等待确认 ${inputCount}` : `输入已交给 ${terminalName(device, session)}` });
         feedback(inputCount ? `等待确认 ${inputCount}` : '已送达', !inputCount);
       }, error => {
         if (generation !== current) return;
@@ -105,7 +108,7 @@ export function createTerminal(env?: ChannelEnvironment) {
       return true;
     } catch (error) { store.setState({ error: errorMessage(error) }); return false; }
   };
-  /** Fetches the rows just above the retained history; the page reports where iTerm2's buffer ends. */
+  /** Fetches the rows just above the retained history; the page reports where the host's buffer ends. */
   const loadOlder = () => {
     const { attached, history, frame, loadingOlder, historyFloor } = store.getState();
     if (!attached || !history || !frame || loadingOlder || Date.now() < olderRetryAt) return false;
@@ -159,7 +162,7 @@ export function createTerminal(env?: ChannelEnvironment) {
     return true;
   };
   let creating = false;
-  /** Opens a PowerShell session on a Windows device and shows it once the catalog lists it. */
+  /** Opens a hosted shell on the selected device. */
   const createSession = async (deviceId: string) => {
     if (creating) return null;
     creating = true;
@@ -167,11 +170,11 @@ export function createTerminal(env?: ChannelEnvironment) {
       const value = await channel.call<{ sessionId?: unknown }>('terminal-create', { deviceId }, 'terminal-create-result', 12000, 32);
       return requireId(value?.sessionId, '会话 ID');
     } catch (error) {
-      store.setState({ error: `新建 PowerShell 失败：${errorMessage(error)}` });
+      store.setState({ error: `新建终端失败：${errorMessage(error)}` });
       return null;
     } finally { creating = false; }
   };
-  /** Ends the attached PowerShell session; needs input control like typing `exit`. */
+  /** Ends the attached hosted session; needs input control like typing `exit`. */
   const closeSession = async () => {
     const { attached, owned } = store.getState();
     if (!attached || !owned) { store.setState({ error: '请先接管当前会话的输入' }); return false; }

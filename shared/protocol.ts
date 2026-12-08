@@ -1,11 +1,11 @@
-import type { ScrollbackPage, TerminalScreen, TerminalSession } from './terminal.ts';
+import { MAX_HOSTED_TERMINALS, type ITerm2Status, type ScrollbackPage, type TerminalKind, type TerminalScreen, type TerminalSession } from './terminal.ts';
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const MAX_HISTORY_LINES = 1000;
 export const SCROLLBACK_PAGE_LINES = 500;
 /** Wheel events forwarded to a full-screen program per request. */
 export const MAX_SCROLL_STEPS = 10;
 export const MAX_INPUT_BYTES = 16 * 1024;
-export const MAX_SESSIONS = 512;
+export const MAX_SESSIONS = 512 + MAX_HOSTED_TERMINALS;
 const encoder = new TextEncoder();
 
 export function requireString(value: unknown, name: string, max = 200, min = 1) {
@@ -51,6 +51,7 @@ export function validateSessions(sessions: unknown): TerminalSession[] {
     const id = requireId(session.id, '会话 ID');
     if (ids.has(id)) throw new Error('重复的会话 ID');
     ids.add(id);
+    if (session.source !== undefined && session.source !== 'iterm2') throw new Error('会话来源无效');
     return {
       id,
       title: requireString(session.title, '会话标题', 512),
@@ -58,9 +59,22 @@ export function validateSessions(sessions: unknown): TerminalSession[] {
       tab: requireString(session.tab, '标签页', 160),
       ...(session.tabTitle !== undefined && { tabTitle: requireString(session.tabTitle, '标签名称', 1024, 0) }),
       ...(session.cwd !== undefined && { cwd: requireString(session.cwd, '工作目录', 8192, 0) }),
+      ...(session.source !== undefined && { source: session.source }),
       ...(session.activeAt !== undefined && { activeAt: activeTime(session.activeAt) }),
     };
   });
+}
+
+export function terminalKind(value: unknown): TerminalKind {
+  if (value === undefined || value === 'iterm2') return 'iterm2';
+  if (value === 'shell' || value === 'powershell') return value;
+  throw new Error('终端类型无效');
+}
+
+export function validateITerm2Status(value: unknown): ITerm2Status {
+  const { status, detail } = (value ?? {}) as { status?: unknown; detail?: unknown };
+  if (status !== 'offline' && status !== 'connecting' && status !== 'ready' && status !== 'error') throw new Error('iTerm2 状态无效');
+  return { status, detail: requireString(detail ?? '', 'iTerm2 状态说明', 1000, 0) };
 }
 
 export function validateScreen(message: Record<string, unknown>): TerminalScreen {

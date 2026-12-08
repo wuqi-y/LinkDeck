@@ -34,7 +34,7 @@ test('updating, renaming and deleting one or all devices', () => {
   assert.equal(vault.store.getState().devices.length, 1);
   assert.equal(vault.find('111111111').password, 'new-password');
   assert.equal(vault.find('111111111').name, 'Mac', 'an update without a name keeps the old one');
-  vault.rename('111111111', 'MacBook Pro');
+  vault.updateInfo('111111111', { name: 'MacBook Pro' });
   assert.equal(vault.find('111111111').name, 'MacBook Pro');
   vault.save({ id: '222222222', password: 'win-password' });
   vault.activate('111111111');

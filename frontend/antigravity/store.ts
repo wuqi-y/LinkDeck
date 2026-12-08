@@ -70,8 +70,7 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       if (!Array.isArray(data.models)) throw new Error('本机模型列表无效');
       // New chats start from the last model picked in this browser for the device.
       const saved = selected.kind === 'project' ? readPreference(`agy-model:${selected.deviceId}`) : '';
-      const preferred = modelChoices.get(modelKey()) || (data.models.some(m => m.id === saved) ? saved : '') || data.selected;
-      const model = data.models.find(m => m.id === preferred)?.id || '';
+      const model = [modelChoices.get(modelKey()), saved, data.selected].find(id => data.models.some(m => m.id === id)) || '';
       store.setState({ models: data, model, modelLoading: false });
       if (model) modelChoices.set(modelKey(), model);
     } catch (failure) { if (gen === generation && request === modelRequest) store.setState({ modelLoading: false, modelError: true, error: errorMessage(failure) }); }
@@ -82,10 +81,10 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     if (gen === generation && value && Array.isArray(value.groups)) store.setState({ usage: value });
     return value;
   };
-  const syncUsage = async (): Promise<void> => {
+  const syncUsage = async (refresh = false): Promise<void> => {
     const { attached, selected } = store.getState();
     if (!attached || !selected || selected.kind === 'plugin') return;
-    await readUsage(false).catch(() => {});
+    await readUsage(refresh).catch(() => {});
   };
   const loadQueue = async () => {
     const state = store.getState();

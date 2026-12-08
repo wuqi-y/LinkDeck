@@ -8,8 +8,14 @@ import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/
 import { unlinkSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { MAX_FRAME_BYTES } from '../../../shared/protocol.ts';
+import { ORCHESTRATOR_PREFIX } from './models.ts';
 
 export const ipcDir = join(homedir(), '.remote-ssh-agy');
+// New Orchestrator conversations and media submissions may take multiple native RPCs.
+export function submissionTimeout(message: SidecarCall) {
+  return message.attachments?.length || (message.op === 'create' && typeof message.model === 'string' && message.model.startsWith(ORCHESTRATOR_PREFIX))
+    ? 130_000 : 35_000;
+}
 // Windows has no Unix sockets in a private directory. The sidecar listens on a
 // random named pipe and publishes its name in `<pid>.pipe` inside the same directory.
 const PIPE_PATH = /^\\\\\.\\pipe\\remote-ssh-agy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -128,6 +134,5 @@ function exchange<T = unknown>(path: string, message: SidecarCall & { ping?: boo
 
 export async function deliver<T = unknown>(socket: Endpoint, message: SidecarCall): Promise<T> {
   if (!socket.userTurns) throw new Error('会话开关已开启，扩展更新尚未就绪，请稍后重试');
-  // Allow model/config reads to finish before the 20-second submission request.
-  return exchange<T>(socket.path, message, 35_000);
+  return exchange<T>(socket.path, message, submissionTimeout(message));
 }

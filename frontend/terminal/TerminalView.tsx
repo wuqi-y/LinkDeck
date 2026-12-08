@@ -31,6 +31,7 @@ export interface TerminalViewBindings {
 "empty-screen"?: ComponentProps<'div'>;
 "empty-title"?: ComponentProps<'h2'>;
 "empty-subtitle"?: ComponentProps<'p'>;
+"create-session"?: ComponentProps<'button'>;
 "browse-sessions"?: ComponentProps<'button'>;
 "scrollback"?: ComponentProps<'pre'>;
 "grid"?: ComponentProps<'div'>;
@@ -66,7 +67,8 @@ export interface TerminalViewBindings {
 "toast-region"?: ComponentProps<'div'>;
 }
 // Preserve the established element order, IDs and classes; behavior is supplied by the page.
-export function TerminalView({ bindings = {}, content = {} }: { bindings?: TerminalViewBindings; content?: Partial<Record<keyof TerminalViewBindings, ReactNode>> }) {
+export type TerminalViewContent = Partial<Record<keyof TerminalViewBindings | 'terminal-sources', ReactNode>>;
+export function TerminalView({ bindings = {}, content = {} }: { bindings?: TerminalViewBindings; content?: TerminalViewContent }) {
 return <><div id={"workspace"} className={"workspace"} hidden {...bindings["workspace"]}>{content["workspace"] ?? <><header className={"topbar"}><div className={"topbar-left"}><button type={"button"} id={"drawer-toggle"} className={"btn-icon btn-ghost"} aria-label={"切换会话列表"} aria-expanded={"false"} title={"切换会话列表 (⌘\\\\)"} {...bindings["drawer-toggle"]}>{content["drawer-toggle"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"3"} y={"3"} width={"18"} height={"18"} rx={"2"}></rect>
 <line x1={"9"} y1={"3"} x2={"9"} y2={"21"}></line>
 </svg>
@@ -81,7 +83,7 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 </svg>
 </>}</button>
 </div>
-<div className={"top-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}><span className={"mode-tab active"} aria-current={"page"}>{"终端"}</span>
+<div className={"top-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}>{content["terminal-sources"] ?? <span className={"mode-tab active"} aria-current={"page"}>{"终端"}</span>}
 <a href={"/agy"} className={"mode-tab mode-agent"}><span className={"mode-dot"} aria-hidden={"true"}></span>
 <span>{"Antigravity"}</span>
 </a>
@@ -147,7 +149,7 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 <div className={"terminal-stage"}><section id={"terminal"} className={"terminal"} tabIndex={0} role={"region"} aria-label={"终端屏幕，取得控制权后可使用键盘输入"} {...bindings["terminal"]}>{content["terminal"] ?? <><div id={"empty-screen"} className={"empty-screen"} {...bindings["empty-screen"]}>{content["empty-screen"] ?? <><div className={"empty-card"}><span className={"brand-mark empty-emblem"} aria-hidden={"true"}></span>
 <h2 id={"empty-title"} {...bindings["empty-title"]}>{content["empty-title"] ?? <>{"请选择一个终端会话"}</>}</h2>
 <p id={"empty-subtitle"} {...bindings["empty-subtitle"]}>{content["empty-subtitle"] ?? <>{"在左侧设备列表中选择一个终端会话，即可实时查看屏幕输出。"}</>}</p>
-<div className={"empty-actions"}><button type={"button"} id={"browse-sessions"} className={"primary"} {...bindings["browse-sessions"]}>{content["browse-sessions"] ?? <>{"浏览终端会话"}</>}</button>
+<div className={"empty-actions"}>{content["create-session"] != null && <button type="button" id="create-session" className="primary" {...bindings["create-session"]}>{content["create-session"]}</button>}<button type={"button"} id={"browse-sessions"} className={"primary"} {...bindings["browse-sessions"]}>{content["browse-sessions"] ?? <>{"浏览终端会话"}</>}</button>
 </div>
 </div>
 </>}</div>

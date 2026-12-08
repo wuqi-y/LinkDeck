@@ -162,6 +162,62 @@ test('conversation model selection supports aliases and preserves the last input
   }), /原会话的用户配置/);
 });
 
+test('Orchestrator choices use the native roles, effort labels, and first-turn model configuration', async () => {
+  const { createConversation, modelOptions, sendMessage } = await import('../client/agy/sidecar/message.ts');
+  const spec = (modelId, label, value, disabled = false) => ({ modelId, label, modelOrAlias: { model: value }, disabled });
+  const models = [spec('gemini-4-neon-xhigh', 'Gemini 4 Neon (XHigh)', 'NEON_EXTRA_HIGH'),
+    spec('gemini-4-neon-high', 'Gemini 4 Neon (High)', 'NEON_HIGH'),
+    spec('gemini-4-neon-low', 'Gemini 4 Neon (Low)', 'NEON_LOW'),
+    spec('gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)', 'HYDROGEN_HIGH'),
+    spec('gemini-pro-orchestrator-neon', 'Orchestrator (Neon)', 'LEGACY'),
+    spec('claude-opus-5-5-medium', 'Claude Opus 5.5 (Medium)', 'OPUS_MEDIUM'),
+    spec('claude-opus-5-5-high', 'Claude Opus 5.5 (High)', 'OPUS_HIGH', true)];
+  const group = (displayName, levels) => ({ displayName, supportedThinkingLevels: levels.map(([thinkingSuffix, thinkingDisplayName]) => ({ thinkingSuffix, thinkingDisplayName })) });
+  const groupedModels = {
+    'gemini-4-neon': group('Gemini 4 Neon', [['low', 'Low'], ['high', 'High'], ['xhigh', 'Extra High']]),
+    'gemini-4-hydrogen': group('Gemini 4 Hydrogen', [['high', 'High']]),
+    'claude-opus-5-5': group('Claude Opus 5.5', [['medium', 'Medium'], ['high', 'High']]),
+  };
+  const roles = { orchestrators: ['gemini-4-neon', 'gemini-4-argon', 'claude-opus-5-5'], executors: ['gemini-4-hydrogen'] };
+  const userInput = { userConfig: { plannerConfig: { planModel: 'NEON_EXTRA_HIGH', planExecuteConfig: { executionModel: 'HYDROGEN_HIGH' } } },
+    userAgentSpec: { builtinAgent: { defaultAgent: { planExecute: true } } } };
+  const calls = [];
+  let cascadeId;
+  const request = async (url, options) => {
+    const method = url.split('/').at(-1), body = JSON.parse(options.body);
+    if (method === 'GetCascadeModelConfigData') return Response.json({ clientModelConfigs: models, groupedModels, defaultOverrideModelConfig: models[4] });
+    if (method === 'GetMendelFlags') return Response.json({ experimentConfig: { experiments: [
+      { keyString: 'enable-orchestrator-model-selection' }, { keyString: 'orchestrator-model-roles', string: JSON.stringify(roles) },
+    ] } });
+    if (method === 'GetTrajectoryTurns') return Response.json({ turns: [{ firstStep: { userInput } }] });
+    if (method === 'StartCascade') {
+      cascadeId = body.cascadeId;
+      return Response.json({ cascadeId });
+    }
+    if (method === 'GetConversationMetadata') return Response.json({ metadata: { projectId: 'shared' } });
+    if (method === 'JetboxWriteSummary') return Response.json({});
+    assert.equal(method, 'SendUserCascadeMessage');
+    calls.push(body);
+    return Response.json({});
+  };
+  const options = await modelOptions(runtime, request, { id });
+  assert.equal(options.selected, 'orchestrator:gemini-4-neon-xhigh');
+  assert.equal((await modelOptions(runtime, request)).selected, 'orchestrator:gemini-4-neon-high');
+  assert.deepEqual(options.models.filter(option => option.family === 'Orchestrator').map(option => [option.planner, option.variant]),
+    [['Gemini 4 Neon', 'Low'], ['Gemini 4 Neon', 'High'], ['Gemini 4 Neon', 'Extra High'], ['Claude Opus 5.5', 'Medium']]);
+
+  const model = 'orchestrator:claude-opus-5-5-medium';
+  await sendMessage({ id, text: 'continue', model }, runtime, request);
+  assert.deepEqual(await createConversation({ projectId: 'shared', text: 'first', model }, runtime, request), { id: cascadeId });
+  assert.deepEqual(calls.map(call => call.cascadeConfig.plannerConfig), Array(2).fill({ planModel: 'OPUS_MEDIUM', planExecuteConfig: { executionModel: 'HYDROGEN_HIGH' } }));
+  assert.ok(calls.every(call => call.customAgentSpec.builtinAgent.defaultAgent.planExecute));
+  await sendMessage({ id, text: 'direct', model: 'gemini-4-neon-high' }, runtime, request);
+  assert.deepEqual(calls.at(-1).cascadeConfig.plannerConfig, { planModel: 'NEON_HIGH' });
+  assert.equal(calls.at(-1).customAgentSpec.builtinAgent.defaultAgent.planExecute, false);
+  await assert.rejects(sendMessage({ id, text: 'invalid', model: 'orchestrator:gemini-4-hydrogen-high' }, runtime, request), /模型已不可用/);
+  assert.equal(calls.length, 3);
+});
+
 test('only generic panel operations are eligible for forwarding and tools require control', () => {
   const item = { kind: 'plugin', writable: true };
   assert.throws(() => checkAgyCall(item, 'resources/read', { uri: 'file:///x' }));
@@ -226,6 +282,84 @@ test('project creation submits the first message and selected model to the local
   await assert.rejects(createConversation(args, { ...env, ANTIGRAVITY_LS_ADDRESS: 'other:123' }, request), /未连接/);
   assert.equal(calls, 1);
   await assert.rejects(createConversation({ ...args, model: undefined }, env, async () => Response.json({ conversation: { id, metadata: { projectId: 'another' } } })), /所属项目/);
+});
+
+test('new conversations send Web attachments in the first user turn with the selected model', async t => {
+  const { createConversation } = await import('../client/agy/sidecar/message.ts');
+  const dir = await temp(t);
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wl2sAAAAASUVORK5CYII=';
+  const notes = Buffer.from('a file attached from Web').toString('base64');
+  const attachments = [
+    { path: join(dir, 'shot.png'), name: 'shot.png', mime: 'image/png', image: true },
+    { path: join(dir, 'notes.txt'), name: 'notes.txt', mime: 'text/plain', image: false },
+  ];
+  await Promise.all(attachments.map(({ path }, index) => writeFile(path, index ? notes : png, 'base64')));
+  const alias = { modelId: 'alias-model', modelOrAlias: { alias: 'MODEL_ALIAS_TEST' } };
+  for (const [choice, text] of [[model, '看这两个附件'], [alias, ''], [alias, ' \n ']]) {
+    const calls = [];
+    let cascadeId;
+    const request = async (url, options) => {
+      const method = url.split('/').at(-1), body = JSON.parse(options.body);
+      calls.push(method);
+      if (method === 'GetCascadeModelConfigData') return Response.json({ clientModelConfigs: [choice] });
+      if (method === 'SaveMediaAsArtifact') {
+        const { description, inlineData } = body.media;
+        assert.equal(inlineData, description === 'shot.png' ? png : notes);
+        return Response.json({ uri: `file:///brain/tempmediaStorage/${description}` });
+      }
+      if (method === 'StartCascade') {
+        cascadeId = body.cascadeId;
+        assert.match(cascadeId, /^[a-f0-9-]{36}$/);
+        assert.deepEqual(body.projectEnvConfig, { projectId: 'shared', defaultProjectEnvironment: {} });
+        assert.equal(body.requestedModel, choice.modelOrAlias.model);
+        return Response.json({ cascadeId });
+      }
+      if (method === 'GetConversationMetadata') {
+        assert.deepEqual(body, { conversationId: cascadeId });
+        return Response.json({ metadata: { projectId: 'shared', environmentId: 'local', workspaceUris: ['file:///workspace'] } });
+      }
+      assert.equal(body.cascadeId, cascadeId);
+      if (method === 'JetboxWriteSummary') {
+        assert.deepEqual(body.summary.trajectoryMetadata, { projectId: 'shared', environmentId: 'local', workspaceUris: ['file:///workspace'] });
+        return Response.json({});
+      }
+      assert.equal(method, 'SendUserCascadeMessage');
+      assert.deepEqual(body.items, text.trim() ? [{ text }] : []);
+      assert.deepEqual(body.cascadeConfig.plannerConfig, choice === model ? { planModel: 'MODEL_SAMPLE' } : { requestedModel: alias.modelOrAlias });
+      assert.deepEqual(body.media, [
+        { mimeType: 'image/png', description: 'shot.png', inlineData: png, uri: 'file:///brain/tempmediaStorage/shot.png' },
+        { mimeType: 'text/plain', description: 'notes.txt', displayName: 'notes.txt', inlineData: '', uri: 'file:///brain/tempmediaStorage/notes.txt' },
+      ]);
+      return Response.json({});
+    };
+    assert.deepEqual(await createConversation({ projectId: 'shared', text, model: choice.modelId, attachments }, runtime, request), { id: cascadeId });
+    assert.deepEqual(calls, ['GetCascadeModelConfigData', 'SaveMediaAsArtifact', 'SaveMediaAsArtifact', 'StartCascade', 'GetConversationMetadata', 'JetboxWriteSummary', 'SendUserCascadeMessage']);
+  }
+});
+
+test('a failed media upload or wrong project stops first-turn delivery, and a rejected send identifies the created conversation', async t => {
+  const { createConversation } = await import('../client/agy/sidecar/message.ts');
+  const path = join(await temp(t), 'notes.txt');
+  await writeFile(path, 'test');
+  const args = { projectId: 'shared', text: '', attachments: [{ path, name: 'notes.txt', mime: 'text/plain', image: false }] };
+  for (const [failure, expected] of [['SaveMediaAsArtifact', /SaveMediaAsArtifact/], ['GetConversationMetadata', /未确认新会话所属项目/], ['SendUserCascadeMessage', /首条消息未获确认.*SendUserCascadeMessage/]]) {
+    let cascadeId;
+    const calls = [];
+    await assert.rejects(createConversation(args, runtime, async (url, options) => {
+      const method = url.split('/').at(-1);
+      calls.push(method);
+      if (method === 'GetConversationMetadata') return Response.json({ metadata: { projectId: failure === method ? 'other' : 'shared' } });
+      if (method === failure) return new Response(null, { status: 500 });
+      if (method === 'SaveMediaAsArtifact') return Response.json({ uri: 'file:///brain/tempmediaStorage/notes.txt' });
+      if (method === 'StartCascade') {
+        cascadeId = JSON.parse(options.body).cascadeId;
+        return Response.json({ cascadeId });
+      }
+      assert.equal(method, 'JetboxWriteSummary');
+      return Response.json({});
+    }), error => expected.test(error.message) && (!cascadeId || error.message.includes(cascadeId)));
+    assert.equal(calls.at(-1), failure);
+  }
 });
 
 test('newly indexed conversations become readable as soon as their transcript appears', async t => {

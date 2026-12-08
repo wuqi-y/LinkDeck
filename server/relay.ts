@@ -1,6 +1,7 @@
 import { AGENT_LEASE_OPERATIONS } from '../shared/agents.ts';
 import { randomUUID } from 'node:crypto';
-import { MAX_FRAME_BYTES, parseMessage, requireId, requireString, validateInput, validateScreen, validateScroll, validateScrollbackPage, validateScrollbackRequest, validateSessions } from '../shared/protocol.ts';
+import { MAX_FRAME_BYTES, parseMessage, requireId, requireString, terminalKind, validateInput, validateITerm2Status, validateScreen, validateScroll, validateScrollbackPage, validateScrollbackRequest, validateSessions } from '../shared/protocol.ts';
+import { isHostedTerminal, type ITerm2Status, type TerminalKind } from '../shared/terminal.ts';
 import { agentCatalog, checkAgentCall, providerId } from '../shared/agents.ts';
 import type { AgentCatalog } from '../shared/agents.ts';
 import { legacyCapabilities } from '../shared/legacy-agy.ts';
@@ -18,8 +19,9 @@ interface Socket {
 }
 interface Device {
   id: string; name: string; socket: Socket; status: string; detail: string;
-  /** iTerm2 on a Mac; PowerShell sessions hosted by the Client on Windows, which pages may open and close. */
-  terminal: 'iterm2' | 'powershell';
+  /** Unknown until the host announces its terminal type. */
+  terminal?: TerminalKind;
+  iterm2?: ITerm2Status;
   sessions: ReturnType<typeof validateSessions>;
   agents: Map<string, AgentCatalog>;
   legacyAgy?: boolean;
@@ -61,6 +63,10 @@ interface Pending {
 
 const TERMINAL_RESULTS = ['input-result', 'scrollback-result', 'scroll-result', 'terminal-create-result', 'terminal-close-result'];
 
+function supportsITerm2(device: Device) {
+  return device.terminal === undefined ? undefined : device.terminal === 'iterm2' || Boolean(device.iterm2);
+}
+
 // Only device ID ownership is persisted (by the registry): reconnect supplies
 // fresh state, never pending writes.
 export class Relay {
@@ -90,9 +96,9 @@ export class Relay {
 
   /** Every device; only for size checks. Viewers receive catalogFor(). */
   catalog(filter: (device: Device) => boolean = () => true) {
-    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, terminal, sessions, agents }) => {
+    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, terminal, iterm2, sessions, agents }) => {
       const agy = agents.get('agy');
-      return { id, name, status, detail, terminal, sessions, agents: [...agents.values()],
+      return { id, name, status, detail, terminal, ...(iterm2 && { iterm2 }), sessions, agents: [...agents.values()],
         // Compatibility projection for existing /agy pages; not a second store.
         ...(agy && { agy: agy.items, chatDetail: agy.detail }) };
     }) };
@@ -169,7 +175,8 @@ export class Relay {
 
   authResult(viewer: Viewer, deviceId: string, status: DeviceAuthStatus, reason?: string) {
     const device = status === 'ok' ? this.devices.get(deviceId) : undefined;
-    this.send(viewer.socket, { type: 'auth-result', deviceId, status, ...(device && { name: device.name }), ...(reason && { reason }) });
+    this.send(viewer.socket, { type: 'auth-result', deviceId, status,
+      ...(device && { name: device.name, supportsITerm2: supportsITerm2(device) }), ...(reason && { reason }) });
   }
 
   addDevice(socket: Socket, hello: { deviceId: unknown; name: unknown; secret?: unknown; verifier?: unknown; blocklist?: unknown }): Device {
@@ -185,9 +192,9 @@ export class Relay {
       previous.socket.close(4000, '设备已从新的连接重新接入');
     }
     if (this.devices.size >= 64) throw new Error('设备数已达上限');
-    const device: Device = { id, name, socket, status: 'connecting', detail: '', terminal: 'iterm2', sessions: [], agents: new Map(), verifier, blocks, reported: '[]' };
+    const device: Device = { id, name, socket, status: 'connecting', detail: '', sessions: [], agents: new Map(), verifier, blocks, reported: '[]' };
     this.devices.set(id, device);
-    this.send(socket, { type: 'registered' });
+    this.send(socket, { type: 'registered', macTerminal: true });
     // Pages that were waiting for this device prove their passwords again.
     this.recheck(id);
     return device;
@@ -202,6 +209,13 @@ export class Relay {
   recheck(deviceId: string) {
     for (const viewer of this.viewers) if (viewer.credentials.has(deviceId)) {
       void this.check(viewer, deviceId).then(() => this.sendCatalog(viewer), () => {});
+    }
+  }
+
+  /** The home page gets no catalog. Refresh its result if it proved access before the host announced its type. */
+  private refreshDeviceProbes(deviceId: string) {
+    for (const viewer of this.viewers) {
+      if (viewer.probe && viewer.credentials.get(deviceId)?.proven) void this.check(viewer, deviceId);
     }
   }
 
@@ -363,7 +377,7 @@ export class Relay {
       const requested = requireId(message.deviceId, '设备 ID');
       const device = viewer.authorized.has(requested) ? this.devices.get(requested) : undefined;
       if (!device || device.status !== 'ready') throw new Error('设备不可用');
-      if (device.terminal !== 'powershell') throw new Error('此设备的终端需在本机新建');
+      if (!isHostedTerminal(device.terminal)) throw new Error('此设备的终端需在本机新建');
       this.request(viewer, device, message.requestId, '', 'terminal', { type: 'terminal-create' }, false);
       return;
     }
@@ -397,7 +411,8 @@ export class Relay {
       write = false;
       command = { type: 'scrollback', before: validateScrollbackRequest(message.before) };
     } else if (!agent && message.type === 'terminal-close') {
-      if (device.terminal !== 'powershell') throw new Error('此设备的终端需在本机关闭');
+      const session = device.sessions.find(s => s.id === viewer.sessionId);
+      if (!session || !isHostedTerminal(session.source ?? device.terminal)) throw new Error('此会话需在本机关闭');
       write = true;
       command = { type: 'terminal-close' };
     } else if (!agent && message.type === 'scroll') {
@@ -490,10 +505,15 @@ export class Relay {
       this.broadcastCatalog(device.id);
     } else if (message.type === 'status') {
       if (!['connecting', 'ready', 'error'].includes(message.status)) throw new Error('宿主状态无效');
+      const previousITerm2 = supportsITerm2(device);
+      const terminal = terminalKind(message.terminal);
+      const detail = requireString(message.detail ?? '', '状态说明', 1000, 0);
+      if (message.iterm2 !== undefined && terminal !== 'shell') throw new Error('设备不支持单独的 iTerm2 桥接');
+      device.iterm2 = message.iterm2 === undefined ? undefined : validateITerm2Status(message.iterm2);
       device.status = message.status;
-      device.detail = requireString(message.detail ?? '', '状态说明', 1000, 0);
-      if (message.terminal !== undefined && !['iterm2', 'powershell'].includes(message.terminal)) throw new Error('终端类型无效');
-      device.terminal = message.terminal ?? 'iterm2';
+      device.detail = detail;
+      device.terminal = terminal;
+      if (supportsITerm2(device) !== previousITerm2) this.refreshDeviceProbes(device.id);
       if (device.status !== 'ready') {
         device.sessions = [];
         for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal') this.detach(viewer, device.detail || '本机终端尚未就绪');

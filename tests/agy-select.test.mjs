@@ -106,3 +106,46 @@ test('model families expose their effort choices and return focus after selectio
   anchor.click();
   assert.equal(menu.hidden, true);
 });
+
+test('Orchestrator opens planner families and their own thinking levels', async t => {
+  const { modelPicker } = await import('../frontend/renderers/agy-models.ts');
+  const { document, anchor, menu, key } = menuDom(t);
+  const label = document.createElement('span');
+  anchor.append(label);
+  const selected = [];
+  const picker = modelPicker(anchor, menu, label, () => {}, value => selected.push(value));
+  const choices = [
+    { id: 'neo-medium', planner: 'Gemini 4 Neon', variant: 'Medium' },
+    { id: 'neo-xhigh', planner: 'Gemini 4 Neon', variant: 'Extra High' },
+    { id: 'carbon-medium', planner: 'Gemini 4 Carbon', variant: 'Medium' },
+    { id: 'opus-medium', planner: 'Claude Opus 5.5', variant: 'Medium' },
+  ].map(model => ({ ...model, family: 'Orchestrator', tag: '' }));
+  picker.update({ models: [...models, ...choices], selected: 'neo-xhigh' });
+  anchor.click();
+  const orchestrator = document.activeElement;
+  assert.match(orchestrator.textContent, /Orchestrator.*Gemini 4 Neon Extra High/);
+  key(orchestrator, 'ArrowRight');
+  const planners = menu.querySelector('.model-planners');
+  assert.equal(planners.hidden, false);
+  assert.deepEqual(planners.querySelectorAll('.model-family').map(row => row.querySelector('.model-option-name').textContent),
+    ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Claude Opus 5.5']);
+  const neon = document.activeElement;
+  key(neon, 'ArrowRight');
+  const extraHigh = document.activeElement;
+  assert.equal(extraHigh.getAttribute('aria-checked'), 'true');
+  assert.equal(extraHigh.querySelector('.model-option-name').textContent, 'Extra High');
+  key(extraHigh, 'Escape');
+  assert.equal(document.activeElement, neon);
+  key(neon, 'Escape');
+  assert.equal(document.activeElement, orchestrator);
+
+  window.innerWidth = 375;
+  orchestrator.dispatch('pointerenter', { pointerType: 'mouse' });
+  assert.equal(planners.hidden, true);
+  orchestrator.click();
+  planners.querySelectorAll('.model-family')[2].click();
+  assert.equal(menu.classList.contains('has-child-menu'), true);
+  document.activeElement.click();
+  assert.deepEqual(selected, ['opus-medium']);
+  assert.equal(label.textContent, 'Orchestrator Claude Opus 5.5 Medium');
+});

@@ -1,11 +1,11 @@
 import { createStore } from 'zustand/vanilla';
 import { errorMessage } from '../../shared/errors.ts';
 import type { DeviceAuthStatus, DeviceCredential } from '../../shared/device-auth.ts';
-import { vault } from './devices.ts';
+import { vault, type Vault } from './devices.ts';
 import { browserIdentity } from './browser.ts';
 import type { BrowserIdentity } from '../../shared/web-access.ts';
 
-export interface DeviceAuth { status: DeviceAuthStatus; name?: string; reason?: string }
+export interface DeviceAuth { status: DeviceAuthStatus; name?: string; reason?: string; supportsITerm2?: boolean }
 export interface ChannelState {
   /**
    * false when this channel holds no device password, or every one it holds
@@ -48,7 +48,7 @@ export class RequestTimeoutError extends Error {
 }
 
 /** Own all transport resources here. Unmount, device switches and reconnects invalidate old callbacks and writes. */
-export function createChannel(env: ChannelEnvironment = browserEnvironment) {
+export function createChannel(env: ChannelEnvironment = browserEnvironment, devices: Pick<Vault, 'updateInfo'> = vault) {
   const store = createStore<ChannelState>(() => ({ authenticated: null, connection: 'offline', error: '', auth: {} }));
   const listeners = new Set<(message: WireMessage) => void>();
   let socket: WireSocket | null = null, running = false, generation = 0, attempt = 0, sequence = 0;
@@ -99,10 +99,11 @@ export function createChannel(env: ChannelEnvironment = browserEnvironment) {
             const deviceId = String(message.deviceId);
             if (!credentials.some(item => item.deviceId === deviceId)) return;
             const entry: DeviceAuth = { status: message.status as DeviceAuthStatus,
-              ...(typeof message.name === 'string' && { name: message.name }), ...(typeof message.reason === 'string' && { reason: message.reason }) };
+              ...(typeof message.name === 'string' && { name: message.name }), ...(typeof message.reason === 'string' && { reason: message.reason }),
+              ...(message.status === 'ok' && typeof message.supportsITerm2 === 'boolean' && { supportsITerm2: message.supportsITerm2 }) };
             const auth = { ...store.getState().auth, [deviceId]: { ...store.getState().auth[deviceId], ...entry } };
             store.setState({ auth, authenticated: summarize(auth) });
-            if (entry.name) vault.rename(deviceId, entry.name);
+            if (entry.status === 'ok') devices.updateInfo(deviceId, entry);
             return;
           }
           const request = pending.get(String(message.requestId));

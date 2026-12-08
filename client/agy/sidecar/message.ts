@@ -1,18 +1,19 @@
-import type { ModelConfig, NativeInput, SidecarCall, TrajectoryStep, UserConfig, ModelReference, NativeModel } from '../types.ts';
-import { errorCode } from '../../../shared/errors.ts';
+import type { ModelConfig, NativeInput, SidecarAttachment, SidecarCall, TrajectoryStep } from '../types.ts';
+import { errorCode, errorMessage } from '../../../shared/errors.ts';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { checkAgyCall, UUID } from '../../../shared/agy.ts';
-import { requireString } from '../../../shared/protocol.ts';
+import { requireString, validateInput } from '../../../shared/protocol.ts';
 import { queuedFromFrame } from './queue.ts';
 import { activitySnapshot } from '../trajectory.ts';
 import { cascadeMedia, checkAttachments, type Media } from './media.ts';
+import { activeModel, available, hasOrchestrator, isOrchestrator, modelCatalog, modelRoles, ORCHESTRATOR_PREFIX, type ModelChoice } from './models.ts';
 
 const conversations = 'product.v1.ConversationService/';
 const languageServer = 'exa.language_server_pb.LanguageServerService/';
 
-async function service(method: string, body: unknown, env: NodeJS.ProcessEnv, request: typeof fetch, timeout = 20_000, stream = false) {
+async function service(method: string, body: unknown, env: NodeJS.ProcessEnv, request: typeof fetch, timeout: number | AbortSignal = 20_000, stream = false) {
   const address = env.ANTIGRAVITY_LS_ADDRESS;
   if (!/^(?:localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(address || '') || !env.ANTIGRAVITY_CSRF_TOKEN) {
     throw new Error('Remote SSH Sessions 未连接本机 Antigravity');
@@ -25,7 +26,7 @@ async function service(method: string, body: unknown, env: NodeJS.ProcessEnv, re
     payload.writeUInt32BE(json.length, 1);
   }
   const response = await request('http://' + address + '/' + method, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+    method: 'POST', redirect: 'error', signal: typeof timeout === 'number' ? AbortSignal.timeout(timeout) : timeout,
     headers: { 'Content-Type': stream ? 'application/connect+json' : 'application/json', 'Connect-Protocol-Version': '1', 'x-antigravity-csrf-token': env.ANTIGRAVITY_CSRF_TOKEN },
     body: payload as BodyInit,
   });
@@ -45,8 +46,11 @@ async function modelConfig(env: NodeJS.ProcessEnv, request: typeof fetch): Promi
   return config;
 }
 
-function available(config: ModelConfig): NativeModel[] {
-  return (config.clientModelConfigs || []).filter(m => !m.disabled && m.modelId && (m.modelOrAlias?.model || m.modelOrAlias?.alias));
+async function orchestratorRoles(config: ModelConfig, env: NodeJS.ProcessEnv, request: typeof fetch) {
+  if (!config.groupedModels || !hasOrchestrator(config)) return;
+  const response = await service(languageServer + 'GetMendelFlags', {}, env, request, 5_000);
+  const { experimentConfig } = await response.json();
+  return modelRoles(experimentConfig?.experiments ?? []);
 }
 
 async function previousInput(chat: SidecarCall, env: NodeJS.ProcessEnv, request: typeof fetch): Promise<NativeInput | undefined> {
@@ -62,6 +66,9 @@ async function previousInput(chat: SidecarCall, env: NodeJS.ProcessEnv, request:
 
 export async function modelOptions(env = process.env, request = fetch, chat: SidecarCall = {}) {
   const config = await modelConfig(env, request);
+  const [roles, input] = await Promise.all([orchestratorRoles(config, env, request), previousInput(chat, env, request)]);
+  const catalog = modelCatalog(config, roles);
+  if (!catalog.models.length) throw new Error('本机账户没有可选模型');
   let selected = config.defaultOverrideModelConfig?.modelOrAlias;
   if (env.ANTIGRAVITY_APP_DATA_DIR) {
     try {
@@ -70,27 +77,20 @@ export async function modelOptions(env = process.env, request = fetch, chat: Sid
       if (model) selected = { model };
     } catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
   }
-  const configs = available(config);
-  if (!configs.length) throw new Error('本机账户没有可选模型');
-  const models = configs.map(m => {
-    const label = m.label || m.modelId;
-    const parts = label.match(/^(.+?)\s*\(([^()]+)\)$/);
-    return { id: m.modelId, family: parts?.[1] || label, variant: parts?.[2] || '', tag: m.tagTitle || '' };
-  });
-  const input = await previousInput(chat, env, request);
   const planner = input?.userConfig?.plannerConfig;
   const last = planner?.planModel ? { model: planner.planModel } : planner?.requestedModel;
-  const matches = (entry: NativeModel, ref: ModelReference | undefined) => Boolean(ref &&
-    (ref.model ? entry.modelOrAlias.model === ref.model : ref.alias && entry.modelOrAlias.alias === ref.alias));
   // An unavailable conversation model requires an explicit choice in the composer.
-  const current = last ? configs.find(m => matches(m, last))
-    : configs.find(m => matches(m, selected)) || configs.find(m => matches(m, config.defaultOverrideModelConfig?.modelOrAlias));
-  return { models, selected: current?.modelId || '' };
+  const current = last ? activeModel(catalog, last, input)
+    : activeModel(catalog, selected) || activeModel(catalog, config.defaultOverrideModelConfig?.modelOrAlias);
+  return { models: catalog.models, selected: current };
 }
 
-async function selectedModel(id: string | undefined, env: NodeJS.ProcessEnv, request: typeof fetch) {
+async function selectedModel(id: string | undefined, env: NodeJS.ProcessEnv, request: typeof fetch): Promise<ModelChoice | undefined> {
   if (id === undefined) return;
-  const model = available(await modelConfig(env, request)).find(m => m.modelId === id);
+  const config = await modelConfig(env, request);
+  const model = id.startsWith(ORCHESTRATOR_PREFIX)
+    ? modelCatalog(config, await orchestratorRoles(config, env, request)).items.get(id)?.choice
+    : available(config).find(m => m.modelId === id);
   if (!model) throw new Error('所选模型已不可用，请重新选择模型');
   return model;
 }
@@ -189,52 +189,110 @@ export async function respondInteraction({ id, stepIndex, responses, cancelled }
   return { id, answered: true };
 }
 
-async function saveMedia(media: Omit<Media, 'uri'>, env: NodeJS.ProcessEnv, request: typeof fetch) {
-  const response = await service(languageServer + 'SaveMediaAsArtifact', { media }, env, request, 60_000);
-  const { uri } = await response.json();
-  return typeof uri === 'string' ? uri : '';
+function prepareMedia(attachments: SidecarAttachment[], env: NodeJS.ProcessEnv, request: typeof fetch) {
+  // One deadline covers all attachments so staging cannot outlast the IPC request.
+  const signal = AbortSignal.timeout(60_000);
+  return cascadeMedia(attachments, async media => {
+    const response = await service(languageServer + 'SaveMediaAsArtifact', { media }, env, request, signal);
+    const { uri } = await response.json();
+    return typeof uri === 'string' ? uri : '';
+  });
 }
 
-export async function sendMessage({ id, text, model, lastInput, delivery, attachments: files }: SidecarCall, env = process.env, request = fetch) {
-  const attachments = checkAttachments(files);
-  // An attachment-only message has no text; the policy check covers model and delivery.
-  checkAgyCall({ kind: 'chat', writable: true }, 'message', { text: text === '' && attachments.length ? '附件' : text, model, delivery });
+function validateSubmission(op: 'create' | 'message', { text, model, delivery, attachments }: SidecarCall) {
+  const files = checkAttachments(attachments);
+  // The host already verified upload references. Only use a placeholder for policy validation.
+  let prompt = text;
+  if (files.length && typeof text === 'string' && !text.trim()) {
+    if (text) validateInput(text);
+    prompt = '附件';
+  }
+  checkAgyCall({ kind: op === 'create' ? 'project' : 'chat', writable: true }, op,
+    { text: prompt, model, delivery });
+  return files;
+}
+
+async function deliverTurn(id: string, { text, delivery }: SidecarCall, media: Media[], choice: ModelChoice | undefined,
+  input: NativeInput | undefined, env: NodeJS.ProcessEnv, request: typeof fetch) {
+  // WHEN_IDLE queues until the current turn ends; NEXT_INVOCATION interrupts and runs now.
+  const body = {
+    cascadeId: id, items: text?.trim() ? [{ text }] : [], clientMessageId: randomUUID(), ...(media.length && { media }),
+    ...(delivery && { deliveryStrategy: delivery === 'now' ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION' : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE' }),
+  };
+  // Preserve this conversation's agent and execution settings when changing its model.
+  let cascadeConfig = input?.userConfig;
+  let customAgentSpec = input?.userAgentSpec;
+  if (choice) {
+    const planner = { ...cascadeConfig?.plannerConfig };
+    delete planner.requestedModel;
+    delete planner.planModel;
+    delete planner.modelName;
+    const { orchestrator } = choice;
+    const { model } = (orchestrator?.planner ?? choice).modelOrAlias;
+    const previousExecutor = planner.planExecuteConfig?.executionModel;
+    const executionModel = previousExecutor && orchestrator?.executors.has(previousExecutor) ? previousExecutor : orchestrator?.defaultExecutor;
+    if (executionModel && executionModel !== model) planner.planExecuteConfig = { executionModel };
+    else if (orchestrator || !isOrchestrator(choice)) delete planner.planExecuteConfig;
+    const builtin = customAgentSpec?.builtinAgent;
+    // Toggle the default Hub agent without replacing a conversation's custom agent.
+    const usePlanExecute = Boolean(planner.planExecuteConfig?.executionModel);
+    if ((!customAgentSpec || builtin?.defaultAgent) && usePlanExecute !== Boolean(builtin?.defaultAgent?.planExecute)) {
+      customAgentSpec = { ...customAgentSpec, builtinAgent: { ...builtin, defaultAgent: {
+        isInteractive: true, surface: 'AGENT_SURFACE_HUB', ...builtin?.defaultAgent, planExecute: usePlanExecute,
+      } } };
+    }
+    cascadeConfig = { ...cascadeConfig, plannerConfig: { ...planner, ...(model ? { planModel: model } : { requestedModel: choice.modelOrAlias }) } };
+  }
+  const response = await service(languageServer + 'SendUserCascadeMessage', { ...body, cascadeConfig, customAgentSpec }, env, request);
+  await response.body?.cancel();
+}
+
+export async function sendMessage(message: SidecarCall, env = process.env, request = fetch) {
+  const attachments = validateSubmission('message', message);
+  const { id, model, lastInput } = message;
   if (!id || !UUID.test(id)) throw new Error('会话 ID 无效');
   const [choice, input] = await Promise.all([
     selectedModel(model, env, request), previousInput({ id, lastInput }, env, request),
   ]);
-  // agentapi send-message injects a SYSTEM_MESSAGE. A composer submission is a new USER_INPUT.
-  // WHEN_IDLE queues until the current turn ends; NEXT_INVOCATION interrupts and runs now.
-  const media = await cascadeMedia(attachments, item => saveMedia(item, env, request));
-  const body: { cascadeId: string; items: { text?: string }[]; media?: Media[]; clientMessageId: string; deliveryStrategy?: string; cascadeConfig?: UserConfig; customAgentSpec?: unknown } = {
-    cascadeId: id, items: text ? [{ text }] : [], clientMessageId: randomUUID(), ...(media.length && { media }),
-  };
-  if (delivery) body.deliveryStrategy = delivery === 'now'
-    ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
-    : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
-  // Preserve this conversation's agent and execution settings when changing its model.
-  if (input?.userConfig) body.cascadeConfig = input.userConfig;
-  if (input?.userAgentSpec) body.customAgentSpec = input.userAgentSpec;
-  if (choice) {
-    body.cascadeConfig ??= {};
-    const planner = body.cascadeConfig.plannerConfig ??= {};
-    delete planner.requestedModel;
-    delete planner.planModel;
-    delete planner.modelName;
-    if (choice.modelOrAlias.model) planner.planModel = choice.modelOrAlias.model;
-    else planner.requestedModel = choice.modelOrAlias;
-  }
-  const response = await service(languageServer + 'SendUserCascadeMessage', body, env, request);
-  await response.body?.cancel();
+  const media = await prepareMedia(attachments, env, request);
+  await deliverTurn(id, message, media, choice, input, env, request);
   return { id };
 }
 
-export async function createConversation({ projectId, text, model, attachments }: SidecarCall, env = process.env, request = fetch) {
-  requireString(projectId, '项目 ID', 160);
-  checkAgyCall({ kind: 'project', writable: true }, 'create', { text, model });
-  // CreateConversation rejects media prompts ("media prompt content is not yet supported").
-  if (checkAttachments(attachments).length) throw new Error('Antigravity 新建会话暂不支持附件：请先发送文字创建会话，再在会话中附加图片或文件');
+export async function createConversation(message: SidecarCall, env = process.env, request = fetch) {
+  const projectId = requireString(message.projectId, '项目 ID', 160);
+  const attachments = validateSubmission('create', message);
+  const { text, model } = message;
   const choice = await selectedModel(model, env, request);
+  if (attachments.length || choice?.orchestrator) {
+    // The desktop composer can set a planner and executor on the first turn of a new cascade.
+    const media = await prepareMedia(attachments, env, request);
+    const id = randomUUID();
+    const response = await service(languageServer + 'StartCascade', {
+      cascadeId: id,
+      source: 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+      projectEnvConfig: { projectId, defaultProjectEnvironment: {} },
+      requestedModel: choice?.modelOrAlias.model,
+    }, env, request);
+    const { cascadeId } = await response.json();
+    if (cascadeId !== id) throw new Error('未确认新会话 ID，请在 Antigravity 中查看结果');
+    try {
+      const response = await service(languageServer + 'GetConversationMetadata', { conversationId: id }, env, request, 5_000);
+      const { metadata } = await response.json();
+      if (metadata?.projectId !== projectId) throw new Error('未确认新会话所属项目');
+      const now = new Date().toISOString();
+      // Register the conversation in the native catalog before the first turn updates its summary.
+      const summary = await service(languageServer + 'JetboxWriteSummary', { cascadeId: id, summary: {
+        summary: (text?.trim() || attachments[0]?.name || '').slice(0, 256), createdTime: now, lastUserInputTime: now,
+        trajectoryMetadata: { projectId, environmentId: metadata.environmentId, workspaceUris: metadata.workspaceUris },
+      } }, env, request, 5_000);
+      await summary.body?.cancel();
+      await deliverTurn(id, message, media, choice, undefined, env, request);
+    } catch (error) {
+      throw new Error(`新会话 ${id} 已创建，首条消息未获确认，请先在 Antigravity 中核对：${errorMessage(error)}`, { cause: error });
+    }
+    return { id };
+  }
   const response = await service(conversations + 'CreateConversation', { projectId, model: choice?.modelId, prompt: [{ text }] }, env, request);
   const { conversation } = await response.json();
   if (!UUID.test(conversation?.id) || conversation.metadata?.projectId !== projectId) {

@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import MarkdownIt from 'markdown-it';
-import { CODEX_IMAGE_PREFIX, splitMentionedFiles, type CodexFileChangeSummary, type CodexMessage, type CodexTurnInfo } from '../../shared/codex.ts';
+import { splitMentionedFiles, type CodexFileChangeSummary, type CodexMessage, type CodexTurnInfo } from '../../shared/codex.ts';
+import { isImageMime } from '../../shared/attachments.ts';
+import { previewFormat } from '../../shared/file-types.ts';
 import { highlightCode, escapeHtml } from '../renderers/agy-highlight.ts';
 import { Icon } from '../components/Icon.tsx';
 import { useClipboard } from '../ui/clipboard.ts';
@@ -371,7 +373,7 @@ function CopyButton({ text, label = '复制消息' }: { text: string; label?: st
   );
 }
 
-function ClipboardImage({ path, onOpenFile }: { path: string; onOpenFile?: OpenFile }) {
+function MessageImage({ path, onOpenFile }: { path: string; onOpenFile?: OpenFile }) {
   const call = useContext(previewCaller), button = useRef<HTMLButtonElement>(null);
   const [src, setSrc] = useState(''), [unavailable, setUnavailable] = useState(false);
   const name = basename(path);
@@ -397,7 +399,7 @@ function ClipboardImage({ path, onOpenFile }: { path: string; onOpenFile?: OpenF
   }, [call, path]);
   return (
     <button ref={button} type="button" className="cx-user-att cx-user-image" title={name} disabled={!onOpenFile} onClick={() => onOpenFile?.(path, 'preview')}>
-      {src ? <img src={src} alt="会话截图" /> : <><Icon name="image" size={14} /><span>{unavailable ? '截图无法加载' : name}</span></>}
+      {src && !unavailable ? <img src={src} alt={name} onError={() => setUnavailable(true)} /> : <><Icon name="image" size={14} /><span>{unavailable ? '图片无法加载' : name}</span></>}
     </button>
   );
 }
@@ -411,10 +413,11 @@ function UserMessage({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: Open
       <strong className="sr-only">你</strong>
       {(images.length > 0 || mentioned.length > 0) && (
         <ul className="cx-user-attachments" aria-label="附件">
+          {/* Structured images can use either a signed desktop reference or a Web upload path. */}
           {images.map((image, index) => (
             <li key={`i${index}`}>
-              {image.path?.startsWith(CODEX_IMAGE_PREFIX) ? (
-                <ClipboardImage key={image.path} path={image.path} onOpenFile={onOpenFile} />
+              {image.path && isImageMime(previewFormat(image.path)?.mime || '') ? (
+                <MessageImage key={image.path} path={image.path} onOpenFile={onOpenFile} />
               ) : image.path && onOpenFile ? (
                 <button type="button" className="cx-user-att" title={image.path} onClick={() => onOpenFile(image.path!, 'preview')}>
                   <Icon name="image" size={14} /><span>{basename(image.path)}</span>

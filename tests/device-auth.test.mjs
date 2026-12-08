@@ -122,6 +122,24 @@ const mac = '111111111', win = '222222222';
 const info = { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1', platform: 'iPhone', language: 'zh-CN', timezone: 'Asia/Shanghai', screen: '390×844 @3x', cores: 6, memory: null, touch: true };
 function browserOf(n, fingerprint = String(n).padStart(16, 'f')) { return { id: String(n).padStart(32, 'a'), fingerprint, info }; }
 
+test('device probes receive the iTerm2 capability after the host announces its type', async t => {
+  const f = await relayFixture(t, { verify: async password => password === 'device-password' });
+  const verifier = await createVerifier('device-password');
+  const macDevice = f.relay.addDevice(new Socket(), { deviceId: mac, name: 'Desk', secret: secret('a'), verifier });
+  const winDevice = f.relay.addDevice(new Socket(), { deviceId: win, name: 'MacBook', secret: secret('b'), verifier });
+  const page = f.page();
+  const answer = deviceId => page.socket.messages.filter(m => m.type === 'auth-result' && m.deviceId === deviceId).at(-1);
+  await f.auth(page, [mac, win].map(deviceId => ({ deviceId, password: 'device-password' })), { probe: true });
+  assert.equal(answer(win).supportsITerm2, undefined);
+
+  f.relay.handleDevice(macDevice, raw({ type: 'status', status: 'ready', terminal: 'shell', iterm2: { status: 'error', detail: 'iTerm2 未连接' } }));
+  f.relay.handleDevice(winDevice, raw({ type: 'status', status: 'ready', terminal: 'powershell' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(answer(mac).supportsITerm2, true);
+  assert.equal(answer(win).supportsITerm2, false);
+  assert.deepEqual(page.socket.catalog(), [], 'the probe still receives no device sessions');
+});
+
 test('one Server relays many devices and each page sees only devices whose password it proved', async t => {
   const f = await relayFixture(t);
   await f.online(mac, 'mac-password'); await f.online(win, 'win-password');

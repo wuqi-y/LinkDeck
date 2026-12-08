@@ -289,14 +289,16 @@ test('wheel steps for a full-screen program are forwarded without a lease but no
   assert.throws(() => relay.handleViewer(other, raw({ type: 'scroll', lines: 1, requestId: 'w3' })), /另一个页面/);
 });
 
-test('pages open and close PowerShell sessions only on Windows hosts, closing under input control', t => {
+for (const terminal of ['powershell', 'shell']) test(`pages open ${terminal} sessions and close them under input control`, t => {
   const { relay, host, device, socket, viewer, attach, control } = fixture(t);
   assert.equal(socket.last('catalog').devices[0].terminal, 'iterm2');
   assert.throws(() => relay.handleViewer(viewer, raw({ type: 'terminal-create', deviceId: device.id, requestId: 'c0' })), /本机新建/);
 
-  relay.handleDevice(device, raw({ type: 'status', status: 'ready', detail: 'PowerShell 7 已就绪', terminal: 'powershell' }));
-  relay.handleDevice(device, raw({ type: 'sessions', sessions }));
-  assert.equal(socket.last('catalog').devices[0].terminal, 'powershell');
+  const iterm2 = { status: 'ready', detail: 'iTerm2 已连接' };
+  relay.handleDevice(device, raw({ type: 'status', status: 'ready', terminal, ...(terminal === 'shell' && { iterm2 }) }));
+  const catalog = terminal === 'shell' ? [...sessions, { ...sessions[0], id: 'pane', source: 'iterm2' }] : sessions;
+  relay.handleDevice(device, raw({ type: 'sessions', sessions: catalog }));
+  assert.equal(socket.last('catalog').devices[0].terminal, terminal);
   assert.throws(() => relay.handleDevice(device, raw({ type: 'status', status: 'ready', terminal: 'bash' })), /终端类型无效/);
 
   // Creating needs no attached session, only access to the device.
@@ -310,8 +312,15 @@ test('pages open and close PowerShell sessions only on Windows hosts, closing un
   const stranger = new Socket(), outsider = relay.addViewer(stranger, 'other');
   assert.throws(() => relay.handleViewer(outsider, raw({ type: 'terminal-create', deviceId: device.id, requestId: 'c2' })), /设备不可用/);
 
-  attach('s1');
   const close = raw({ type: 'terminal-close', requestId: 'x1' });
+  if (terminal === 'shell') {
+    assert.deepEqual(socket.last('catalog').devices[0].iterm2, iterm2);
+    attach('pane');
+    control();
+    assert.throws(() => relay.handleViewer(viewer, close), /本机关闭/);
+  }
+
+  attach('s1');
   assert.throws(() => relay.handleViewer(viewer, close), /控制权/);
   control();
   relay.handleViewer(viewer, close);

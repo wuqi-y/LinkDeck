@@ -1,6 +1,6 @@
 import { pluginReports } from '../shared/plugin-reports.ts';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { TerminalSession } from '../shared/terminal.ts';
+import type { ITerm2Status, TerminalSession } from '../shared/terminal.ts';
 import type { ConnectionAgents } from './agents/registry.ts';
 import type { AgentDefinition } from './agents/manager.ts';
 import type { AgentCall } from '../shared/agents.ts';
@@ -12,6 +12,7 @@ export interface ConnectionConfig extends ConnectionAgents { serverUrl: string; 
 export interface BridgeCommand { command: string; args: string[]; cwd: string }
 export interface ConnectionState {
   relay: string; bridge: string; detail: string; sessions: TerminalSession[];
+  iterm2?: ITerm2Status;
   pluginReports: import('./agy/plugins.ts').PluginReport[]; agents: Record<string, { detail: string; reports: unknown[] }>;
   reconnecting: boolean; agyDetail?: string;
   /** Browsers using this device right now, as reported by the Server. */
@@ -38,10 +39,10 @@ import { errorMessage } from '../shared/errors.ts';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { WebSocket } from 'ws';
-import { MAX_FRAME_BYTES, parseMessage, relayUrl, requireId, requireString, validateInput, validateScroll, validateScrollbackRequest } from '../shared/protocol.ts';
+import { MAX_FRAME_BYTES, parseMessage, relayUrl, requireId, requireString, validateInput, validateITerm2Status, validateSessions, validateScroll, validateScrollbackRequest } from '../shared/protocol.ts';
 import path from 'node:path';
 import { AgentManager } from './agents/manager.ts';
-import type { HostMessage, PowerShellHost } from './terminal/powershell.ts';
+import type { HostMessage, HostedTerminal } from './terminal/hosted.ts';
 import { agentDefinitions } from './agents/registry.ts';
 
 export class Connection extends EventEmitter {
@@ -56,22 +57,23 @@ export class Connection extends EventEmitter {
   private config!: ConnectionConfig & { url: string };
   private socket: WebSocket | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
-  private bridgeReady = false;
+  private itermSessions: TerminalSession[] = [];
   private agents: AgentManager<ConnectionAgents> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  /** Windows: PowerShell sessions owned by the Client; they outlive Server reconnects. */
-  readonly terminals: PowerShellHost | null;
-  /** The PowerShell host forwards to the Server only between `registered` and close. */
+  readonly terminals: HostedTerminal | null;
+  private readonly enableITerm2: boolean;
+  /** Hosted shells stay alive between relay connections. */
   private terminalsOnline = false;
   private bridgeCommand: BridgeCommand;
   private packagedBridge: boolean;
-  constructor({ root, identity, blocklist = () => [], agents = agentDefinitions, terminals = null, bridge }: { root: string; identity: () => HelloIdentity; blocklist?: () => BlockRule[]; agents?: AgentDefinition<ConnectionAgents>[]; terminals?: PowerShellHost | null; bridge?: BridgeCommand }) {
+  constructor({ root, identity, blocklist = () => [], agents = agentDefinitions, terminals = null, enableITerm2 = !terminals, bridge }: { root: string; identity: () => HelloIdentity; blocklist?: () => BlockRule[]; agents?: AgentDefinition<ConnectionAgents>[]; terminals?: HostedTerminal | null; enableITerm2?: boolean; bridge?: BridgeCommand }) {
     super();
     this.root = root; this.identity = identity; this.blocklist = blocklist; this.agentDefinitions = agents;
     this.terminals = terminals;
+    this.enableITerm2 = enableITerm2;
     this.packagedBridge = Boolean(bridge);
     this.bridgeCommand = bridge ?? { command: path.join(root, '.venv/bin/python'), args: ['-u', path.join(root, 'client/bridge/iterm_bridge.py')], cwd: root };
-    this.state = { relay: 'offline', bridge: terminals ? 'ready' : 'offline', detail: '尚未连接', sessions: [], pluginReports: [], agents: {}, reconnecting: false, webs: [] };
+    this.state = { relay: 'offline', bridge: terminals ? 'ready' : 'offline', detail: '尚未连接', sessions: [], pluginReports: [], agents: {}, reconnecting: false, webs: [], ...(enableITerm2 && { iterm2: { status: 'offline', detail: '' } }) };
     terminals?.listen(message => this.fromTerminals(message));
     this.running = false;
     this.generation = 0;
@@ -105,9 +107,9 @@ export class Connection extends EventEmitter {
 
   get deviceId() { return this.identity().deviceId; }
 
-  get terminalName() { return this.terminals ? 'PowerShell' : 'iTerm2'; }
+  get terminalName() { return this.terminals?.name ?? 'iTerm2'; }
 
-  /** A new PowerShell session from the desktop window; iTerm2 sessions are opened in iTerm2. */
+  /** Opens a hosted shell directly from the desktop, even before sharing starts. */
   createTerminal() {
     if (!this.terminals) throw new Error('iTerm2 会话请在 iTerm2 中新建');
     return this.terminals.create();
@@ -118,10 +120,28 @@ export class Connection extends EventEmitter {
     this.terminals.close(requireId(sessionId, '会话 ID'));
   }
 
+  private updateSessions() {
+    const native = this.terminals?.catalog() ?? [];
+    const sessions = this.terminals
+      ? [...native, ...this.itermSessions.map(session => ({ ...session, source: 'iterm2' as const }))]
+      : this.itermSessions;
+    this.update({ sessions });
+    return sessions;
+  }
+
+  private publishSessions() {
+    const sessions = this.updateSessions();
+    this.send({ type: 'sessions', sessions: this.terminalsOnline ? sessions : this.itermSessions });
+  }
+
   private fromTerminals(message: HostMessage) {
-    if (message.type === 'status') this.update({ bridge: String(message.status), ...(this.terminalsOnline && { detail: String(message.detail) }) });
-    else if (message.type === 'sessions') this.update({ sessions: message.sessions as TerminalSession[] });
-    if (this.terminalsOnline) this.send(message);
+    if (message.type === 'sessions') {
+      if (this.terminalsOnline) this.publishSessions();
+      else this.updateSessions();
+    } else if (this.terminalsOnline && message.type === 'status') {
+      this.update({ bridge: 'ready', detail: String(message.detail) });
+      this.send({ ...message, iterm2: this.state.iterm2 });
+    } else if (this.terminalsOnline) this.send(message);
   }
 
   /** A changed password takes effect on the live connection; terminals and agents keep running. */
@@ -178,7 +198,7 @@ export class Connection extends EventEmitter {
         if (message.type === 'registered') {
           this.retry = 0;
           this.update({ relay: 'online', reconnecting: false, detail: 'Server 已连接' });
-          this.startBridge();
+          this.startBridge(message.macTerminal === true);
           const manager = new AgentManager(this.agentDefinitions, msg => this.send(msg), (id, detail, reports) => {
             if (this.agents !== manager || generation !== this.generation) return;
             this.update({ agents: { ...this.state.agents, [id]: { detail, reports } },
@@ -195,36 +215,24 @@ export class Connection extends EventEmitter {
           else this.send({ type: 'agent-result', provider: message.provider, requestId: message.requestId, error: '本机已停止共享' });
         } else if (message.type === 'watch') {
           if (!Array.isArray(message.sessionIds) || message.sessionIds.length > 32) throw new Error('订阅格式无效');
-          message.sessionIds.forEach((id: unknown) => requireId(id));
-          if (this.bridgeReady) this.writeBridge(message);
+          this.watch(message.sessionIds.map((id: unknown) => requireId(id)));
         } else if (message.type === 'terminal-create' || message.type === 'terminal-close') {
           requireId(message.requestId);
           if (message.type === 'terminal-close') requireId(message.sessionId);
-          if (!this.terminals || !this.bridgeReady) this.send({ type: `${message.type}-result`, requestId: message.requestId, error: this.terminals ? 'PowerShell 尚未就绪' : 'iTerm2 会话请在本机 iTerm2 中新建或关闭' });
-          else this.writeBridge(message);
-        } else if (message.type === 'input') {
-          requireId(message.requestId);
-          requireId(message.sessionId);
-          validateInput(message.text);
-          if (!this.bridgeReady) this.send({ type: 'input-result', requestId: message.requestId, error: `${this.terminalName} 尚未就绪，输入未发送` });
-          else this.writeBridge(message);
-        } else if (message.type === 'scrollback') {
-          requireId(message.requestId);
-          requireId(message.sessionId);
-          const before = validateScrollbackRequest(message.before);
-          if (!this.bridgeReady) this.send({ type: 'scrollback-result', requestId: message.requestId, error: `${this.terminalName} 尚未就绪` });
-          else {
-            try { this.writeBridge({ type: 'scrollback', requestId: message.requestId, sessionId: message.sessionId, before }); }
-            catch (error) { this.send({ type: 'scrollback-result', requestId: message.requestId, error: errorMessage(error) }); }
-          }
-        } else if (message.type === 'scroll') {
-          requireId(message.requestId);
-          requireId(message.sessionId);
-          const scroll = validateScroll(message);
-          if (!this.bridgeReady) this.send({ type: 'scroll-result', requestId: message.requestId, error: `${this.terminalName} 尚未就绪` });
-          else {
-            try { this.writeBridge({ type: 'scroll', requestId: message.requestId, sessionId: message.sessionId, ...scroll }); }
-            catch (error) { this.send({ type: 'scroll-result', requestId: message.requestId, error: errorMessage(error) }); }
+          if (!this.terminals || !this.terminalsOnline) this.send({ type: `${message.type}-result`, requestId: message.requestId, error: '托管终端未就绪' });
+          else this.terminals.handle(message);
+        } else if (message.type === 'input' || message.type === 'scrollback' || message.type === 'scroll') {
+          const requestId = requireId(message.requestId), sessionId = requireId(message.sessionId);
+          const type = message.type;
+          const data = type === 'input' ? { text: validateInput(message.text) }
+            : type === 'scrollback' ? { before: validateScrollbackRequest(message.before) } : validateScroll(message);
+          try {
+            const request = { type, requestId, sessionId, ...data };
+            if (this.terminalsOnline && this.terminals?.has(sessionId)) this.terminals.handle(request);
+            else if (this.itermSessions.some(session => session.id === sessionId)) this.writeBridge(request);
+            else throw new Error('终端会话已关闭或尚未就绪');
+          } catch (error) {
+            this.send({ type: `${type}-result`, requestId, error: errorMessage(error) });
           }
         } else throw new Error('Server 返回未知消息');
       } catch (error) {
@@ -265,25 +273,49 @@ export class Connection extends EventEmitter {
     });
   }
 
-  writeBridge(message: Record<string, unknown> & { type: string }) {
-    if (this.terminals) {
-      if (this.terminalsOnline) this.terminals.handle(message);
-      return;
-    }
+  private writeBridge(message: HostMessage) {
     const input = this.child?.stdin;
-    if (!input || input.destroyed || input.writableLength > 64 * 1024) throw new Error('本机终端通道繁忙，输入未发送');
+    if (!input || input.destroyed || input.writableLength > 64 * 1024) throw new Error('iTerm2 通道未就绪或繁忙');
     input.write(`${JSON.stringify(message)}\n`);
   }
 
-  startBridge() {
+  private watch(ids: string[]) {
+    const host = this.terminalsOnline ? this.terminals : null;
+    host?.watch(ids.filter(id => host.has(id)));
+    if (this.state.iterm2?.status !== 'ready') return;
+    const idsInITerm2 = new Set(this.itermSessions.map(session => session.id));
+    try { this.writeBridge({ type: 'watch', sessionIds: ids.filter(id => idsInITerm2.has(id)) }); }
+    catch (error) { this.failITerm2(errorMessage(error)); }
+  }
+
+  private startBridge(macTerminal: boolean) {
     this.stopBridge();
-    if (this.terminals) {
-      this.terminalsOnline = this.bridgeReady = true;
+    // Older relays still share iTerm2 normally. The Mac shell stays available locally.
+    if (this.terminals && (this.terminals.kind !== 'shell' || macTerminal)) {
+      this.terminalsOnline = true;
       this.terminals.announce();
-      return;
     }
-    this.update({ bridge: 'connecting', sessions: [], detail: '正在连接 iTerm2，请留意本机授权提示' });
-    this.send({ type: 'status', status: 'connecting', detail: this.state.detail });
+    if (this.enableITerm2) this.startITerm2();
+  }
+
+  private setITerm2(iterm2: ITerm2Status) {
+    this.update(this.terminals ? { iterm2 } : { iterm2, bridge: iterm2.status, detail: iterm2.detail });
+    // A missing or disconnected iTerm2 bridge must not take down hosted shells.
+    if (this.terminals && this.terminalsOnline) {
+      this.send({ type: 'status', status: 'ready', terminal: this.terminals.kind, detail: this.state.detail, iterm2 });
+    } else {
+      this.send({ type: 'status', ...iterm2 });
+    }
+  }
+
+  private failITerm2(detail: string) {
+    this.stopITerm2();
+    this.publishSessions();
+    this.setITerm2({ status: 'error', detail: detail.slice(0, 1000) });
+  }
+
+  private startITerm2() {
+    this.setITerm2({ status: 'connecting', detail: '正在连接 iTerm2，请留意本机授权提示' });
     const env = { ...process.env };
     delete env.CLIENT_TOKEN;
     delete env.WEB_TOKEN;
@@ -291,11 +323,8 @@ export class Connection extends EventEmitter {
     const child = spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
     this.child = child;
     let buffer = '', diagnostic = '';
-    const fail = (message: string) => {
-      if (this.child !== child) return;
-      this.bridgeReady = false;
-      this.update({ bridge: 'error', detail: message, sessions: [] });
-      this.send({ type: 'status', status: 'error', detail: message.slice(0, 1000) });
+    const fail = (detail: string) => {
+      if (this.child === child) this.failITerm2(detail);
     };
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-3000); });
@@ -303,7 +332,7 @@ export class Connection extends EventEmitter {
     child.stdout.on('data', chunk => {
       if (this.child !== child) return;
       buffer += chunk;
-      if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES * 2) { fail('iTerm2 数据超过缓冲上限'); child.kill(); return; }
+      if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES * 2) return fail('iTerm2 数据超过缓冲上限');
       let newline;
       while ((newline = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, newline);
@@ -311,41 +340,54 @@ export class Connection extends EventEmitter {
         try {
           const message = parseMessage(line);
           if (message.type === 'status') {
-            this.bridgeReady = message.status === 'ready';
-            this.update({ bridge: message.status, detail: message.detail });
-          } else if (message.type === 'sessions') this.update({ sessions: message.sessions });
-          this.send(message);
-        } catch (error) { fail(`iTerm2 数据错误：${errorMessage(error)}`); child.kill(); return; }
+            const iterm2 = validateITerm2Status(message);
+            if (iterm2.status !== 'ready' && this.itermSessions.length) {
+              this.itermSessions = [];
+              this.publishSessions();
+            }
+            this.setITerm2(iterm2);
+          } else if (message.type === 'sessions') {
+            this.itermSessions = validateSessions(message.sessions);
+            this.publishSessions();
+          } else this.send(message);
+        } catch (error) { return fail(`iTerm2 数据错误：${errorMessage(error)}`); }
       }
     });
-    child.stdin.on('error', error => { fail(`iTerm2 输入通道断开：${errorMessage(error)}`); child.kill(); });
+    child.stdin.on('error', error => fail(`iTerm2 输入通道断开：${errorMessage(error)}`));
     child.on('error', error => fail(`无法启动本机桥接：${errorMessage(error)}。${this.packagedBridge ? '请重新安装 LinkDeck' : '请运行 pnpm run setup'}`));
-    child.on('exit', code => {
-      if (this.child !== child) return;
-      fail(`iTerm2 连接结束（${code ?? 'signal'}）。请确认 iTerm2 已运行、Python API 已开启并允许授权。${diagnostic.slice(-350)}`);
-      this.child = null;
-    });
+    child.on('exit', code => fail(`iTerm2 连接结束（${code ?? 'signal'}）。请确认 iTerm2 已运行、Python API 已开启并允许授权。${diagnostic.slice(-350)}`));
   }
 
   retryBridge() {
     if (this.state.relay !== 'online') throw new Error('请先连接 Server');
-    this.startBridge();
+    if (!this.enableITerm2) {
+      if (!this.terminalsOnline) throw new Error('托管终端未就绪');
+      this.publishSessions();
+      return;
+    }
+    this.stopITerm2();
+    this.publishSessions();
+    this.startITerm2();
+  }
+
+  private stopITerm2() {
+    this.itermSessions = [];
+    const child = this.child;
+    this.child = null;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      const kill = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 1000);
+      kill.unref();
+    }
   }
 
   stopBridge() {
-    this.bridgeReady = false;
-    if (this.terminals && this.terminalsOnline) {
-      // Shells keep running; only the frames for Server viewers stop.
+    if (this.terminalsOnline) {
       this.terminalsOnline = false;
-      this.terminals.watch([]);
+      this.terminals?.watch([]);
     }
-    const child = this.child;
-    this.child = null;
-    if (child) {
-      child.kill('SIGTERM');
-      const kill = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 1000);
-      kill.unref();
-    }
+    this.stopITerm2();
+    if (this.enableITerm2) this.update({ iterm2: { status: 'offline', detail: '' }, sessions: this.terminals?.catalog() ?? [] });
   }
 
   stopAgents() {

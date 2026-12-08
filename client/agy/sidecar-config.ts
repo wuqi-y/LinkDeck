@@ -14,7 +14,7 @@ const script = packaged ? join(process.resourcesPath, 'agy-sidecar.mjs') : fileU
 const revisionKey = 'REMOTE_SSH_SESSIONS_REVISION';
 
 async function sidecarRevision() {
-  const files = ['./sidecar/main.ts', './sidecar/message.ts', './sidecar/queue.ts', './sidecar/ipc.ts', './sidecar/media.ts',
+  const files = ['./sidecar/main.ts', './sidecar/message.ts', './sidecar/models.ts', './sidecar/queue.ts', './sidecar/ipc.ts', './sidecar/media.ts',
     './trajectory.ts', './transcript.ts', '../../shared/agy.ts', '../../shared/agent-policy.ts', '../../shared/attachments.ts', '../../shared/file-types.ts', '../../shared/protocol.ts', '../../shared/errors.ts', './types.ts'];
   const sources = packaged ? [await readFile(script)] : await Promise.all(files.map(file => readFile(new URL(file, import.meta.url))));
   const hash = createHash('sha256');

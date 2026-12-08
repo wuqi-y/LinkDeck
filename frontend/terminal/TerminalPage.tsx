@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useSearchParams } from 'react-router';
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { createTerminal, terminalName, type Terminal, type TerminalDevice } from './store.ts';
-import type { TerminalSession } from '../../shared/terminal.ts';
-import { TerminalView, type TerminalViewBindings } from './TerminalView.tsx';
+import { isHostedTerminal, type TerminalSession } from '../../shared/terminal.ts';
+import { TerminalView, type TerminalViewBindings, type TerminalViewContent } from './TerminalView.tsx';
 import { TerminalDirectory, directoryRows } from './Directory.tsx';
 import { ScreenLines, ScrollbackLines } from './Screen.tsx';
 import { useTerminalDisplay } from './render-scheduler.ts';
@@ -40,6 +41,10 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const connection = useStore(terminal.channel.store, useShallow(s => ({ connection: s.connection, auth: s.auth, authenticated: s.authenticated })));
   const mobile = useMedia('(max-width: 820px)');
   const active = useStore(vault.store, s => s.active), device = useStore(vault.store, s => s.devices.find(d => d.id === s.active));
+  const [params, setParams] = useSearchParams();
+  const requestedITerm2 = params.get('source') === 'iterm2';
+  const selectionKey = requestedITerm2 ? 'remote-selection-iterm2' : 'remote-selection';
+  const restored = useRef('');
   const { theme, toggle: toggleTheme } = useTheme('#f7f9fb', '#0b0e13');
   const [query, setQuery] = useState('');
   const [drawer, setDrawer] = useState(false), [collapsed, setCollapsed] = useState(() => readPreference('remote-ssh-sidebar-collapsed') === '1');
@@ -59,31 +64,47 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const scrollEdge = currentDisplay?.edge;
   const allowed = connection.connection === 'online' && state.attached && state.owned;
   const authStatus = active ? connection.auth[active]?.status : undefined;
+  const currentDevice = state.devices.find(d => d.id === (active ?? state.selected?.deviceId)) ?? state.devices[0];
   const activeDevice = state.devices.find(d => d.id === state.selected?.deviceId);
-  const powershell = activeDevice?.terminal === 'powershell';
   const activeSession = activeDevice?.sessions.find(s => s.id === state.selected?.sessionId);
-  const count = state.devices.reduce((sum, d) => sum + d.sessions.length, 0);
+  const hasSeparateITerm2 = Boolean(currentDevice?.iterm2);
+  const showingITerm2 = hasSeparateITerm2 && requestedITerm2;
+  const devices = useMemo(() => state.devices.flatMap(device => {
+    if (showingITerm2) return device.iterm2 ? [{
+      ...device, ...device.iterm2, terminal: 'iterm2' as const, sessions: device.sessions.filter(s => s.source === 'iterm2'),
+    }] : [];
+    return device.iterm2 ? [{ ...device, sessions: device.sessions.filter(s => s.source !== 'iterm2') }] : [device];
+  }), [state.devices, showingITerm2]);
+  const visibleDevice = devices.find(d => d.id === currentDevice?.id);
+  const createDevice = visibleDevice?.status === 'ready' && isHostedTerminal(visibleDevice.terminal) ? visibleDevice : undefined;
+  const hosted = isHostedTerminal(activeSession?.source ?? activeDevice?.terminal);
+  const count = devices.reduce((sum, d) => sum + d.sessions.length, 0);
   const connectionWait = connection.connection === 'connecting' ? '正在连接中转服务…'
     : connection.connection === 'online' && (!authStatus || authStatus === 'checking') ? '正在验证客户端连接…' : '';
   const screenWait = !state.error && (connectionWait || (connection.connection === 'online' && activeSession ? '正在同步终端屏幕…' : ''));
   const reconnecting = Boolean(frame && !state.attached && screenWait);
   const fullscreen = Boolean(frame?.alternate && frame.mouse);
-  // Claude Code on Windows can report mouse input in the normal buffer.
-  const mouseScroll = fullscreen || (powershell && Boolean(frame?.mouse));
+  // Hosted terminals receive mouse wheel events in the normal buffer too.
+  const mouseScroll = fullscreen || (hosted && Boolean(frame?.mouse));
   const frameSize = useRef({ cols: 0, rows: 0 });
   const cols = frame?.cols ?? 0, rows = frame?.rows ?? 0;
   useLayoutEffect(() => { frameSize.current = { cols, rows }; }, [cols, rows]);
   const stopRepeat = () => { clearTimeout(repeat.current.delay); clearInterval(repeat.current.interval); };
   useChannel(terminal.channel);
   useDeviceAccess(terminal.channel);
+  useEffect(() => stopRepeat, []);
   useEffect(() => {
+    // Wait for this source's catalog so a saved iTerm2 pane never opens under the normal terminal shortcut.
+    const key = `${active}/${selectionKey}`;
+    if (!active || visibleDevice?.id !== active || visibleDevice.status !== 'ready' || restored.current === key) return;
+    if (!visibleDevice.sessions.length) return;
+    restored.current = key;
+    if (terminal.store.getState().selected) return;
     try {
-      const saved = JSON.parse(sessionStorage.getItem('remote-selection') || 'null');
-      // Only the device picked on the home page is reachable from this page.
-      if (saved && saved.deviceId === vault.store.getState().active && typeof saved.sessionId === 'string') terminal.select(saved);
+      const saved = JSON.parse(sessionStorage.getItem(selectionKey) || 'null');
+      if (saved?.deviceId === active && visibleDevice.sessions.some(session => session.id === saved.sessionId)) terminal.select(saved);
     } catch (error) { terminal.store.setState({ error: '无法读取上次选择的会话：' + errorMessage(error) }); }
-    return stopRepeat;
-  }, [terminal]);
+  }, [active, selectionKey, terminal, visibleDevice]);
   useEffect(() => {
     if (!allowed) { stopRepeat(); setSticky(false); return; }
     composer.current?.focus();
@@ -202,7 +223,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const select = (device: TerminalDevice, session: TerminalSession) => {
     const selection = { deviceId: device.id, sessionId: session.id };
     terminal.select(selection); toBottom(); setSticky(false); setDrawer(false);
-    try { sessionStorage.setItem('remote-selection', JSON.stringify(selection)); } catch (error) { setError(`无法保存会话选择：${errorMessage(error)}`); }
+    try { sessionStorage.setItem(selectionKey, JSON.stringify(selection)); } catch (error) { setError(`无法保存会话选择：${errorMessage(error)}`); }
     screen.current?.focus();
   };
   useLayoutEffect(() => { selectRef.current = select; });
@@ -211,8 +232,19 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const stableCreate = useCallback((device: TerminalDevice) => createRef.current(device), []);
   useLayoutEffect(() => { createRef.current = device => void terminal.createSession(device.id).then(sessionId => {
     const session = terminal.store.getState().devices.find(d => d.id === device.id)?.sessions.find(s => s.id === sessionId);
-    if (session) { select(device, session); setToast('已新建 PowerShell 会话', 'success'); }
+    if (session) { select(device, session); setToast('已新建会话', 'success'); }
   }); });
+  const switchSource = (iterm: boolean) => {
+    restored.current = '';
+    terminal.select(null);
+    setQuery('');
+    if (iterm === requestedITerm2) return;
+    setParams(current => {
+      const next = new URLSearchParams(current);
+      if (iterm) next.set('source', 'iterm2'); else next.delete('source');
+      return next;
+    }, { replace: true });
+  };
   const sendComposer = (execute: boolean) => { if (terminal.sendComposer(execute)) composer.current?.focus(); };
   const toolbar = (button: HTMLButtonElement) => {
     if (button.disabled) return;
@@ -238,7 +270,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     } else if ((event.metaKey && event.key.toLowerCase() === 'j') || (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'i')) {
       event.preventDefault(); terminal.toggleControl();
     } else if (event.altKey && !event.ctrlKey && !event.metaKey && /^[1-9]$/.test(event.key)) {
-      const row = directoryRows(state.devices, query).filter(row => row.device.status === 'ready')[Number(event.key) - 1];
+      const row = directoryRows(devices, query).filter(row => row.device.status === 'ready')[Number(event.key) - 1];
       if (row) { event.preventDefault(); select(row.device, row.session); }
     } else if (event.key === '?' && !inInput && !inTerminal && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault(); setShortcuts(value => !value);
@@ -250,14 +282,15 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'drawer-toggle': { onClick: () => openDrawer(mobile ? !drawer : collapsed), 'aria-expanded': mobile ? drawer : !collapsed },
     'drawer-close': { onClick: () => openDrawer(false) }, 'drawer-backdrop': { hidden: !mobile || !drawer, onClick: () => openDrawer(false) },
     'mobile-session-trigger': { onClick: () => openDrawer(true), className: `mobile-session-trigger${state.attached ? ' attached' : ''}` },
+    'create-session': { onClick: () => { if (createDevice) stableCreate(createDevice); } },
     'browse-sessions': { onClick: () => openDrawer(true), hidden: !!activeSession || !count },
     'session-search': { ref: search, value: query, onChange: event => setQuery(event.target.value) },
     'search-clear': { hidden: !query, onClick: () => { setQuery(''); search.current?.focus(); } },
     'drawer-badge': { hidden: count === 0 },
     'connection-status': { className: `status-pill ${connection.connection === 'online' ? 'online' : connection.connection === 'connecting' ? 'connecting' : 'error'}` },
     'theme-toggle': { onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggleTheme(); setToast(theme === 'dark' ? '已切换为浅色主题' : '已切换为深色主题'); }, title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式' },
-    'close-session': { hidden: !powershell || !activeSession, disabled: !allowed, title: allowed ? '结束这个 PowerShell 会话' : '接管输入后可关闭会话',
-      onClick: () => { if (window.confirm('确定关闭这个 PowerShell 会话？其中正在运行的命令会被终止。')) void terminal.closeSession().then(ok => { if (ok) setToast('会话已关闭'); }); } },
+    'close-session': { hidden: !hosted || !activeSession, disabled: !allowed, title: allowed ? '结束这个会话' : '接管输入后可关闭会话',
+      onClick: () => { if (window.confirm('确定关闭这个终端会话？其中正在运行的命令会被终止。')) void terminal.closeSession().then(ok => { if (ok) setToast('会话已关闭'); }); } },
     control: { disabled: connection.connection !== 'online' || !state.attached || state.busy, className: `primary${state.owned ? ' owned' : ''}`, onClick: () => terminal.toggleControl() },
     'quick-takeover': { onClick: () => terminal.toggleControl() },
     notice: { hidden: !state.error && !reconnecting, role: reconnecting ? undefined : 'alert', className: `notice terminal-notice${reconnecting ? ' terminal-wait' : ''}` },
@@ -265,7 +298,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'screen-meta': { hidden: !frame }, 'copy-screen': { disabled: !frame, className: `btn-ghost btn-icon${copied ? ' btn-copied' : ''}`, onClick: async () => { const text = frame?.lines.join('\n'); if (!text) return; try { await navigator.clipboard.writeText(text); setCopied(true); setToast('已复制当前终端屏幕内容', 'success'); } catch { setError('浏览器禁止剪贴板写入，请手动选中终端文本复制'); } } },
     terminal: { ref: screen, className: `terminal${allowed ? ' interactive' : ''}${fullscreen ? ' fullscreen' : mouseScroll ? ' mouse-scroll' : ''}`, 'aria-busy': Boolean(loading),
       style: { '--term-font-size': `${font}px` } as CSSProperties,
-      title: fullscreen ? `全屏程序：滚到顶部或底部后继续滚动，会像本机 ${terminalName(activeDevice)} 一样滚动程序自己的记录`
+      title: fullscreen ? `全屏程序：滚到顶部或底部后继续滚动，会像本机 ${terminalName(activeDevice, activeSession)} 一样滚动程序自己的记录`
         : mouseScroll ? '滚到顶部或底部后继续滚动，可查看当前程序的记录' : undefined,
       onKeyDown: event => {
         if (!allowed || event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -303,28 +336,33 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'shortcuts-open': { onClick: () => setShortcuts(true) }, 'shortcuts-close': { ref: shortcutsClose, onClick: () => setShortcuts(false) },
     'shortcuts-modal': { hidden: !shortcuts, onClick: event => { if (event.target === event.currentTarget) setShortcuts(false); } },
   };
-  const content: Partial<Record<keyof TerminalViewBindings, ReactNode>> = {
-    'device-list': <TerminalDirectory devices={state.devices} query={query} selected={state.selected} select={stableSelect} create={stableCreate} />,
-    'device-count': `${state.devices.length} 台 / ${count} 会话`, 'drawer-badge': count,
+  const content: TerminalViewContent = {
+    'terminal-sources': hasSeparateITerm2 ? <>
+      <button type="button" className={`mode-tab terminal-source-tab${showingITerm2 ? '' : ' active'}`} aria-pressed={!showingITerm2} onClick={() => { if (showingITerm2) switchSource(false); }}>终端</button>
+      <button type="button" className={`mode-tab terminal-source-tab${showingITerm2 ? ' active' : ''}`} aria-pressed={showingITerm2} onClick={() => { if (!showingITerm2) switchSource(true); }}>iTerm2</button>
+    </> : null,
+    'create-session': createDevice && !activeSession ? `新建${createDevice.terminal === 'powershell' ? ' PowerShell' : '终端'}` : null,
+    'device-list': <TerminalDirectory devices={devices} query={query} selected={state.selected} select={stableSelect} create={stableCreate} />,
+    'device-count': `${devices.length} 台 / ${count} 会话`, 'drawer-badge': count,
     'session-title': activeSession?.title || '选择终端', 'mobile-session-label': activeSession?.title || '选择终端', 'session-path': activeSession ? activeSession.cwd || '目录未上报' : '',
-    'session-location': activeSession ? powershell ? `${activeDevice!.name} / ${activeSession.tabTitle || 'PowerShell'}`
-      : `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : '终端',
+    'session-location': activeSession ? hosted ? `${activeDevice!.name} / ${activeSession.tabTitle || terminalName(activeDevice, activeSession)}`
+      : `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.source === activeSession.source && s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : '终端',
     'empty-title': screenWait ? <LoadingStatus key={screenWait} message={screenWait} />
       : authStatus === 'offline' ? '客户端当前离线' : connection.connection === 'offline' ? '中转服务未连接'
-        : activeSession ? '终端屏幕暂不可用' : count ? '请选择一个终端会话' : `暂无可用的 ${terminalName(state.devices[0])} 会话`,
+        : activeSession ? '终端屏幕暂不可用' : count ? '请选择一个终端会话' : `暂无可用的 ${terminalName(visibleDevice)} 会话`,
     'empty-subtitle': activeSession ? `${activeDevice!.name} / ${activeSession.title}` : count ? '从会话列表中点击任意终端会话即可实时查看屏幕输出。'
       : authStatus === 'offline' ? `请在「${device?.name || '该设备'}」上打开 LinkDeck 客户端并连接服务，上线后会自动显示。`
       : connection.connection === 'offline' ? '等待网络恢复后将重新连接。'
-      : authStatus === 'ok' ? (state.devices[0]?.terminal === 'powershell' ? '在会话列表中点击「+ 新建」打开一个 PowerShell 会话。'
-        : state.devices[0]?.detail || '请在客户端授权 iTerm2，并保持至少一个终端会话打开。') : '正在验证设备密码并读取会话列表。',
-    'device-switcher': <DeviceSwitcher channel={terminal.channel} onSwitch={() => { terminal.select(null); try { sessionStorage.removeItem('remote-selection'); } catch { /* storage denied */ } }} />,
+      : authStatus === 'ok' ? (createDevice ? '新建一个会话即可开始输入。'
+        : visibleDevice?.detail || '请在客户端授权 iTerm2，并保持至少一个终端会话打开。') : '正在验证设备密码并读取会话列表。',
+    'device-switcher': <DeviceSwitcher channel={terminal.channel} onSwitch={() => switchSource(false)} />,
     'connection-status': connection.connection === 'online' ? '已连接' : connection.connection === 'connecting' ? '连接中' : '已断开',
     'notice-text': reconnecting && screenWait ? <LoadingStatus key={screenWait} message={screenWait} /> : state.error,
     control: state.owned ? '释放输入' : state.busy ? '他人控制中' : '接管输入',
     'control-state': !state.attached ? '尚未连接会话' : state.owned ? '键盘已接管' : state.busy ? '只读 · 其他页面正在输入' : '只读模式',
     'terminal-loading': loading ? <LoadingStatus key={loading} message={loading === 'history' ? '正在加载更早的记录…' : '正在同步屏幕…'} />
       : scrollEdge ? <span role="status">画面未更新，可能已到{scrollEdge === 'top' ? '顶部' : '底部'}</span> : null,
-    screen: <ScreenLines frame={frame} />, scrollback: !fullscreen && history ? <ScrollbackLines key={display.revision} history={history} revision={display.revision} viewport={viewport} renderWhileScrolling={powershell} /> : null,
+    screen: <ScreenLines frame={frame} />, scrollback: !fullscreen && history ? <ScrollbackLines key={display.revision} history={history} revision={display.revision} viewport={viewport} renderWhileScrolling={hosted} /> : null,
     'screen-meta': frame ? `${cols} × ${rows}` : '', 'input-feedback': state.feedback, 'input-status': state.inputStatus,
     'font-fit': font, 'enter-mode-label': enter ? '↵ 直接执行' : 'Ctrl+↵ 执行', 'execute-kbd': enter ? '↵' : 'Ctrl+↵', 'toggle-more-keys': more ? '收起' : '更多',
     'toast-region': toast.message ? <div className={`toast ${toast.tone}${leaving ? ' leaving' : ''}`}>{toast.message}</div> : null,

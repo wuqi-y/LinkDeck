@@ -136,7 +136,8 @@ export interface DesktopViewBindings {
 "toast-region"?: ComponentProps<'div'>;
 }
 // Preserve the established element order, IDs and classes; behavior is supplied by the page.
-export function DesktopView({ bindings = {}, content = {}, windowControls }: { bindings?: DesktopViewBindings; content?: Partial<Record<keyof DesktopViewBindings, ReactNode>>; windowControls?: ReactNode }) {
+export type DesktopViewContent = Partial<Record<keyof DesktopViewBindings | 'terminal-sources', ReactNode>>;
+export function DesktopView({ bindings = {}, content = {}, windowControls }: { bindings?: DesktopViewBindings; content?: DesktopViewContent; windowControls?: ReactNode }) {
 return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bindings["client-shell"]}><aside id={"desktop-sidebar"} className={"sidebar-rail"} {...bindings["desktop-sidebar"]}><div className={"sidebar-brand"}>{windowControls}<h1 className={"wordmark"}><span className={"brand-mark"} aria-hidden={"true"}></span>
 <span className={"brand-copy"}><span className={"brand-name"}>{"LinkDeck"}</span>
 <span id={"surface-badge"} className={"surface-badge"} {...bindings["surface-badge"]}>{content["surface-badge"] ?? <>{"Mac 桥接端"}</>}</span>
@@ -443,7 +444,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </div>
 </>}</div>
 </>}</section>
-<section id={"panel-terminal"} className={"workspace-panel"} role={"tabpanel"} aria-labelledby={"tab-terminal"} hidden {...bindings["panel-terminal"]}>{content["panel-terminal"] ?? <><div className={"terminal-toolbar"}><div className={"session-filter-wrap"}><div className={"input-group has-leading"}><span className={"input-leading"} aria-hidden={"true"}><svg className={"icon"} viewBox={"0 0 24 24"}><circle cx={"11"} cy={"11"} r={"8"}></circle>
+<section id={"panel-terminal"} className={"workspace-panel"} role={"tabpanel"} aria-labelledby={"tab-terminal"} hidden {...bindings["panel-terminal"]}>{content["panel-terminal"] ?? <><div className={"terminal-toolbar"}>{content["terminal-sources"]}<div className={"session-filter-wrap"}><div className={"input-group has-leading"}><span className={"input-leading"} aria-hidden={"true"}><svg className={"icon"} viewBox={"0 0 24 24"}><circle cx={"11"} cy={"11"} r={"8"}></circle>
 <line x1={"21"} y1={"21"} x2={"16.65"} y2={"16.65"}></line>
 </svg>
 </span>

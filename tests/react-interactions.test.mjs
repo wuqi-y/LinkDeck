@@ -40,7 +40,56 @@ test('mounted terminal controls send exactly once, preserve IME and stop transpo
   await dom.act(async () => dom.root.render(null)); assert.equal(socket.onmessage, null); assert.equal(socket.readyState, 3);
 });
 
-for (const kind of ['powershell', 'iterm2']) test(`${kind} follows its wheel routing for a mouse-aware normal buffer`, async t => {
+test('Mac terminal starts with hosted sessions and keeps its iTerm2 panes in a separate view', async t => {
+  const dom = await reactDom(t, 375), socket = new Socket(), terminal = createTerminal(environment(socket));
+  await dom.render(routed(createElement(TerminalPage, { terminal })));
+  const mac = { id: 'mac', name: 'Mac', status: 'ready', terminal: 'shell', iterm2: { status: 'ready', detail: '' } };
+  const pane = { id: 'pane', title: 'iTerm pane', window: '1', tab: '1', source: 'iterm2' };
+  const native = { id: 'sh-1', title: 'zsh', tabTitle: '终端 1', window: '1', tab: '1' };
+  const catalog = (device, sessions) => socket.receive({ type: 'catalog', devices: [{ ...device, sessions }] });
+  await dom.act(async () => { socket.onopen(); catalog(mac, [pane]); });
+  assert.equal(dom.document.querySelector('.session-item'), null);
+  assert.equal(dom.document.querySelector('#create-session').textContent, '新建终端');
+  await dom.click('#create-session');
+  const request = socket.messages.at(-1);
+  assert.equal(request.type, 'terminal-create');
+  await dom.act(async () => {
+    catalog(mac, [native, pane]);
+    socket.receive({ type: 'terminal-create-result', requestId: request.requestId, value: { sessionId: native.id } });
+  });
+  assert.deepEqual(terminal.store.getState().selected, { deviceId: mac.id, sessionId: native.id });
+  assert.equal(dom.document.querySelector('#close-session').hidden, false);
+
+  await dom.click('.terminal-source-tab:nth-child(2)');
+  assert.equal(terminal.store.getState().selected, null);
+  assert.equal(dom.document.querySelector('#create-session'), null);
+  const rows = dom.document.querySelectorAll('.session-item');
+  assert.equal(rows.length, 1);
+  await dom.click('.session-item');
+  assert.equal(terminal.store.getState().selected.sessionId, pane.id);
+  assert.equal(dom.document.querySelector('#close-session').hidden, true);
+
+  await dom.act(async () => catalog({ id: 'win', name: 'PC', status: 'ready', terminal: 'powershell' }, []));
+  assert.equal(dom.document.querySelector('.terminal-source-tab'), null);
+  assert.equal(dom.document.querySelector('#create-session').textContent, '新建 PowerShell');
+});
+
+test('the direct iTerm2 route filters the first terminal catalog to iTerm2 panes', async t => {
+  const dom = await reactDom(t), socket = new Socket(), terminal = createTerminal(environment(socket));
+  await dom.render(createElement(MemoryRouter, { initialEntries: ['/terminal?source=iterm2'] }, createElement(TerminalPage, { terminal })));
+  await dom.act(async () => {
+    socket.onopen();
+    socket.receive({ type: 'catalog', devices: [{ id: 'mac', name: 'Mac', status: 'ready', terminal: 'shell', iterm2: { status: 'ready', detail: '' }, sessions: [
+      { id: 'shell', title: 'Hosted shell', window: '1', tab: '1' },
+      { id: 'pane', title: 'iTerm2 pane', window: '1', tab: '1', tabTitle: 'iTerm2 pane', source: 'iterm2' },
+    ] }] });
+  });
+  assert.equal(dom.document.querySelector('.terminal-source-tab.active').textContent, 'iTerm2');
+  assert.deepEqual([...dom.document.querySelectorAll('.session-item strong')].map(item => item.textContent), ['iTerm2 pane']);
+  assert.equal(dom.document.querySelector('#create-session'), null);
+});
+
+for (const kind of ['powershell', 'shell', 'iterm2']) test(`${kind} follows its wheel routing for a mouse-aware normal buffer`, async t => {
   const dom = await reactDom(t), socket = new Socket();
   const computedStyle = globalThis.getComputedStyle;
   globalThis.getComputedStyle = element => ({ ...computedStyle(element), paddingTop: '0', paddingBottom: '0' });
@@ -70,7 +119,7 @@ for (const kind of ['powershell', 'iterm2']) test(`${kind} follows its wheel rou
   });
   const scrolls = () => socket.messages.filter(message => message.type === 'scroll').map(({ lines, y }) => ({ lines, y }));
   await wheelUp();
-  assert.deepEqual(scrolls(), kind === 'powershell' ? [{ lines: -1, y: 2 }] : []);
+  assert.deepEqual(scrolls(), kind === 'iterm2' ? [] : [{ lines: -1, y: 2 }]);
   await dom.act(async () => { frame(kind === 'iterm2', kind === 'iterm2'); await nextFrame(); });
   await wheelUp();
   assert.deepEqual(scrolls(), [{ lines: -1, y: 2 }]);
@@ -176,21 +225,31 @@ test('mounted desktop tabs, project selection and save use the typed IPC API', a
   await dom.act(async () => dom.root.render(null)); assert.equal(listener, null);
 });
 
-test('only Windows renders custom window buttons and each invokes its own window action', async t => {
+test('desktop shows Mac terminal sources and keeps custom window controls on Windows', async t => {
   const dom = await reactDom(t);
-  const actions = [];
+  const actions = []; let created = 0;
   const ok = value => Promise.resolve({ ok: true, value });
   const host = { deviceId: 'desktop', relay: 'offline', bridge: 'offline', agents: {},
     config: { name: 'Desktop', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: [] } };
   const api = {
     getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]), codexProjects: () => ok([]),
     codexSharedMode: () => ok({ status: 'disabled', detail: '' }), sessionsEnabled: () => ok(false), onState: () => () => {},
+    createTerminal: () => { created++; return ok('new-terminal'); },
     windowAction: action => { actions.push(action); return ok(); },
   };
   const render = platform => dom.render(routed(createElement(DesktopPage, { key: platform, client: createDesktop({ ...api, platform }) })));
   await render('darwin');
   assert.equal(dom.document.querySelector('.windows-window-controls'), null);
+  await dom.click('#tab-terminal');
+  assert.equal(dom.document.querySelector('#session-list .session-actions button').textContent, '新建终端');
+  await dom.click('#session-list .session-actions button');
+  assert.equal(created, 1);
+  await dom.click('.terminal-source-switch button:nth-child(2)');
+  assert.equal(dom.document.querySelector('#session-list .session-actions'), null);
+  assert.match(dom.document.querySelector('#session-list').textContent, /iTerm2/);
   await render('win32');
+  assert.equal(dom.document.querySelector('.terminal-source-switch'), null);
+  assert.equal(dom.document.querySelector('#session-list .session-actions button').textContent, '新建 PowerShell');
   const buttons = dom.document.querySelectorAll('.sidebar-brand .windows-window-controls button');
   assert.equal(buttons.length, 3);
   await dom.act(async () => { for (const button of buttons) button.click(); });
@@ -531,6 +590,27 @@ test('Antigravity composer renders dual quota rings matching selected model and 
   assert.equal(ring.querySelector('.quota-glow-5h').getAttribute('stroke-dasharray'), '67 100');
   assert.equal(ring.querySelector('.quota-glow-5h').getAttribute('stroke-dashoffset'), '0');
 
+  const focusIn = (target, relatedTarget) => dom.act(async () => {
+    const event = new dom.window.Event('focusin', { bubbles: true });
+    Object.assign(event, { relatedTarget });
+    target.dispatchEvent(event);
+  });
+  const prompt = dom.document.getElementById('prompt');
+  const modelButton = dom.document.getElementById('model');
+  const outside = dom.document.getElementById('messages');
+  const usageReads = () => socket.messages.filter(message => message.op === 'usage').map(message => message.args.refresh);
+  usagePayload.groups[0].buckets[0].remaining = 0.55;
+  await focusIn(prompt, outside);
+  assert.deepEqual(usageReads(), [false, true]);
+  assert.equal(ring.querySelector('.quota-arc-weekly').getAttribute('stroke-dasharray'), '55 100');
+
+  await focusIn(modelButton, prompt);
+  assert.deepEqual(usageReads(), [false, true]);
+  usagePayload.groups[0].buckets[1].remaining = 0.5;
+  await focusIn(prompt, outside);
+  assert.deepEqual(usageReads(), [false, true, true]);
+  assert.equal(ring.querySelector('.quota-arc-5h').getAttribute('stroke-dasharray'), '50 100');
+
   await dom.act(async () => client.selectModel('claude-4'));
   ring = compose.querySelector('.compose-quota-ring');
   assert.equal(ring.getAttribute('data-weekly'), '40');
@@ -541,6 +621,9 @@ test('Antigravity composer renders dual quota rings matching selected model and 
   assert.equal(ring.querySelector('.quota-glow-5h'), null);
 
   failUsage = true;
+  await focusIn(prompt, outside);
+  assert.deepEqual(usageReads(), [false, true, true, true]);
+  assert.equal(compose.querySelector('.compose-quota-ring').getAttribute('data-weekly'), '40');
   await dom.act(async () => {
     client.store.setState({ usage: null });
     await client.syncUsage();

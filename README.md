@@ -1,10 +1,11 @@
 # Remote SSH
 
-**Electron Client 主动连接自己的 Server，手机或电脑可访问 Mac 上的 iTerm2 终端、Windows 上的 PowerShell 终端，以及选定的 Antigravity / Codex 项目。**Web 和 Electron 配置页统一使用 React + TypeScript + React Router + Zustand；本地 `pnpm run dev` 自动编译并热更新，不需要手动构建。不依赖 tmux 或 SSH 入站端口。
+**Electron Client 主动连接自己的 Server，手机或电脑可访问 Mac 上的本机 Shell 与 iTerm2 会话、Windows 上的 PowerShell 会话，以及选定的 Antigravity / Codex 项目。**Web 和 Electron 配置页统一使用 React + TypeScript + React Router + Zustand；本地 `pnpm run dev` 自动编译并热更新，不需要手动构建。不依赖 tmux 或 SSH 入站端口。
 
 ```text
-Mac:     iTerm2 ← Python API → Electron Client ─┐
-Windows: PowerShell ← ConPTY → Electron Client ─┴─ WSS ── Server ── WSS ── 手机 Web
+Mac:     登录 Shell ── PTY ─────────┐
+         iTerm2 ───── Python API ───┴─ Electron Client ─┐
+Windows: PowerShell ── ConPTY ──────── Electron Client ─┴─ WSS ── Server ── WSS ── Web
 ```
 
 Client 主动连接 Server。本机只要能访问 Server，就不需要公网 IP 或端口映射。终端进程始终留在本机上。
@@ -20,12 +21,12 @@ Client 主动连接 Server。本机只要能访问 Server，就不需要公网 I
 - Web / Client 断网自动重连。断线期间不缓存或重放按键。Web 刷新后回到设备列表，不会自动进入上次的设备；输入控制权需重新获取。
 - Client 能区分 Server 连接失败和 iTerm2 授权 / 连接失败，并支持重新连接 iTerm2。
 - iTerm2 桥接失败后，在 Client 点击“重新连接 iTerm2”。屏幕读取失败的会话会暂时从 Web 列表移除，重新连接桥接后可重试。
-- Windows Client 不使用 iTerm2，而是自己托管 PowerShell 会话（优先 PowerShell 7 `pwsh.exe`，没有时使用系统自带的 Windows PowerShell）。Web 设备旁的「+ 新建」和 Client「终端」页的「新建 PowerShell」都能打开会话；关闭会话需要先接管输入。会话随 Client 运行而存在，断开或重连 Server 不影响它们，退出 Client 时全部结束。每台最多 16 个会话，窗口固定为 120×30，可回看最近 5,000 行。
+- Web 和 Client 的「终端」可新建会话。Mac 使用系统配置的登录 Shell，Windows 优先使用 PowerShell 7，缺省使用系统自带的 Windows PowerShell。Web 关闭会话前需接管输入。每台最多打开 16 个托管会话，尺寸为 120×30，可回看最近 5,000 行。Server 断线或重连期间 Shell 继续运行，退出 Client 时会话结束。
 - 一个 Server 可同时中转多台 Mac / Windows Client。每台 Client 有自己的设备 ID 和访问密码，Web 只能看到已验证密码的设备，见「[多设备与访问密码](#多设备与访问密码)」。
 
-**此版本采用文字屏幕镜像**，不是完整 VT 终端模拟器：支持基本文字样式和颜色。尚不支持终端图片、鼠标协议、完整历史滚动或远程调整窗口尺寸；Mac 上也不能从 Web 新建 / 关闭 iTerm2 会话（Windows 的 PowerShell 可以）。手机宽度不够时横向滚动。全屏程序的文字可以显示，复杂编辑器的按键模式与显示保真度需要实际联调后扩展。
+终端页面显示文字、颜色和光标，并转发常用按键与滚轮事件。手机宽度不够时可横向滚动。支持的历史行数取决于会话来源，远程调整尺寸和终端图片仍待支持。
 
-Mac 的终端入口接入 **iTerm2 的现有会话**，不接入 Terminal.app、VS Code 终端或所有系统 TTY。恢复的是仍存活的会话连接；退出 iTerm2、退出 Shell 或重启 Mac 后，不能复活原进程。需要进程持久化时可在 iTerm2 内自行使用 tmux，本版本没有自动创建或管理 tmux。Windows 只显示 Client 自己打开的 PowerShell 会话，不接入 Windows Terminal、cmd 或其他已经打开的窗口。
+Mac 的「iTerm2」入口单独同步现有窗口和分屏，需在 iTerm2 中创建或关闭这些会话。本机 Shell 在 iTerm2 未安装、未授权或断开时仍可使用。要在 Web 新建 Mac 会话，需同步更新 Server 和 Client。
 
 ## Antigravity 手机入口
 
@@ -66,7 +67,7 @@ Client 从插件安装目录的 `mcp_config.json` 连接本地 stdio MCP 服务�
 
 ## 本机开始
 
-Mac 需要 macOS、Node.js 22.13+、pnpm 11.18.0、Python 3.9+，以及支持 Python API 的 iTerm2。
+Mac 需要 macOS、Node.js 22.13+ 和 pnpm 11.18.0。开发 iTerm2 同步功能时额外需要 Python 3.9+ 和支持 Python API 的 iTerm2。Mac 和 Windows 的托管终端都依赖随 pnpm 安装的 `node-pty`。
 
 Windows 需要 Windows 10 1809 及以上（ConPTY）、Node.js 22.13+ 和 pnpm 11.18.0，不需要 Python 或 iTerm2。终端依赖 `node-pty`，`pnpm install --frozen-lockfile` 会安装对应的预编译包；安装失败时 Client 的 Antigravity 和 Codex 仍可使用，新建 PowerShell 会提示无法加载 node-pty。命令在 PowerShell 中执行即可。
 
@@ -85,7 +86,7 @@ pnpm run setup
 - `.venv/`：本项目的 Python 环境，锁定 iTerm2 SDK 及依赖版本，仅 Mac 创建。
 - 不向日志打印密钥。
 
-Mac：打开 iTerm2 → **Settings → General → Magic → Enable Python API**。不同版本文案可能是 “Enable Python API server”。保持至少一个终端会话打开。Windows 不需要这一步。
+Mac 如需同步现有 iTerm2 会话，打开 iTerm2 → **Settings → General → Magic → Enable Python API**。不同版本文案可能是 “Enable Python API server”。保持至少一个终端会话打开。Windows 不需要这一步。
 
 本地开发用一个终端启动 Server（同时提供 Web）和 Client。先退出已打开的 Client，并在旧 Server 的终端按 Ctrl+C，然后执行：
 
@@ -116,11 +117,11 @@ pnpm run build:client
 pnpm run client
 ```
 
-Client 默认读取 `.env` 中的 Server 地址和 `CLIENT_TOKEN`。点击“连接 Server”，然后允许 iTerm2 / macOS 出现的本机控制授权（Windows 没有这一步，可在「终端」页点「新建 PowerShell」）。连接成功后 Client 会显示本机会话数量。
+Client 默认读取 `.env` 中的 Server 地址和 `CLIENT_TOKEN`。点击「连接 Server」后，可在「终端」页新建 Mac 本机 Shell 或 Windows PowerShell。要同步现有 iTerm2 会话，可在 Mac 上允许 iTerm2 的本机控制授权。
 
 浏览器访问 `http://127.0.0.1:8787`，点「添加客户端」，填入 Client「总览」页显示的**设备 ID** 和**访问密码**，再点卡片上的「进入」。选择会话，先查看屏幕，点击“接管输入”后即可发送内容。可以先输入 `pwd` 进行人工烟测。测试脚本不会向真实终端发送任何输入。
 
-Mac 在首次使用系统安全存储时可能显示钥匙串授权，Windows 使用当前用户的 DPAPI。Client 在 `.client-data/config.json` 保存设备 ID、地址，以及经系统安全存储加密的 Client 密钥、设备凭据和访问密码。关闭 Client 窗口会退出转发程序，iTerm2 本身不会被关闭；Windows 上由 Client 打开的 PowerShell 会话会随之结束。
+Mac 在首次使用系统安全存储时可能显示钥匙串授权，Windows 使用当前用户的 DPAPI。Client 在 `.client-data/config.json` 保存设备 ID、地址，以及经系统安全存储加密的 Client 密钥、设备凭据和访问密码。关闭窗口后 Client 仍在后台运行。退出 Client 时，托管的 Mac Shell 和 Windows PowerShell 会话结束，iTerm2 由自己的应用管理。
 
 ## 多设备与访问密码
 
@@ -227,7 +228,7 @@ pnpm run check
 
 ```text
 client/           TypeScript Electron 主进程、隔离 preload、iTerm2 Python 桥接
-client/terminal/  Windows PowerShell 会话宿主（node-pty + 无界面 xterm 屏幕）
+client/terminal/  Mac Shell 与 Windows PowerShell 会话宿主（node-pty + 无界面 xterm 屏幕）
 server/           Web 静态资源、WebSocket 中转、设备 ID 登记与密码验证、输入控制权
 web/              原有样式、图片、文件/插件沙箱 HTML 与 TypeScript 启动脚本
 frontend/         React 页面、Router、Zustand 状态与类型化富内容渲染器
@@ -249,4 +250,4 @@ ecosystem.config.cjs  线上 Server 的 PM24 cluster 单实例配置
 .venv/            Python 依赖，仅 Mac（不提交）
 ```
 
-设计上以少依赖、可诊断的错误和有上限的资源消耗为优先：Node.js 负责 I/O 中转；不启用 WebSocket 压缩；屏幕更新合并且去重；发送缓冲超过 1 MiB 时断开慢连接，浏览器重连后读取新屏幕。输入有请求 ID 和确认，确认只表示已交给 iTerm2 或 PowerShell，不表示命令执行成功。
+设计上以少依赖、可诊断的错误和有上限的资源消耗为优先：Node.js 负责 I/O 中转；不启用 WebSocket 压缩；屏幕更新合并且去重；发送缓冲超过 1 MiB 时断开慢连接，浏览器重连后读取新屏幕。输入有请求 ID 和确认，确认只表示已交给 iTerm2 或托管的 Shell，不表示命令执行成功。

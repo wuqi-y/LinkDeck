@@ -25,6 +25,31 @@ test('failed live refresh cannot mask newer persisted text with an old snapshot'
   await ui.client.refresh(); assert.equal(ui.state().live, null); assert.equal(ui.state().rows[0].text, final.text); assert.equal(ui.state().error, '实时输出暂不可用');
 });
 
+test('Antigravity keeps a new-chat draft on a rejected attachment submission and opens the acknowledged chat', async t => {
+  const ui = await agyPage(t);
+  const project = { ...ui.state().selected, id: 'project-entry', kind: 'project' };
+  const created = { ...project, id: 'created-chat', kind: 'chat' };
+  const attachments = [{ uploadId: '12345678-1234-4234-8234-123456789abc' }];
+  const device = { id: 'mac', name: 'Mac', agy: [project] };
+  ui.client.store.setState({ devices: [device], selected: project, deviceId: 'mac', draft: '看附件' });
+  ui.socket.handler = async () => { throw new Error('首条消息未获确认'); };
+  assert.equal(await ui.client.submit(false, null, attachments), false);
+  assert.equal(ui.state().draft, '看附件');
+  assert.match(ui.state().error, /首条消息未获确认/);
+  assert.equal(ui.state().nextChat, '');
+
+  ui.socket.handler = async () => ({ id: created.id });
+  assert.equal(await ui.client.submit(false, null, attachments), true);
+  assert.equal(ui.state().nextChat, created.id);
+  assert.equal(ui.state().draft, '');
+  assert.deepEqual(ui.sent().map(({ op, args }) => [op, args]), [
+    ['create', { text: '看附件', model: 'model-a', attachments }],
+    ['create', { text: '看附件', model: 'model-a', attachments }],
+  ]);
+  ui.socket.receive({ type: 'catalog', devices: [{ ...device, agy: [project, created] }] });
+  assert.equal(ui.state().selected.id, created.id);
+});
+
 test('AGY loads older turns at the scroll boundary and fetches visible images within the conversation', async t => {
   const dom = await reactDom(t), socket = new Socket(), client = createAntigravity(environment(socket));
   const observers = new Map();

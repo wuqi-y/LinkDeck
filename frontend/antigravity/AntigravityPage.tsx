@@ -191,6 +191,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     'entry-form': { hidden: !panel, onSubmit: e => { e.preventDefault(); try { const value = JSON.parse(args); if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请填写 JSON 对象'); if (panel && state.owned) { unmountPanel.current?.(); unmountPanel.current = mountPanel(find('plugin'), panel, value, client.call, report); setPanel(null); setPluginStatus(''); } } catch (failure) { report(failure); } } },
     'entry-args': { defaultValue: undefined, value: args, onChange: e => setArgs(e.target.value) },
     compose: { ref: compose, hidden: plugin, className: [running && 'is-running', files.items.length && 'has-attachments', quota && 'has-quota-ring'].filter(Boolean).join(' '), onSubmit: e => { e.preventDefault(); send(false); },
+      onFocus: e => { if (!e.currentTarget.contains(e.relatedTarget)) void client.syncUsage(true); },
       onDragOver: e => { if (canAttach && e.dataTransfer.types.includes('Files')) e.preventDefault(); },
       onDrop: e => { if (!canAttach || !e.dataTransfer.files.length) return; e.preventDefault(); files.add([...e.dataTransfer.files]); } },
     attachments: { hidden: !files.items.length },

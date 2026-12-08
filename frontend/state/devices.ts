@@ -7,6 +7,8 @@ export interface SavedDevice {
   password: string;
   /** Last name the device reported, or what the user typed when adding it. */
   name: string;
+  /** Last confirmed terminal capability, so the card can also show it while offline. */
+  supportsITerm2?: boolean;
   addedAt: number;
   lastUsedAt: number | null;
 }
@@ -34,6 +36,7 @@ function parse(raw: string | null): SavedDevice[] {
       if (seen.has(id) || typeof item.password !== 'string' || !item.password || item.password.length > 128) continue;
       seen.add(id);
       devices.push({ id, password: item.password, name: typeof item.name === 'string' ? item.name.slice(0, 120) : '',
+        ...(typeof item.supportsITerm2 === 'boolean' && { supportsITerm2: item.supportsITerm2 }),
         addedAt: Number.isSafeInteger(item.addedAt) ? item.addedAt as number : 0,
         lastUsedAt: Number.isSafeInteger(item.lastUsedAt) ? item.lastUsedAt as number : null });
     } catch { /* Skip one damaged entry rather than losing the whole list. */ }
@@ -67,19 +70,23 @@ export function createVault(storage: Storage | null = browserStorage(), now = Da
     store,
     find,
     /** Adds a device or replaces the password of a saved one. */
-    save(input: { id: string; password: string; name?: string }) {
+    save(input: { id: string; password: string; name?: string; supportsITerm2?: boolean }) {
       const id = normalizeDeviceId(input.id), { devices } = store.getState(), existing = find(id);
       if (!existing && devices.length >= MAX_AUTH_DEVICES) throw new Error(`最多保存 ${MAX_AUTH_DEVICES} 台设备，请先删除不用的设备`);
       const device: SavedDevice = existing
         ? { ...existing, password: input.password, name: input.name?.trim() || existing.name }
         : { id, password: input.password, name: input.name?.trim().slice(0, 120) || '', addedAt: now(), lastUsedAt: null };
+      if (input.supportsITerm2 !== undefined) device.supportsITerm2 = input.supportsITerm2;
       save(existing ? devices.map(d => d.id === id ? device : d) : [...devices, device]);
       return device;
     },
-    /** Keeps the name the device reports, so cards stay recognizable while it is offline. */
-    rename(id: string, name: string) {
+    updateInfo(id: string, info: { name?: string; supportsITerm2?: boolean }) {
       const device = find(id);
-      if (device && name && device.name !== name) save(store.getState().devices.map(d => d.id === id ? { ...d, name: name.slice(0, 120) } : d));
+      if (!device) return;
+      const name = info.name?.slice(0, 120) || device.name;
+      const supportsITerm2 = info.supportsITerm2 ?? device.supportsITerm2;
+      if (name === device.name && supportsITerm2 === device.supportsITerm2) return;
+      save(store.getState().devices.map(d => d.id === id ? { ...d, name, supportsITerm2 } : d));
     },
     remove(id: string) { save(store.getState().devices.filter(device => device.id !== id)); },
     clear() { save([]); },

@@ -38,8 +38,8 @@ Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 H
 - `client/codex/restart.ts` 经受信 IPC 提供实际状态读取和幂等的接入操作。已连接直接返回；首次接入预检 Codex Home 下的 socket、权限和实际持有者 PID，正常退出 App、等待私有 CLI 结束，再通过 `ws+unix://localhost…:/rpc` 启动地址连接已有 daemon，连续验证 App 主进程或其 bundle 内 helper 的实际连接。状态读取和地址发现只检查进程/socket，不发送会修改 daemon 身份的 RPC initialize；实际写连接仍校验服务返回的 Codex Home。启动参数仅对本次启动有效，不安装或启动 daemon；没有服务、取消退出、启动失败或版本不兼容均明确报错。前端启动、窗口焦点与刷新时读取状态，失败显示未知。连接状态不能证明模型网关已接受请求。
 - `codexRemoteEnabled` 是独立的持久授权，switch 即时保存并调用 `Connection.configureCodex`，不重启 App、不重连终端或其他 Agent、不保存其他草稿。AgentManager 先撤下 Codex 目录和旧 host，再关闭连接；每次配置有独立 revision，丢弃旧目录、结果和状态。前端分别展示保存授权与 App 实际连接。授权更新与接入、配置保存由主进程串行化；写入权限仍单独保存。
 - 中转按 `(deviceId, provider, sessionId)` 隔离目录、控制租约、请求与结果。能力声明和可写权限分别检查；宿主每次执行前重新检查项目授权。
-- 终端宿主按平台二选一：macOS 由 `Connection` 启动 `client/bridge/iterm_bridge.py`，Windows 由 `client/terminal/powershell.ts` 的 `PowerShellHost` 在 Client 进程内托管 PowerShell（node-pty/ConPTY 运行 Shell，`@xterm/headless` 维护屏幕，`client/terminal/screen.ts` 生成与 Python 桥接相同的 `screen` / `scrollback-result` 结构）。两者对 Server 说同一套 JSONL 消息；`status` 的 `terminal: 'iterm2' | 'powershell'` 进入设备目录，Web 据此显示文案和「新建」入口。
-- PowerShell 会话只在 Client 进程内存活：Server 断线或重连只停止转发，不结束 Shell，`will-quit` 时统一结束。`terminal-create` 按设备授权，只发给 `powershell` 设备；`terminal-close` 需要该会话的输入租约。iTerm2 设备收到这两种请求会返回错误。Shell 环境去掉 `ELECTRON_*`、`REMOTE_SSH_*`、`NODE_OPTIONS` 和令牌变量；提示符钩子用 OSC 9;9 上报 cwd。
+- macOS 的登录 Shell 和 Windows 的 PowerShell 共用 `client/terminal/hosted.ts`。node-pty 启动本机 Shell，`@xterm/headless` 维护屏幕，`screen.ts` 输出两端共用的 `screen` 与 `scrollback-result`。Mac 的 Python 桥接独立同步现有 iTerm2 窗口，`Connection` 用会话 ID 分发订阅和输入。新增的 `shell` 设备类型通过 Server 的 `macTerminal` 能力协商，连接旧 Server 时仍可同步 iTerm2。
+- `terminal-create` 要求设备授权，`terminal-close` 还要求持有该托管会话的输入租约。iTerm2 会话由 iTerm2 管理。托管 Shell 跨 Server 重连保留，退出 Client 时结束。Shell 环境移除客户端令牌和 Electron、Node 调试开关。PowerShell 用 OSC 9;9 上报工作目录，Mac 支持 shell integration 的 OSC 7。
 - `shared/legacy-agy.ts` 保留既有 Antigravity 消息协议兼容，旧目录字段由统一目录投影，不维护第二份状态。
 - 文件读取、Diff、分块预览与路径授权只有一份实现，位于 `client/files/`；任何 Agent 失败都不应清空其他 Agent 或终端。
 

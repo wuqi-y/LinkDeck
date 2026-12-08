@@ -42,7 +42,7 @@ export interface DesktopApi {
   connect(value: ConnectInput): Promise<Result<ClientState>>;
   disconnect(): Promise<Result<ClientState>>;
   retry(): Promise<Result<ClientState>>;
-  /** Windows only: opens a PowerShell session hosted by the Client and returns its ID. */
+  /** Opens a session hosted by the Client and returns its ID. */
   createTerminal(): Promise<Result<string>>;
   closeTerminal(sessionId: string): Promise<Result<ClientState>>;
   deviceCredentials(): Promise<Result<DeviceCredentials>>;
