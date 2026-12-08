@@ -3,9 +3,7 @@ import { errorMessage } from '../../shared/errors.ts';
 import type { ReleaseEntry, ReleaseFile, ReleaseIndex, UpdateState } from '../../shared/updates.ts';
 import type { UpdateSettings } from './storage.ts';
 
-export const STARTUP_CHECK_MS = 15_000;
 export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
-const PROMPT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export interface UpdateBackend {
   download(release: ReleaseEntry, file: ReleaseFile, progress: (transferred: number, total: number) => void): Promise<void>;
   verify(): Promise<void>;
@@ -24,7 +22,6 @@ export class ClientUpdater {
   private index: ReleaseIndex | null = null;
   private reading: Promise<ReleaseIndex> | null = null;
   private started = false;
-  private timer: ReturnType<typeof setTimeout> | null = null;
   private interval: ReturnType<typeof setInterval> | null = null;
   private prompting = false;
   private installing = false;
@@ -37,25 +34,26 @@ export class ClientUpdater {
   getState = (): UpdateState => structuredClone(this.state);
   private patch(value: Partial<UpdateState>) { Object.assign(this.state, value); this.options.publish(this.getState()); }
   fail = (error: unknown) => { this.patch({ status: 'error', error: errorMessage(error) }); };
-  async start() {
+  async start(previousInstallError?: string) {
     if (this.started) return;
     await this.options.settings.read();
+    if (this.started) return;
     this.started = true;
-    this.patch({ autoCheck: this.options.settings.value.autoCheck });
+    // The first automatic check must not clear a rollback message from the prior launch.
+    this.patch({ autoCheck: this.options.settings.value.autoCheck, previousInstallError });
     this.schedule();
   }
   stop() {
-    if (this.timer) clearTimeout(this.timer);
     if (this.interval) clearInterval(this.interval);
-    this.timer = null; this.interval = null;
+    this.interval = null;
   }
   private schedule() {
     this.stop();
     if (!this.options.enabled || !this.state.autoCheck) return;
     const run = () => { void this.check(false).catch(error => console.warn('自动检查更新失败：', errorMessage(error))); };
-    this.timer = setTimeout(run, STARTUP_CHECK_MS);
     this.interval = setInterval(run, CHECK_INTERVAL_MS);
-    this.timer.unref(); this.interval.unref();
+    this.interval.unref();
+    run();
   }
   async setAutoCheck(value: unknown) {
     if (typeof value !== 'boolean') throw new Error('自动检查开关必须是布尔值');
@@ -81,7 +79,8 @@ export class ClientUpdater {
   }
   async history() { return structuredClone(this.systemReleases(await this.loadIndex())); }
   async check(manual = true) {
-    if (!this.options.enabled) return this.getState();
+    // Keep the selected release stable until the user answers the update dialog.
+    if (!this.options.enabled || this.prompting) return this.getState();
     if (['checking', 'downloading', 'verifying', 'ready', 'installing'].includes(this.state.status)) return this.getState();
     this.patch({ status: 'checking', error: null, progress: null });
     try {
@@ -98,12 +97,10 @@ export class ClientUpdater {
       } else {
         updateFile(release, this.options.platform, this.options.arch);
         this.patch({ status: 'available', available: release, lastCheckedAt: this.now() });
-        const prefs = this.options.settings.value;
         // Turning the switch off also suppresses an already-running background check's dialog.
-        if ((manual || this.state.autoCheck) && !this.prompting && (manual || prefs.lastPromptVersion !== release.version || this.now() - prefs.lastPromptAt >= PROMPT_INTERVAL_MS)) {
+        if (manual || this.state.autoCheck) {
           this.prompting = true;
           try {
-            await this.options.settings.save({ lastPromptVersion: release.version, lastPromptAt: this.now() });
             const download = await this.options.confirmDownload(structuredClone(release));
             if (download && this.state.status === 'available') await this.download();
           } finally { this.prompting = false; }
@@ -118,7 +115,7 @@ export class ClientUpdater {
     const release = this.state.available;
     if (!release || !['available', 'error'].includes(this.state.status)) throw new Error('请先检查可用更新');
     if (compareVersions(release.version, this.options.version) <= 0) throw new Error('拒绝安装相同或更旧的版本');
-    this.patch({ status: 'downloading', progress: null, error: null });
+    this.patch({ status: 'downloading', progress: null, error: null, previousInstallError: undefined });
     let lastProgress = 0;
     try {
       await this.options.backend.download(release, updateFile(release, this.options.platform, this.options.arch), (transferred, total) => {

@@ -294,8 +294,12 @@ async function bootstrap() {
       }
     });
   }
-  const showUpdateDialog = (options: Electron.MessageBoxOptions) => window && !window.isDestroyed()
-    ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options);
+  const showUpdateDialog = (options: Electron.MessageBoxOptions) => {
+    if (!window || window.isDestroyed()) return dialog.showMessageBox(options);
+    // Restore the tray window before attaching the dialog so it is visible on macOS too.
+    if (!window.isVisible() || window.isMinimized()) openWindow();
+    return dialog.showMessageBox(window, options);
+  };
   const updater = new ClientUpdater({
     version: app.getVersion(), platform: process.platform, arch: process.arch,
     enabled: app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32'),
@@ -450,11 +454,12 @@ async function bootstrap() {
   await persist();
   scheduleExpiry();
   createTray();
-  await updater.start().catch(error => updater.fail(error));
+  let previousInstallError: string | undefined;
   if (process.platform === 'darwin') {
-    try { const failure = await readInstallFailure(dataPath); if (failure) updater.fail(new Error(failure)); }
-    catch (error) { updater.fail(error); }
+    try { previousInstallError = (await readInstallFailure(dataPath)) ?? undefined; }
+    catch (error) { previousInstallError = errorMessage(error); }
   }
+  await updater.start(previousInstallError).catch(error => updater.fail(error));
   locallyReady = true;
   openWindow();
   autoConnect();

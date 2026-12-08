@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { signIndex, verifyIndex, updateFile, compareVersions, verifyFile } from '../client/update/manifest.ts';
 import { downloadFile, fetchIndex } from '../client/update/network.ts';
-import { ClientUpdater, CHECK_INTERVAL_MS, STARTUP_CHECK_MS } from '../client/update/controller.ts';
+import { ClientUpdater, CHECK_INTERVAL_MS } from '../client/update/controller.ts';
 import { UpdateSettings } from '../client/update/storage.ts';
 import { decryptCredential } from '../client/credentials.ts';
 import { machineDigest } from '../client/identity.ts';
@@ -90,20 +90,22 @@ async function fixture(t, overrides = {}) {
   const dir = await directory(t), key = keys(), { release } = releaseFixture();
   const settings = new UpdateSettings(join(dir, 'settings.json'));
   const calls = { checks: 0, downloads: 0, verifies: 0, installs: 0, available: 0, restart: 0 };
-  let now = 100_000;
   const options = { version: '0.1.0', platform: 'darwin', arch: 'arm64', enabled: true, settings,
     readIndex: async () => { calls.checks++; return signIndex(indexOf(release), key.privateKey); }, publicKey: async () => key.publicKey,
     backend: { download: async (_release, _file, progress) => { calls.downloads++; progress(10, 10); }, verify: async () => { calls.verifies++; }, install: async () => { calls.installs++; } },
-    publish() {}, confirmDownload: async () => { calls.available++; return false; }, confirmInstall: async () => { calls.restart++; return false; }, now: () => now, ...overrides };
-  const updater = new ClientUpdater(options); await updater.start(); t.after(() => updater.stop());
-  return { updater, options, calls, settings, key, release, advance: ms => { now += ms; } };
+    publish() {}, confirmDownload: async () => { calls.available++; return false; }, confirmInstall: async () => { calls.restart++; return false; }, now: () => 100_000, ...overrides };
+  const updater = new ClientUpdater(options); t.after(() => updater.stop());
+  return { updater, options, calls, settings, key, release };
 }
-test('automatic prompts are persisted and deduplicated daily while manual checks still prompt', async t => {
+test('each completed automatic check prompts again after choosing later, including after a restart', async t => {
   const f = await fixture(t);
-  await f.updater.check(false); await f.updater.check(false); assert.equal(f.calls.available, 1);
-  f.advance(24 * 60 * 60 * 1000); await f.updater.check(false); assert.equal(f.calls.available, 2);
+  await f.updater.check(false); await f.updater.check(false); assert.equal(f.calls.available, 2);
   await f.updater.check(true); assert.equal(f.calls.available, 3);
-  const other = new UpdateSettings(f.settings.file); await other.read(); assert.equal(other.value.lastPromptVersion, '0.2.0');
+  await writeFile(f.settings.file, JSON.stringify({ autoCheck: true, lastPromptVersion: f.release.version, lastPromptAt: f.options.now() }));
+  const other = new UpdateSettings(f.settings.file); await other.read();
+  const restarted = new ClientUpdater({ ...f.options, settings: other });
+  await restarted.check(false); assert.equal(f.calls.available, 4);
+  assert.equal(f.calls.downloads, 0); assert.equal(f.calls.installs, 0);
 });
 test('Intel-only release supports version history and update checks without other platform files', async t => {
   const f = await fixture(t, { arch: 'x64' });
@@ -189,15 +191,79 @@ test('system filtering preserves signature failures and treats an older matching
   await assert.rejects(f.updater.download(), /先检查/);
   assert.equal(f.calls.downloads, 0); assert.equal(f.calls.installs, 0);
 });
-test('automatic scheduling respects startup delay, interval and persisted opt-out', async t => {
+async function settleCheck() { for (let i = 0; i < 30; i++) await Promise.resolve(); }
+test('startup checks immediately, then checks and prompts every six hours until stopped', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const f = await fixture(t); const tick = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
-  t.mock.timers.tick(STARTUP_CHECK_MS - 1); await tick(); assert.equal(f.calls.checks, 0);
-  t.mock.timers.tick(1); await tick(); assert.equal(f.calls.checks, 1);
+  const f = await fixture(t);
+  await Promise.all([f.updater.start(), f.updater.start()]); await settleCheck();
+  assert.equal(f.calls.checks, 1); assert.equal(f.calls.available, 1);
+  await f.updater.start(); await settleCheck(); assert.equal(f.calls.checks, 1);
+  const sixHours = 6 * 60 * 60 * 1000;
+  t.mock.timers.tick(sixHours - 1); await settleCheck(); assert.equal(f.calls.checks, 1);
+  t.mock.timers.tick(1); await settleCheck(); assert.equal(f.calls.checks, 2); assert.equal(f.calls.available, 2);
+  t.mock.timers.tick(sixHours); await settleCheck(); assert.equal(f.calls.checks, 3); assert.equal(f.calls.available, 3);
+  f.updater.stop();
+  t.mock.timers.tick(sixHours * 2); await settleCheck(); assert.equal(f.calls.checks, 3);
+});
+test('persisted opt-out skips startup and timers; enabling checks immediately and manual checks remain available', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = await fixture(t);
+  await writeFile(f.settings.file, JSON.stringify({ autoCheck: false, lastPromptVersion: f.release.version, lastPromptAt: f.options.now() }));
+  await f.updater.start();
+  t.mock.timers.tick(CHECK_INTERVAL_MS * 2); await settleCheck(); assert.equal(f.calls.checks, 0);
+  assert.equal(f.updater.getState().autoCheck, false);
+  await f.updater.check(); assert.equal(f.calls.checks, 1); assert.equal(f.calls.available, 1);
+  await f.updater.setAutoCheck(true); await settleCheck(); assert.equal(f.calls.checks, 2); assert.equal(f.calls.available, 2);
+  t.mock.timers.tick(CHECK_INTERVAL_MS); await settleCheck(); assert.equal(f.calls.checks, 3); assert.equal(f.calls.available, 3);
   await f.updater.setAutoCheck(false);
-  t.mock.timers.tick(CHECK_INTERVAL_MS * 2); await tick(); assert.equal(f.calls.checks, 1);
-  await f.updater.check(); assert.equal(f.calls.checks, 2);
+  t.mock.timers.tick(CHECK_INTERVAL_MS * 2); await settleCheck(); assert.equal(f.calls.checks, 3);
+  const saved = new UpdateSettings(f.settings.file); await saved.read(); assert.equal(saved.value.autoCheck, false);
+  const persisted = JSON.parse(await readFile(f.settings.file, 'utf8'));
+  assert.equal(typeof persisted.lastPromptVersion, 'string');
+  assert.ok(Number.isFinite(persisted.lastPromptAt) && persisted.lastPromptAt >= 0);
   await assert.rejects(f.updater.setAutoCheck('true'), /布尔/);
+});
+test('automatic checks do not overlap a pending request or open update dialog', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = await fixture(t); let finishRequest, dismiss;
+  f.options.readIndex = () => { f.calls.checks++; return new Promise(resolve => { finishRequest = () => resolve(signIndex(indexOf(f.release), f.key.privateKey)); }); };
+  f.options.confirmDownload = () => { f.calls.available++; return new Promise(resolve => { dismiss = () => resolve(false); }); };
+  await f.updater.start();
+  t.mock.timers.tick(CHECK_INTERVAL_MS); await settleCheck(); assert.equal(f.calls.checks, 1); assert.equal(f.calls.available, 0);
+  finishRequest(); await settleCheck(); assert.equal(f.calls.available, 1);
+  t.mock.timers.tick(CHECK_INTERVAL_MS); await settleCheck();
+  await f.updater.check(); assert.equal(f.calls.checks, 1); assert.equal(f.calls.available, 1);
+  dismiss(); await settleCheck();
+  t.mock.timers.tick(CHECK_INTERVAL_MS); await settleCheck(); assert.equal(f.calls.checks, 2);
+  finishRequest(); await settleCheck(); assert.equal(f.calls.available, 2);
+  dismiss(); await settleCheck();
+});
+test('a failed startup check remains visible and retries at the next six-hour interval', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const warn = t.mock.method(console, 'warn', () => {}), f = await fixture(t);
+  const readIndex = f.options.readIndex;
+  f.options.readIndex = async () => { f.calls.checks++; throw new Error('offline'); };
+  await f.updater.start(); await settleCheck();
+  assert.equal(f.updater.getState().status, 'error'); assert.equal(f.updater.getState().error, 'offline');
+  assert.equal(warn.mock.callCount(), 1); assert.equal(f.calls.available, 0);
+  f.options.readIndex = readIndex;
+  t.mock.timers.tick(CHECK_INTERVAL_MS); await settleCheck();
+  assert.equal(f.calls.checks, 2); assert.equal(f.calls.available, 1); assert.equal(f.updater.getState().error, null);
+});
+test('development mode never starts automatic checks', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = await fixture(t, { enabled: false });
+  await f.updater.start();
+  t.mock.timers.tick(CHECK_INTERVAL_MS * 2); await settleCheck();
+  assert.equal(f.calls.checks, 0); assert.equal(f.calls.available, 0); assert.equal(f.updater.getState().status, 'disabled');
+});
+test('the startup check keeps the previous installation failure visible', async t => {
+  const f = await fixture(t);
+  await f.updater.start('已恢复旧版本'); await settleCheck();
+  assert.equal(f.updater.getState().status, 'available');
+  assert.equal(f.updater.getState().previousInstallError, '已恢复旧版本');
+  await f.updater.download();
+  assert.equal(f.updater.getState().previousInstallError, undefined);
 });
 test('downloads deduplicate, require confirmation, verify twice and do not install on quit', async t => {
   let complete;

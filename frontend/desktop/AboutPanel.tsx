@@ -76,7 +76,8 @@ export function AboutPanel({ api }: { api: DesktopApi }) {
       </div>
       {progress && <div className="about-progress"><progress max={progress.total} value={progress.transferred} aria-label="更新下载进度" /><span>{(progress.transferred / 1048576).toFixed(1)} / {(progress.total / 1048576).toFixed(1)} MB</span></div>}
       {updateError && <p className="error" role="alert">{updateError}</p>}
-      <div className="session-permission about-auto"><div className="permission-copy"><label htmlFor="about-auto-check">自动检查更新</label><small>启动后定期检查新版本</small></div>
+      {state?.previousInstallError && <p className="error" role="alert">{state.previousInstallError}</p>}
+      <div className="session-permission about-auto"><div className="permission-copy"><label htmlFor="about-auto-check">自动检查更新</label><small>启动时检查，运行期间每 6 小时检查一次</small></div>
         <input id="about-auto-check" type="checkbox" role="switch" checked={state?.autoCheck ?? false} disabled={!state || saving || !info?.packaged || state.status === 'disabled'}
           onChange={event => { const enabled = event.target.checked; setSaving(true); void run(() => api.setAutoCheckUpdate(enabled)).finally(() => setSaving(false)); }} /></div>
     </section>
