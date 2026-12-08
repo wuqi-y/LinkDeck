@@ -1,15 +1,17 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import MarkdownIt from 'markdown-it';
-import type { CodexFileChangeSummary, CodexMessage, CodexTurnInfo } from '../../shared/codex.ts';
+import { CODEX_IMAGE_PREFIX, splitMentionedFiles, type CodexFileChangeSummary, type CodexMessage, type CodexTurnInfo } from '../../shared/codex.ts';
 import { highlightCode, escapeHtml } from '../renderers/agy-highlight.ts';
 import { Icon } from '../components/Icon.tsx';
 import { useClipboard } from '../ui/clipboard.ts';
 import { useSmoothText } from '../ui/smooth-text.ts';
 import { decodeFileHref, isLocalFile } from '../renderers/file-links.ts';
 import { citationOpen } from './file-citation.ts';
+import { loadPreview } from '../renderers/agy-file-transfer.ts';
+import type { AgentCaller } from '../renderers/types.ts';
 import {
   buildTurns, explorationLines, groupIcon, groupSummary, isExploration, isGroupable, liveHeader,
-  rowKind, splitMentionedFiles, stripCitationTokens, thoughtLabel, workedForLabel, type ActivityIcon, type Entry,
+  rowKind, stripCitationTokens, thoughtLabel, workedForLabel, type ActivityIcon, type Entry,
   type LiveHeader, type TurnFileEdit, type TurnView,
 } from './timeline-model.ts';
 
@@ -59,7 +61,8 @@ markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
 };
 
 const running = (row: CodexMessage) => row.status === 'inProgress';
-const basename = (path: string) => path.split('/').filter(Boolean).at(-1) || path;
+const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+const previewCaller = createContext<AgentCaller | undefined>(undefined);
 
 function Markdown({ text, className = '', onOpenFile }: { text: string; className?: string; onOpenFile?: OpenFile }) {
   const { copy } = useClipboard();
@@ -368,17 +371,51 @@ function CopyButton({ text, label = '复制消息' }: { text: string; label?: st
   );
 }
 
+function ClipboardImage({ path, onOpenFile }: { path: string; onOpenFile?: OpenFile }) {
+  const call = useContext(previewCaller), button = useRef<HTMLButtonElement>(null);
+  const [src, setSrc] = useState(''), [unavailable, setUnavailable] = useState(false);
+  const name = basename(path);
+  useEffect(() => {
+    if (!call || !button.current) return;
+    const controller = new AbortController();
+    let url = '';
+    const load = () => {
+      void loadPreview(path, call, controller.signal).then(image => {
+        if (!controller.signal.aborted) {
+          url = URL.createObjectURL(new Blob([image.bytes], { type: image.mime }));
+          setSrc(url);
+        }
+      }).catch(() => { if (!controller.signal.aborted) setUnavailable(true); });
+    };
+    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer?.disconnect();
+      load();
+    });
+    if (observer) observer.observe(button.current); else load();
+    return () => { observer?.disconnect(); controller.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [call, path]);
+  return (
+    <button ref={button} type="button" className="cx-user-att cx-user-image" title={name} disabled={!onOpenFile} onClick={() => onOpenFile?.(path, 'preview')}>
+      {src ? <img src={src} alt="会话截图" /> : <><Icon name="image" size={14} /><span>{unavailable ? '截图无法加载' : name}</span></>}
+    </button>
+  );
+}
+
 function UserMessage({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: OpenFile }) {
   const { files, text } = splitMentionedFiles(row.text);
   const images = row.images || [];
+  const mentioned = files.filter(file => !images.some(image => image.path && basename(image.path) === file.name));
   return (
     <article className="cx-msg cx-msg-user">
       <strong className="sr-only">你</strong>
-      {(images.length > 0 || files.length > 0) && (
+      {(images.length > 0 || mentioned.length > 0) && (
         <ul className="cx-user-attachments" aria-label="附件">
           {images.map((image, index) => (
             <li key={`i${index}`}>
-              {image.path && onOpenFile ? (
+              {image.path?.startsWith(CODEX_IMAGE_PREFIX) ? (
+                <ClipboardImage key={image.path} path={image.path} onOpenFile={onOpenFile} />
+              ) : image.path && onOpenFile ? (
                 <button type="button" className="cx-user-att" title={image.path} onClick={() => onOpenFile(image.path!, 'preview')}>
                   <Icon name="image" size={14} /><span>{basename(image.path)}</span>
                 </button>
@@ -387,7 +424,7 @@ function UserMessage({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: Open
               )}
             </li>
           ))}
-          {files.map(file => (
+          {mentioned.map(file => (
             <li key={file.path}>
               <button type="button" className="cx-user-att" title={file.path} disabled={!onOpenFile} onClick={() => onOpenFile?.(file.path)}>
                 <Icon name="file" size={14} /><span>{file.name}</span>
@@ -396,8 +433,12 @@ function UserMessage({ row, onOpenFile }: { row: CodexMessage; onOpenFile?: Open
           ))}
         </ul>
       )}
-      {text && <div className="cx-user-bubble"><p>{text}</p></div>}
-      <div className="cx-msg-actions"><CopyButton text={text} /></div>
+      {text && (
+        <>
+          <div className="cx-user-bubble"><p>{text}</p></div>
+          <div className="cx-msg-actions"><CopyButton text={text} /></div>
+        </>
+      )}
     </article>
   );
 }
@@ -677,15 +718,17 @@ function TurnBlock({ turn, now, isLastTurn, onOpenFile }: { turn: TurnView; now:
 
 /** Codex App transcript: turns, grouped tool activity, folded work and live status. */
 export function CodexTranscript({
-  rows, activeTurnId = null, lastTurn, onOpenFile,
-}: { rows: CodexMessage[]; activeTurnId?: string | null; lastTurn?: CodexTurnInfo | null; onOpenFile?: OpenFile }) {
+  rows, activeTurnId = null, lastTurn, onOpenFile, call,
+}: { rows: CodexMessage[]; activeTurnId?: string | null; lastTurn?: CodexTurnInfo | null; onOpenFile?: OpenFile; call?: AgentCaller }) {
   const turns = useMemo(() => buildTurns(rows, activeTurnId, lastTurn), [rows, activeTurnId, lastTurn]);
   const now = useNow(Boolean(activeTurnId));
   const waiting = Boolean(activeTurnId) && !turns.some(turn => turn.id === activeTurnId);
   return (
-    <div className="cx-transcript" aria-live="polite">
-      {turns.map((turn, idx) => <TurnBlock key={turn.id} turn={turn} now={now} isLastTurn={idx === turns.length - 1} onOpenFile={onOpenFile} />)}
-      {waiting && <div className="cx-live-status" role="status"><Shimmer>正在思考</Shimmer></div>}
-    </div>
+    <previewCaller.Provider value={call}>
+      <div className="cx-transcript" aria-live="polite">
+        {turns.map((turn, idx) => <TurnBlock key={turn.id} turn={turn} now={now} isLastTurn={idx === turns.length - 1} onOpenFile={onOpenFile} />)}
+        {waiting && <div className="cx-live-status" role="status"><Shimmer>正在思考</Shimmer></div>}
+      </div>
+    </previewCaller.Provider>
   );
 }

@@ -12,6 +12,7 @@ import { queueCard } from '../renderers/agy-queue.ts';
 import { fileViewer } from '../renderers/agy-file-viewer.ts';
 import { selectModelQuota } from '../renderers/agy-usage.ts';
 import { renderTimeline, mergeLiveRows, disposeTimeline } from '../renderers/agy-timeline.ts';
+import { mountTimelineImages } from '../renderers/agy-timeline-images.ts';
 import { mountPanel } from '../renderers/plugin-panel.ts';
 import type { Panel } from '../renderers/types.ts';
 import { useChannel } from '../ui/lifecycle.ts';
@@ -20,6 +21,7 @@ import { errorMessage } from '../../shared/errors.ts';
 import { pastedFiles, useAttachments } from '../ui/attachments.ts';
 import { AttachButton, AttachmentTray } from '../components/AttachmentTray.tsx';
 import { LoadingStatus } from '../components/LoadingStatus.tsx';
+import { LoadOlder } from '../components/LoadOlder.tsx';
 import { DeviceSwitcher } from '../devices/DeviceSwitcher.tsx';
 import { useDeviceAccess } from '../devices/access.tsx';
 
@@ -39,9 +41,11 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   const [scrollBottom, setScrollBottom] = useState(false), [pluginStatus, setPluginStatus] = useState('');
   const [panel, setPanel] = useState<Panel | null>(null), [args, setArgs] = useState('{}');
   const root = useRef<HTMLDivElement>(null), compose = useRef<HTMLFormElement>(null), prompt = useRef<HTMLTextAreaElement>(null), search = useRef<HTMLInputElement>(null);
+  const messages = useRef<HTMLDivElement>(null);
   const adapters = useRef<ReturnType<typeof mountAdapters> | null>(null);
   const unmountPanel = useRef<(() => void) | undefined>(undefined);
-  const lastDraw = useRef({ selected: '', revision: -1, older: 0 });
+  const lastDraw = useRef({ selected: '', older: 0 });
+  const identity = JSON.stringify([state.deviceId, state.selected?.id]);
   const report = (failure: unknown) => client.store.setState({ error: errorMessage(failure) });
   const toast = (text: string) => client.store.setState({ toast: text });
   const find = <T extends HTMLElement>(id: string) => root.current!.querySelector<T>('#' + id)!;
@@ -62,7 +66,8 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
       void client.queueAction(item, action).then(() => { if (action === 'edit') prompt.current?.focus(); });
     });
     const file = fileViewer(find('file-viewer'), client.call, toast);
-    return { device, target, model, tree, queue, file, dispose() { device.dispose(); target.dispose(); model.dispose(); queue.dispose(); file.dispose(); disposeTimeline(find('timeline'), find('progress')); } };
+    const images = mountTimelineImages(find('timeline'), messages.current!, client.call);
+    return { device, target, model, tree, queue, file, images, dispose() { device.dispose(); target.dispose(); model.dispose(); queue.dispose(); file.dispose(); images.dispose(); disposeTimeline(find('timeline'), find('progress')); } };
   }
   useLayoutEffect(() => { const value = mountAdapters(); adapters.current = value; return () => { value.dispose(); adapters.current = null; }; }, [client]);
   const plugin = state.selected?.kind === 'plugin', draft = state.selected?.kind === 'project', chat = state.selected?.kind === 'chat';
@@ -104,19 +109,20 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   }, [state.models, state.model, state.modelLoading, state.modelError, locked, state.attached, chat, draft]);
   useLayoutEffect(() => {
     const list = find('messages'), timeline = find('timeline'), progress = find('progress'), rail = find('turn-rail');
-    const identity = JSON.stringify([state.deviceId, state.selected?.id]);
     const changed = lastDraw.current.selected !== identity;
     if (changed) { adapters.current!.file.close(); timeline.replaceChildren(); progress.replaceChildren(); rail.replaceChildren(); delete progress.dataset.sig; delete rail.dataset.sig; }
-    const end = list.scrollHeight - list.scrollTop - list.clientHeight < 60, height = list.scrollHeight;
+    const { scrollTop: top, scrollHeight: height } = list;
+    const end = height - top - list.clientHeight < 60;
     renderTimeline(timeline, progress, mergeLiveRows(state.rows, state.live), state.selected?.runStatus || '', report, {
       optimistic: state.optimistic, plugins: state.catalog.filter(i => i.kind === 'plugin'), turnRail: rail,
       onSelectPlugin: i => client.choose(i), onToast: toast, onOpenFile: ref => adapters.current!.file.open(ref),
     });
+    adapters.current!.images.sync();
     if (changed || end || state.optimistic) list.scrollTop = list.scrollHeight;
-    else if (lastDraw.current.older !== state.olderRevision) list.scrollTop += list.scrollHeight - height;
-    lastDraw.current = { selected: identity, revision: state.revision, older: state.olderRevision };
+    else if (lastDraw.current.older !== state.olderRevision) list.scrollTop = top + list.scrollHeight - height;
+    lastDraw.current = { selected: identity, older: state.olderRevision };
     syncScroll();
-  }, [state.rows, state.live, state.optimistic, state.revision, state.olderRevision, state.selected, state.catalog]);
+  }, [identity, state.rows, state.live, state.optimistic, state.revision, state.olderRevision, state.selected, state.catalog]);
   useEffect(() => {
     let active = true;
     setPanel(null); setPluginStatus(plugin ? '打开本机插件面板后可操作' : '');
@@ -177,8 +183,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     empty: { role: connection === 'connecting' ? undefined : 'status' },
     dot: { className: 'dot' + (device ? ' online' : '') }, device: { title: device ? device.name + ' · 设备在线' : '没有在线的客户端' },
     'theme-toggle': { title: theme === 'light' ? '切换为深色' : '切换为浅色', onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggle(); } }, 'theme-icon': { href: theme === 'light' ? '#i-moon' : '#i-sun' },
-    chat: { hidden: !chat }, messages: { onScroll: syncScroll },
-    older: { hidden: !state.before, disabled: state.loadingOlder, 'aria-busy': state.loadingOlder, onClick: () => void client.refresh(true) },
+    chat: { hidden: !chat }, messages: { ref: messages, onScroll: syncScroll },
     'scroll-bottom': { hidden: !scrollBottom, onClick: () => find('messages').scrollTo({ top: find('messages').scrollHeight, behavior: 'smooth' }) },
     overview: { hidden: !chat || !overview }, 'overview-backdrop': { hidden: !chat || !overview || desktop, onClick: () => setOverview(false) },
     'progress-toggle': { hidden: !chat, 'aria-expanded': chat && overview, onClick: () => setOverview(!overview) },
@@ -216,13 +221,13 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   ) : undefined;
   return <div ref={root} style={{ display: 'contents' }}><AntigravityView questionPanel={questionPanel}
     sessionStatus={sessionWait && <div className="agy-session-wait"><LoadingStatus key={sessionWait} message={sessionWait} /></div>}
+    olderHistory={chat && state.attached && state.before !== null && <LoadOlder key={identity} className="agy-load-older" scrollRoot={messages} load={() => client.refresh(true)} loading={state.loadingOlder} />}
     composeOverlay={quota ? <ComposerQuotaBorder containerRef={compose} quota={quota} /> : undefined} bindings={bindings} content={{
     title: state.selected?.title || '新建会话', project: state.selected?.project || '', control: state.owned ? '释放操作' : state.busy ? '其他页面正在操作' : '打开面板',
     'device-switcher': <DeviceSwitcher channel={client.channel} onSwitch={() => { client.choose(null); navigate('/agy', { replace: true }); }} />,
     empty: connection === 'connecting' ? <LoadingStatus message="正在连接中转服务…" />
       : connection === 'offline' ? '中转服务未连接' : !device ? '等待客户端上线…'
         : query ? '没有匹配的项目或会话' : device.chatDetail || '这台设备尚未上报共享项目或插件',
-    older: state.loadingOlder ? '正在加载更早消息…' : '加载更早消息',
     status, error: state.error || files.notice || files.items.find(f => f.status === 'error')?.error || '',
     attachments: <AttachmentTray items={files.items} onRemove={files.remove} onPreview={item => void adapters.current?.file.openLocal(item.file, item.name)} disabled={state.sending} />,
     attach: canAttach || files.items.length ? <AttachButton className="compose-action" onFiles={files.add} disabled={!canAttach} /> : null, 'entry-schema': panel ? JSON.stringify(panel.tool.inputSchema, null, 2) : '', 'run-label': running && alt ? '立即发送' : '执行中', toast: state.toast,

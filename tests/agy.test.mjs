@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile, appendFile } from 'node:fs/prom
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { history, conversations } from '../client/agy/store.ts';
+import { history, conversations, readHistoryImage } from '../client/agy/store.ts';
 import { checkAgyCall } from '../shared/agy.ts';
 
 const id = '01234567-89ab-4def-8abc-0123456789ab';
@@ -51,6 +51,30 @@ test('history pages meet exactly at record boundaries and omit prompt metadata a
   await rm(file); await symlink(join(root,'elsewhere'), file);
   await writeFile(join(root, 'elsewhere'), '[]');
   await assert.rejects(history(root, id, {}), /路径异常/);
+});
+
+test('saved image-only turns expose preview references scoped to their conversation', async t => {
+  const root = await temp(t), chat = join(root, 'brain', id);
+  const logs = join(chat, '.system_generated', 'logs'), uploads = join(chat, '.user_uploaded');
+  await mkdir(logs, { recursive: true }); await mkdir(uploads);
+  const name = 'media_1796631437299_90991e40.png', reference = 'agy-image/' + name;
+  const other = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  const data = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wl2sAAAAASUVORK5CYII=', 'base64');
+  await writeFile(join(uploads, name), data);
+  await writeFile(join(logs, 'transcript.jsonl'), JSON.stringify({ type: 'USER_INPUT', step_index: 0,
+    content: '<USER_REQUEST></USER_REQUEST><ADDITIONAL_METADATA>private</ADDITIONAL_METADATA>',
+    media: [{ mime_type: 'image/png', uri: join(uploads, name) }, { mime_type: 'image/png', uri: `file:///brain/tempmediaStorage/${name}` },
+      { mime_type: 'image/png', uri: `C:/brain/${other}/.user_uploaded/media_1796631437299_abcdefab.png` }],
+  }) + '\n');
+  const page = await history(root, id, {});
+  assert.deepEqual(page.messages.map(({ text, images }) => ({ text, images })), [{ text: '', images: [reference] }]);
+  const image = await readHistoryImage(root, id, reference, {});
+  assert.deepEqual([image.path, image.mime, image.data], [reference, 'image/png', data.toString('base64')]);
+  await assert.rejects(readHistoryImage(root, id, 'agy-image/../' + name, {}), /引用无效/);
+  await assert.rejects(readHistoryImage(root, other, reference, {}), /文件已不存在/);
+  await mkdir(join(root, 'brain', other));
+  await symlink(uploads, join(root, 'brain', other, '.user_uploaded'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(readHistoryImage(root, other, reference, {}), /路径异常/);
 });
 
 const runtime = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:12345', ANTIGRAVITY_CSRF_TOKEN: 'fixture' };

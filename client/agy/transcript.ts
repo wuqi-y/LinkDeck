@@ -1,5 +1,7 @@
 import type { AskQuestionEntry, AskQuestionOption, ConversationRow, DisplayCall, PlanItem } from '../../shared/conversation.ts';
 import type { ToolCall, TranscriptRecord } from './types.ts';
+import { AGY_IMAGE_NAME, AGY_IMAGE_PREFIX } from '../../shared/agy.ts';
+import { isImageMime, MAX_ATTACHMENTS } from '../../shared/attachments.ts';
 // Publish visible conversation and execution details. Planner thinking, editor
 // context and system instructions are not part of the displayed conversation.
 export function excerpt(text: string, limit = 64000) {
@@ -86,14 +88,32 @@ export function displayCall(tool: ToolCall, args = tool.args): DisplayCall {
   };
 }
 
-export function transcriptRow(input: unknown, offset: number): ConversationRow | undefined | '' | 0 {
+function userImages(media: TranscriptRecord['media'], id?: string) {
+  if (!id || !Array.isArray(media)) return [];
+  const images = new Set<string>();
+  for (const item of media) {
+    if (!item?.mime_type || !isImageMime(item.mime_type) || typeof item.uri !== 'string') continue;
+    const [name, folder, parent, root] = item.uri.split(/[\\/]/).reverse();
+    if (!AGY_IMAGE_NAME.test(name)) continue;
+    // Native saves can retain a temporary URI even after copying the attachment
+    // into the turn's conversation directory. Only that local copy is shared.
+    const saved = folder === '.user_uploaded' && parent?.toLowerCase() === id.toLowerCase() && root === 'brain';
+    const temporary = folder === 'tempmediaStorage' && parent === 'brain';
+    if (saved || temporary) images.add(AGY_IMAGE_PREFIX + name);
+    if (images.size === MAX_ATTACHMENTS) break;
+  }
+  return [...images];
+}
+
+export function transcriptRow(input: unknown, offset: number, id?: string): ConversationRow | undefined | '' | 0 {
   const row = input as TranscriptRecord;
   const body = typeof row.content === 'string' ? row.content.trim() : '';
   const base = { offset, index: row.step_index, at: Date.parse(row.created_at || '') || undefined };
   switch (row.type) {
     case 'USER_INPUT': {
       const text = (body.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)?.[1] ?? body.split('<ADDITIONAL_METADATA>')[0]).trim();
-      return text && { ...base, role: '你', text: excerpt(text) };
+      const images = userImages(row.media, id);
+      return (text || images.length) && { ...base, role: '你', text: excerpt(text), ...(images.length && { images }) };
     }
     case 'PLANNER_RESPONSE': {
       const calls = (row.tool_calls || []).map(tool => displayCall(tool));

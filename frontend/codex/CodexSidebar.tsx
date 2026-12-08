@@ -21,17 +21,27 @@ function compareCodexChats(a: AgentItem, b: AgentItem) {
 }
 
 function groupProjects(items: AgentItem[]) {
-  const groups = new Map<string, { name: string; items: AgentItem[] }>();
+  const groups = new Map<string, { name: string; items: AgentItem[]; updatedAt: number }>();
   for (const item of items) {
     const key = item.projectId || item.project;
-    if (!groups.has(key)) groups.set(key, { name: item.project, items: [] });
-    groups.get(key)!.items.push(item);
+    let project = groups.get(key);
+    if (!project) {
+      project = { name: item.project, items: [], updatedAt: 0 };
+      groups.set(key, project);
+    }
+    project.items.push(item);
+    // Project activity comes from its most recently updated shared conversation.
+    if (item.kind !== 'project') project.updatedAt = Math.max(project.updatedAt, item.updatedAt ?? 0);
   }
-  return [...groups.entries()]
-    .map(([key, project]): [string, { name: string; items: AgentItem[] }] => {
+  return groups;
+}
+
+function sidebarProjects(items: AgentItem[]) {
+  return [...groupProjects(items)]
+    .map(([key, project]): [string, typeof project] => {
       const creates = project.items.filter(i => i.kind === 'project');
       const chats = project.items.filter(i => i.kind !== 'project').sort(compareCodexChats);
-      return [key, { name: project.name, items: [...creates, ...chats] }];
+      return [key, { ...project, items: [...creates, ...chats] }];
     })
     .sort(([, a], [, b]) => {
       const aChats = a.items.filter(i => i.kind !== 'project');
@@ -41,9 +51,7 @@ function groupProjects(items: AgentItem[]) {
       if ((aRunMax >= 0) !== (bRunMax >= 0)) return Number(bRunMax >= 0) - Number(aRunMax >= 0);
       if (aRunMax >= 0 && bRunMax >= 0 && aRunMax !== bRunMax) return bRunMax - aRunMax;
       if ((aChats.length > 0) !== (bChats.length > 0)) return Number(bChats.length > 0) - Number(aChats.length > 0);
-      const aMax = aChats.reduce((max, c) => Math.max(max, c.updatedAt || 0), -1);
-      const bMax = bChats.reduce((max, c) => Math.max(max, c.updatedAt || 0), -1);
-      return bMax - aMax;
+      return b.updatedAt - a.updatedAt;
     });
 }
 
@@ -101,7 +109,7 @@ export function CodexSidebar({
   }));
 
   const selectedAgent = codexDevices.find(d => d.id === selection?.deviceId)?.codex;
-  const selectedProject = groupProjects(selectedAgent?.items || []).find(([, project]) =>
+  const selectedProject = sidebarProjects(selectedAgent?.items || []).find(([, project]) =>
     project.items.some(item => item.id === selection?.sessionId),
   );
   const selectedKey = selectedProject && `${selection?.deviceId}/codex/${selectedProject[0]}`;
@@ -218,7 +226,7 @@ export function CodexSidebar({
               {codexDevices.length > 1 && <h3 className="cx-device-name">{device.name}</h3>}
               {!codex?.items.length && devices.length > 0 && <p className="cx-sidebar-empty">尚未共享 Codex 项目</p>}
               {codex &&
-                groupProjects(codex.items).map(([key, project]) => {
+                sidebarProjects(codex.items).map(([key, project]) => {
                   const matches = project.items.filter(matchesQuery);
                   if (!matches.length) return null;
                   const id = `${device.id}/codex/${key}`;
@@ -287,8 +295,10 @@ export function CodexWelcome() {
   const projects = devices.flatMap(device =>
     device.agents
       .filter(agent => agent.id === 'codex')
-      .flatMap(agent => agent.items.filter(item => item.kind === 'project').map(item => ({ device, item }))),
-  );
+      .flatMap(agent => [...groupProjects(agent.items).values()].flatMap(project =>
+        project.items.filter(item => item.kind === 'project').map(item => ({ device, item, updatedAt: project.updatedAt })),
+      )),
+  ).sort((a, b) => b.updatedAt - a.updatedAt);
   return (
     <section className="cx-welcome">
       <div className="cx-welcome-mark" aria-hidden="true">

@@ -612,7 +612,7 @@ export function CodexSession({
         <>
           {activity === empty && !readError && <div className="cx-empty"><LoadingStatus message="正在读取会话内容…" /></div>}
           {activity.cursor && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
-          <CodexTranscript rows={activity.messages} activeTurnId={activity.turnId} lastTurn={activity.lastTurn} onOpenFile={onOpenFile} />
+          <CodexTranscript rows={activity.messages} activeTurnId={activity.turnId} lastTurn={activity.lastTurn} onOpenFile={onOpenFile} call={workspace.call} />
         </>
       )}
       {canTakeover && (

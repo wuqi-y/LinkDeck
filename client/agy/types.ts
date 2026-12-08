@@ -4,6 +4,7 @@ export interface ToolCall { name?: string; args?: Record<string, unknown>; argum
 export interface TranscriptRecord {
   type?: string; content?: string; step_index?: number; created_at?: string; status?: string;
   tool_calls?: ToolCall[];
+  media?: { mime_type?: string; uri?: string }[];
 }
 export interface RenderInfo {
   title?: string; titlePrefix?: string; markdown?: string; hidden?: boolean;

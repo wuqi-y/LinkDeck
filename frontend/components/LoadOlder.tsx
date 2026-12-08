@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 /**
  * Loads the previous page as the reader scrolls near the top of the
  * conversation. `load` resolves to false when the page could not be read; the
  * sentinel then waits for a click instead of retrying in a loop.
  */
-export function LoadOlder({ load, loading, className = 'load-older' }: {
-  load: () => Promise<boolean>; loading: boolean; className?: string;
+export function LoadOlder({ load, loading, className = 'load-older', scrollRoot }: {
+  load: () => Promise<boolean>; loading: boolean; className?: string; scrollRoot?: RefObject<HTMLElement | null>;
 }) {
   const sentinel = useRef<HTMLDivElement>(null);
   const latest = useRef(load);
@@ -18,7 +18,7 @@ export function LoadOlder({ load, loading, className = 'load-older' }: {
   useEffect(() => {
     const element = sentinel.current;
     if (!element || loading || stalled || !observable) return;
-    const root = element.closest<HTMLElement>('.conversation-scroll, .cx-scroll, main');
+    const root = scrollRoot?.current ?? element.closest<HTMLElement>('.conversation-scroll, .cx-scroll, main');
     // A fresh observer reports the current state, so a page that leaves the
     // sentinel in view chains straight into the next one.
     const observer = new IntersectionObserver(entries => {
@@ -28,7 +28,7 @@ export function LoadOlder({ load, loading, className = 'load-older' }: {
     }, { root, rootMargin: '600px 0px 0px 0px' });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [loading, stalled, observable]);
+  }, [loading, stalled, observable, scrollRoot]);
 
   const retry = () => {
     setStalled(false);

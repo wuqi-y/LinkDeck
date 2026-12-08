@@ -212,7 +212,7 @@ function fileVersion(path: string, stat: import('node:fs').BigIntStats) {
   return createHash('sha256').update([path, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')).digest('hex');
 }
 
-async function readPreview(path: string, args: FileArguments) {
+export async function readPreview(path: string, args: Pick<FileArguments, 'offset' | 'version'>) {
   const format = previewFormat(path);
   if (!format) throw new Error('此文件格式暂不支持预览，请查看源码或 Diff');
   const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

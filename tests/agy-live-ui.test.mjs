@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
+import { MemoryRouter } from 'react-router';
 import { agyPage } from './helpers/antigravity.mjs';
 import { reactDom } from './helpers/react-dom.mjs';
 import { renderTimeline } from '../frontend/renderers/agy-timeline.ts';
 import { AgyQuestionPanel } from '../frontend/antigravity/AgyQuestionPanel.tsx';
+import { AntigravityPage } from '../frontend/antigravity/AntigravityPage.tsx';
+import { createAntigravity } from '../frontend/antigravity/store.ts';
+import { Socket, environment } from './helpers/transport.mjs';
 
 test('unchanged transcript still replaces streaming text without resetting the paging cursor', async t => {
   const ui = await agyPage(t);
@@ -19,6 +23,59 @@ test('failed live refresh cannot mask newer persisted text with an old snapshot'
   ui.client.store.setState({ version: '1:100:1', before: null, end: 100, live: { start: 1, end: 2, rows: [{ index: 1, role: 'agy', text: '旧快照' }] }, rows: [{ offset: 0, role: '你', text: '任务' }] });
   ui.socket.handler = async () => ({ version: '1:200:2', end: 200, before: 0, messages: [final], timingError: '实时输出暂不可用' });
   await ui.client.refresh(); assert.equal(ui.state().live, null); assert.equal(ui.state().rows[0].text, final.text); assert.equal(ui.state().error, '实时输出暂不可用');
+});
+
+test('AGY loads older turns at the scroll boundary and fetches visible images within the conversation', async t => {
+  const dom = await reactDom(t), socket = new Socket(), client = createAntigravity(environment(socket));
+  const observers = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+  globalThis.IntersectionObserver = class {
+    constructor(callback, options) { this.callback = callback; this.root = options.root; }
+    observe(target) { observers.set(target, this); }
+    unobserve(target) { if (observers.get(target) === this) observers.delete(target); }
+    disconnect() { for (const target of observers.keys()) this.unobserve(target); }
+  };
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'IntersectionObserver', previous); else delete globalThis.IntersectionObserver; });
+  const show = element => {
+    const observer = observers.get(element);
+    assert.equal(observer.root, dom.document.getElementById('messages'));
+    return dom.act(async () => observer.callback([{ isIntersecting: true, target: element }]));
+  };
+  const path = 'agy-image/media_1796631437299_90991e40.png';
+  const page = { version: '1:100:1', before: 30, end: 100, messages: [{ role: '你', text: '最近一轮', index: 2, offset: 30 }],
+    live: { start: 1, end: 3, rows: [{ role: '你', text: '最近一轮', index: 2, offset: 'live-2' }] } };
+  let finishPoll;
+  socket.handler = async (op, args) => {
+    if (op === 'history' && args.before) return { ...page, before: null, end: 30, messages: [{ role: '你', text: '', images: [path], index: 1, offset: 0 }] };
+    if (op === 'history' && args.version) return new Promise(resolve => { finishPoll = () => resolve({ unchanged: true, live: page.live }); });
+    if (op === 'history') return page;
+    if (op === 'file') return { path, mime: 'image/png', size: 3, offset: 0, version: 'a'.repeat(64), view: 'preview', data: 'aW1n' };
+    return [];
+  };
+  await dom.render(createElement(MemoryRouter, null, createElement(AntigravityPage, { client })));
+  await dom.act(async () => {
+    socket.onopen();
+    socket.receive({ type: 'catalog', devices: [{ id: 'mac', name: 'Mac', agy: [{ id: 'chat', project: 'Project', title: 'Chat', kind: 'chat' }] }] });
+  });
+  await dom.click('#tree .sessions .row');
+  await dom.act(async () => socket.receive({ type: 'attached', deviceId: 'mac', sessionId: 'chat' }));
+  const sentinel = dom.document.querySelector('.agy-load-older');
+  assert.equal(sentinel.querySelector('button'), null);
+  const poll = client.refresh();
+  await show(sentinel);
+  assert.equal(socket.messages.some(message => message.op === 'history' && message.args.before), false);
+  assert.match(sentinel.textContent, /正在加载/);
+  await dom.act(async () => { finishPoll(); await poll; });
+  assert.equal(dom.document.querySelector('.agy-load-older'), null);
+  const thumbnail = dom.document.querySelector('.agy-user-image');
+  assert.ok(thumbnail);
+  assert.equal(socket.messages.some(message => message.op === 'file'), false);
+  await show(thumbnail);
+  assert.match(thumbnail.querySelector('img').getAttribute('src'), /^blob:/);
+  const file = socket.messages.find(message => message.op === 'file');
+  assert.deepEqual([file.sessionId, file.args.path, file.args.view], ['chat', path, 'preview']);
+  await dom.act(async () => client.choose(null));
+  assert.equal(dom.document.querySelector('.agy-user-image'), null);
 });
 
 test('waiting ask_question step pops up interactive panel, submits respond call, and renders ask-card in timeline', async t => {

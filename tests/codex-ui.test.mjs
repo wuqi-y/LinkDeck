@@ -82,6 +82,25 @@ test('Codex duplicate clicks send once and only acknowledged delivery clears the
   assert.equal(f.dom.document.querySelector('textarea').value, '');
 });
 
+test('Codex renders a real thumbnail for a desktop image and hides its duplicate Windows file chip', async t => {
+  const name = 'codex-clipboard-12345678-1234-4234-8234-123456789abc.png';
+  const path = 'codex-image:' + 'a'.repeat(64) + '/' + name;
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=';
+  const f = await fixture(t, {
+    activity: { ...idle, messages: [{ id: 'desktop-image', role: '你', kind: 'user', images: [{ path }],
+      text: `# Files mentioned by the user:\n\n## ${name}: C:/Users/test/Temp/${name}\nImage attachment: true\n\n## My request:\n看截图` }] },
+    handler: async op => {
+      assert.equal(op, 'file');
+      return { path, view: 'preview', size: Buffer.from(data, 'base64').length, version: 'b'.repeat(64), offset: 0, mime: 'image/png', data };
+    },
+  });
+  const image = f.dom.document.querySelector('.cx-user-image img');
+  assert.match(image?.getAttribute('src') ?? '', /^blob:/);
+  assert.equal(f.dom.document.querySelectorAll('.cx-user-attachments li').length, 1);
+  assert.equal(f.dom.document.querySelector('.cx-user-bubble').textContent, '看截图');
+  assert.ok(f.calls.some(c => c.op === 'file' && c.args.path === path && c.args.view === 'preview'));
+});
+
 test('active Codex uses steering when queue unsupported and stop never masquerades as completed', async t => {
   const f = await fixture(t, { activity: { ...idle, runStatus: 'active', turnId: 'turn-one' } });
   await f.submit();
@@ -321,7 +340,7 @@ test('Codex UI folds finished reasoning, renders inline diff cards, model/effort
   assert.match(f.dom.document.querySelector('.cx-model-trigger').textContent, /6\.2 Astra/);
 });
 
-test('Codex sidebar sorts running and most recent projects and chats to the top', async t => {
+test('Codex welcome sorts projects by latest chat while the sidebar prioritizes running chats', async t => {
   const dom = await reactDom(t);
   const socket = new Socket();
   const workspace = createWorkspace(environment(socket));
@@ -329,7 +348,9 @@ test('Codex sidebar sorts running and most recent projects and chats to the top'
     createElement(
       WorkspaceContext.Provider,
       { value: workspace },
-      createElement(MemoryRouter, { initialEntries: ['/codex'] }, createElement(CodexPage)),
+      createElement(MemoryRouter, { initialEntries: ['/codex'] },
+        createElement(Routes, null, createElement(Route, { path: '/codex/*', element: createElement(CodexPage) })),
+      ),
     ),
   );
   const now = Date.now();
@@ -347,9 +368,9 @@ test('Codex sidebar sorts running and most recent projects and chats to the top'
           items: [
             { id: 'empty-proj', kind: 'project', project: 'EmptyProj', projectId: 'p-empty', title: 'New', writable: true, operations: ['create'] },
             { id: 'old-proj', kind: 'project', project: 'OldProj', projectId: 'p-old', title: 'New', writable: true, operations: ['create'] },
-            { id: 'old-chat', kind: 'chat', project: 'OldProj', projectId: 'p-old', title: 'Old Idle', writable: false, operations: ['history'], updatedAt: now - 10_000_000 },
+            { id: 'old-chat', kind: 'chat', project: 'OldProj', projectId: 'p-old', title: 'Old Idle', writable: false, operations: ['history'], updatedAt: now - 120_000 },
             { id: 'recent-proj', kind: 'project', project: 'RecentProj', projectId: 'p-recent', title: 'New', writable: true, operations: ['create'] },
-            { id: 'recent-chat', kind: 'chat', project: 'RecentProj', projectId: 'p-recent', title: 'Newest Idle', writable: false, operations: ['history'], updatedAt: now - 60_000 },
+            { id: 'recent-chat', kind: 'chat', project: 'RecentProj', projectId: 'p-recent', title: 'Newest Idle', writable: false, operations: ['history'], updatedAt: now - 2_000 },
             { id: 'run-proj', kind: 'project', project: 'RunningProj', projectId: 'p-run', title: 'New', writable: true, operations: ['create'] },
             { id: 'run-idle-new', kind: 'chat', project: 'RunningProj', projectId: 'p-run', title: 'Idle Newer', writable: true, operations: ['activity'], updatedAt: now - 5_000 },
             { id: 'run-active-old', kind: 'chat', project: 'RunningProj', projectId: 'p-run', title: 'Active Older', writable: true, runStatus: 'active', operations: ['activity'], updatedAt: now - 300_000 },
@@ -359,6 +380,8 @@ test('Codex sidebar sorts running and most recent projects and chats to the top'
     });
   });
 
+  const welcomeProjects = [...dom.document.querySelectorAll('.cx-welcome-card > span')].map(el => el.textContent);
+  assert.deepEqual(welcomeProjects, ['RecentProj', 'RunningProj', 'OldProj', 'EmptyProj']);
   const projectNames = [...dom.document.querySelectorAll('.cx-project-toggle > span')].map(el => el.textContent);
   assert.deepEqual(projectNames, ['RunningProj', 'RecentProj', 'OldProj', 'EmptyProj']);
   const runChats = [...dom.document.querySelector('.cx-project-group').querySelectorAll('.cx-thread-title')].map(el => el.textContent);

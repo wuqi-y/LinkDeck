@@ -708,8 +708,9 @@
   outline: none;
 }
 
-/* A full-screen program scrolls itself past the edges; keep the page and pull-to-refresh still. */
-.terminal.fullscreen {
+/* Keep scrolling over mouse-aware programs from reaching the page or triggering pull-to-refresh. */
+.terminal.fullscreen,
+.terminal.mouse-scroll {
   overscroll-behavior: none;
 }
 

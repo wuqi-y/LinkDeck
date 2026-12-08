@@ -1,6 +1,5 @@
-import type { CodexQueuedMessage } from '../../shared/codex.ts';
+import { splitMentionedFiles, type CodexQueuedMessage } from '../../shared/codex.ts';
 import { Icon } from '../components/Icon.tsx';
-import { splitMentionedFiles } from './timeline-model.ts';
 
 /** Queued text may carry the attached-file preamble; show file names plus the request instead. */
 function queueLabel(raw: string) {

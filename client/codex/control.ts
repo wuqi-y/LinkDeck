@@ -11,16 +11,16 @@ import type {
 } from '../../shared/codex.ts';
 import { type CodexRpc, type RpcFactory, type RpcId } from './rpc.ts';
 import { AppBridgeRpc } from './app-rpc.ts';
-import type { CodexProject, CodexThread } from './store.ts';
+import { codexProjectForCwd, type CodexProject, type CodexThread } from './store.ts';
+import { sameCodexPath as samePath } from './paths.ts';
 import { appPermissionOverrides } from './permissions.ts';
 import { codexInput } from './input.ts';
 import type { StoredAttachment } from '../files/upload.ts';
-import { countLines, diffStats, relativeToProject, syntheticDiff } from './transcript.ts';
+import { codexInputImages, countLines, diffStats, relativeToProject, syntheticDiff } from './transcript.ts';
 
 export interface SendOptions { model?: string; effort?: string; attachments?: StoredAttachment[]; collaborationMode?: CodexCollaborationMode }
 
-/** Windows paths compare without letter case; realpath may change only the drive or name case there. */
-export const samePath = (a: string, b: string, platform: string = process.platform) => platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+export { samePath };
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 type Metadata = {
   id: string; cwd: string; title: string; status: string; writable: boolean;
@@ -70,16 +70,6 @@ function extractInputText(content: unknown): string {
   }
   return parts.join('\n');
 }
-function inputImages(content: unknown): { path?: string }[] {
-  if (!Array.isArray(content)) return [];
-  return content.slice(0, 20).flatMap(entry => {
-    const part = object(entry);
-    if (part.type === 'localImage' && typeof part.path === 'string' && isAbsolute(part.path)) return [{ path: part.path.slice(0, 4096) }];
-    // Inline data URLs stay on the host; the browser only learns that one exists.
-    return part.type === 'image' ? [{}] : [];
-  });
-}
-
 /** Explicit public item allowlist: raw responses, reasoning.content and injected prompts never leave the Client. */
 function millis(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value < 1e12 ? value * 1000 : value) : undefined;
@@ -94,7 +84,7 @@ function publicItemBody(value: unknown, turnId: string, cwd?: string): CodexMess
   const item = object(value), key = requireString(item.id, '条目 ID', 200);
   const rowId = `${turnId}:${key}`;
   if (item.type === 'userMessage') {
-    const text = extractInputText(item.content), images = inputImages(item.content);
+    const text = extractInputText(item.content), images = codexInputImages(item.content);
     return { id: rowId, role: '你', kind: 'user', text: bounded(text), ...(images.length && { images }) };
   }
   if (item.type === 'agentMessage' && item.phase !== 'analysis') {
@@ -221,8 +211,12 @@ export class CodexControl {
     }
   }
   private assertReady() { if (!this.ready) throw new Error(this.detail); }
+  private sharedProject(cwd: string) {
+    const project = codexProjectForCwd(this.projects, cwd);
+    return project && this.ids.includes(project.id) ? project : undefined;
+  }
   private async project(cwd: string) {
-    const project = this.projects.find(p => p.root === cwd && this.ids.includes(p.id));
+    const project = this.sharedProject(cwd);
     // Do not silently follow a project symlink changed since local authorization.
     if (!project || !isAbsolute(cwd) || !samePath(await realpath(cwd), cwd)) throw new Error('会话已移出共享项目或项目路径发生变化');
     return project;
@@ -249,7 +243,7 @@ export class CodexControl {
     const rawTime = typeof thread.recencyAt === 'number' && Number.isFinite(thread.recencyAt) ? thread.recencyAt
       : typeof thread.updatedAt === 'number' && Number.isFinite(thread.updatedAt) ? thread.updatedAt : undefined;
     const updatedAt = rawTime !== undefined && rawTime > 0 ? Math.trunc(rawTime < 1e12 ? rawTime * 1000 : rawTime) : undefined;
-    return { id: id(thread.id), cwd, title: (display(thread.name) || display(thread.preview) || 'Codex 会话').slice(0, 256),
+    return { id: id(thread.id), cwd: project.root, title: (display(thread.name) || display(thread.preview) || 'Codex 会话').slice(0, 256),
       status: parsedStatus,
       writable: thread.canAcceptDirectInput === true && ['idle', 'active', 'systemError'].includes(String(status.type)),
       model: typeof thread.model === 'string' && thread.model ? thread.model : null,
@@ -286,7 +280,7 @@ export class CodexControl {
     }
   }
   async refresh(projects: CodexProject[], saved: CodexThread[]) {
-    this.projects = projects.filter(p => this.ids.includes(p.id));
+    this.projects = projects;
     if (!this.ready) return new Map<string, Metadata>();
     const loaded = await this.loaded(), next = new Map<string, Metadata>();
     const candidates = new Set([...saved.map(t => t.id), ...this.created]);
@@ -299,7 +293,8 @@ export class CodexControl {
       const result = await this.readThread(threadId);
       const raw = object(result.thread);
       // A moved thread is revoked without taking other authorized projects offline.
-      if (typeof raw.cwd !== 'string' || !this.projects.some(p => p.root === raw.cwd && (raw.projectId == null || raw.projectId === p.appProjectId))) continue;
+      const project = typeof raw.cwd === 'string' ? this.sharedProject(raw.cwd) : undefined;
+      if (!project || raw.projectId != null && raw.projectId !== project.appProjectId) continue;
       const thread = await this.metadata(raw);
       if (thread.id !== threadId) throw new Error('app-server 会话 ID 不匹配');
       next.set(threadId, thread);
@@ -532,7 +527,7 @@ export class CodexControl {
   }
   async create(projectId: string, text: string, options?: SendOptions): Promise<CodexCreateResult> {
     this.assertReady();
-    const project = this.projects.find(p => p.id === projectId);
+    const project = this.projects.find(p => p.id === projectId && this.ids.includes(p.id));
     if (!project) throw new Error('共享项目已关闭');
     await this.project(project.root);
     const result = await this.rpc.request('thread/start', {

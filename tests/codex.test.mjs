@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm, symlink, rename, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, CODEX_ROLLOUT_STALE_MS } from '../client/codex/store.ts';
 import { codexRow } from '../client/codex/transcript.ts';
 import { CodexHost } from '../client/codex/host.ts';
@@ -149,6 +150,37 @@ test('Codex discovers App projects and scopes SQL parameters exactly', async t =
   assert.deepEqual(await codexThreads(f.home, [f.id]), []);
 });
 
+test('Windows Codex host lists and reads sessions whose indexes use different spellings of the shared path', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t), catalog = await appCatalog(f), events = [];
+  f.change('UPDATE threads SET cwd = ?, rollout_path = ?, originator = NULL WHERE id = ?',
+    toNamespacedPath(f.root.toLowerCase()), toNamespacedPath(f.path(a)), a);
+  const host = new CodexHost([f.id], event => events.push(event), () => {}, f.home);
+  t.after(() => host.close());
+  await host.start();
+  assert.deepEqual(events[0].items.map(item => [item.id, item.projectId]), [[a, f.id]]);
+
+  const history = () => host.handle({ requestId: 'history', sessionId: a, op: 'history', args: {} });
+  await history();
+  assert.deepEqual(events.at(-1).value?.messages.map(row => row.text), ['你好', '完成'], events.at(-1).error);
+
+  catalog.change('UPDATE local_thread_catalog SET project_id = ?', 'app-two');
+  await history();
+  assert.match(events.at(-1).error, /移出共享项目/);
+});
+
+test('Windows Codex matches legacy project assignments to their shared root', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t);
+  f.change('UPDATE threads SET cwd = ?, originator = NULL WHERE id = ?', toNamespacedPath(f.root), a);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({
+    'thread-project-assignments': { [a]: { projectKind: 'local', projectId: 'legacy-one' } },
+    'local-projects': { 'legacy-one': { rootPaths: [f.root.toLowerCase()] } },
+  }));
+  assert.deepEqual((await codexThreads(f.home, [f.id])).map(thread => thread.id), [a]);
+
+  f.change('UPDATE project_roots SET path = ? WHERE project_id = ?', f.root.toLowerCase(), 'app-two');
+  assert.deepEqual(await codexThreads(f.home, [f.id]), []);
+});
+
 test('history exports visible messages, preserves UTF-8 byte cursors and excludes internal records', async t => {
   const f = await fixture(t), [thread] = await codexThreads(f.home, [f.id]);
   const page = await codexHistory(f.home, thread, {});
@@ -165,6 +197,32 @@ test('history exports visible messages, preserves UTF-8 byte cursors and exclude
   await appendFile(f.path(a), '{"unfinished":');
   const partial = await codexHistory(f.home, thread, {});
   assert.equal(partial.end, latest.end);
+});
+
+test('desktop clipboard images are previewable only through the shared chat that attached them', async t => {
+  const f = await fixture(t), events = [];
+  const screenshot = join(await realpath(tmpdir()), `codex-clipboard-${randomUUID()}.png`);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=', 'base64');
+  await writeFile(screenshot, png, { flag: 'wx' });
+  t.after(() => rm(screenshot));
+  await appendFile(f.path(a), JSON.stringify(event({ type: 'UserMessage', content: [{ type: 'local_image', path: screenshot }] })) + '\n');
+  f.change('UPDATE threads SET cwd = ? WHERE id = ?', f.root, b);
+  const host = new CodexHost([f.id], event => events.push(event), () => {}, f.home);
+  t.after(() => host.close());
+  await host.start();
+  const call = async (sessionId, op, args) => {
+    await host.handle({ requestId: 'attachment', sessionId, op, args });
+    return events.at(-1);
+  };
+  const history = await call(a, 'history', {});
+  const [image] = history.value.messages.at(-1).images ?? [];
+  assert.match(image?.path ?? '', /^codex-image:/);
+  const preview = await call(a, 'file', { path: image.path, view: 'preview' });
+  assert.equal(preview.value.mime, 'image/png');
+  assert.deepEqual(Buffer.from(preview.value.data, 'base64'), png);
+  assert.ok((await call(a, 'file', { path: screenshot, view: 'preview' })).error);
+  assert.ok((await call(b, 'file', { path: image.path, view: 'preview' })).error);
+  assert.ok((await call(a, 'file', { path: image.path, view: 'file' })).error);
 });
 
 test('Codex never exposes model reasoning, injected messages, credential metadata or duplicate event formats', () => {
@@ -219,7 +277,7 @@ test('writable host publishes project creation and loaded chats, scopes files, a
   f.change('UPDATE threads SET cwd = ? WHERE id = ?', root, a);
   await writeFile(join(root, 'new.txt'), 'project file');
   const createdId = '32345678-1234-1234-1234-123456789abc';
-  const metadata = new Map([[a, { id: a, cwd: root, name: 'Shared', status: { type: 'idle' }, canAcceptDirectInput: true }]]);
+  const metadata = new Map([[a, { id: a, cwd: toNamespacedPath(root), name: 'Shared', status: { type: 'idle' }, canAcceptDirectInput: true }]]);
   let callbacks;
   const host = new CodexHost([sharedId], event => events.push(event), () => {}, f.home,
     { codexWriteEnabled: true }, events => {
@@ -412,7 +470,7 @@ test('thread titles follow the App: its own name first, else the request without
   assert.equal(await title(), '帮我看看 这个报错');
   f.change('UPDATE threads SET name = ? WHERE id = ?', '修复截图里的报错', a);
   assert.equal(await title(), '修复截图里的报错');
-  f.change('UPDATE threads SET name = ?, title = ? WHERE id = ?', '  ', '# Files mentioned by the user:\n\n## shot.png: /tmp/shot.png\n\n## My request:\n', a);
+  f.change('UPDATE threads SET name = ?, title = ? WHERE id = ?', '  ', '\n# Files mentioned by the user:\n\n## shot.png: /tmp/shot.png\n\n## My request:\n', a);
   assert.equal(await title(), 'shot.png');
 });
 

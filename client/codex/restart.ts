@@ -6,12 +6,13 @@ import { join, posix, resolve, win32 } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { errorCode, errorMessage } from '../../shared/errors.ts';
 import type { CodexSharedMode } from '../../shared/desktop.ts';
-import { appExecutable, desktopServerPids, parseProcessTable, processTable, runCommand, WINDOWS_PROCESS_TIME, windowsAppPackage, windowsPowerShell, type Run } from './discovery.ts';
+import { appExecutable, desktopServerPids, parseProcessTable, processTable, runCommand, WINDOWS_PROCESS_TIME, windowsAppPackage, windowsPowerShell, windowsTool, type Run } from './discovery.ts';
 import { inspectAppBridge } from './app-discovery.ts';
 import { codexHome } from './store.ts';
 
 const POLL_ATTEMPTS = 30, POLL_INTERVAL_MS = 1000, POLL_TIMEOUT_MS = 30_000;
 const WINDOWS_CLOSE_GRACE_POLLS = 3;
+const WINDOWS_LAUNCH_TIMEOUT_MS = 15_000;
 const pollExpired = (attempt: number, since: number) => attempt >= POLL_ATTEMPTS - 1 || performance.now() - since >= POLL_TIMEOUT_MS;
 const QUIT_SCRIPT = 'on run argv\n  tell application (item 1 of argv) to quit\nend run';
 // Port 0 chooses an unused loopback port; discovery validates its owner.
@@ -23,7 +24,7 @@ interface RestartOptions {
   probe: () => Promise<{ pid: number; port: number }>;
   run: Run;
   pause: (ms: number) => Promise<unknown>;
-  /** Starts the App on Windows, where there is no `open`. */
+  /** Starts the one-shot Windows launcher. */
   spawn: Spawn;
   exists: (file: string) => Promise<void>;
   env: NodeJS.ProcessEnv;
@@ -136,6 +137,44 @@ async function windowsLaunchPath(application: string, { run, env, exists }: Rest
   throw new Error('找不到 Microsoft Store 版 Codex 的启动入口，请在 Windows 的「应用执行别名」中检查 Codex 后重试');
 }
 
+export function launchWindowsApp(file: string, args: string, env: NodeJS.ProcessEnv, spawn: Spawn = spawnProcess) {
+  const request = Buffer.from(JSON.stringify({ file, args }), 'utf8').toString('base64');
+  const script = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${request}')) | ConvertFrom-Json
+$start = New-Object Diagnostics.ProcessStartInfo
+$start.FileName = $request.file
+$start.Arguments = $request.args
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$app = [Diagnostics.Process]::Start($start)
+$app.Dispose()
+`;
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  return new Promise<void>((resolve, reject) => {
+    // Windows `detached` leaves the parent PID intact. Once this short-lived
+    // launcher exits, dev-watch's taskkill /T can no longer reach the App.
+    const child = spawn(windowsTool('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env });
+    let stderr = '';
+    child.stderr?.setEncoding('utf8').on('data', text => { stderr = (stderr + text).slice(-4096); });
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error('等待 Windows App 启动器退出超时'));
+    }, WINDOWS_LAUNCH_TIMEOUT_MS);
+    function finish(error?: Error) {
+      clearTimeout(timer);
+      child.stderr?.destroy();
+      if (error) reject(error); else resolve();
+    }
+    // Wait for process exit. The App may inherit the launcher's output pipe.
+    child.once('error', finish);
+    child.once('exit', (code, signal) => finish(code === 0 ? undefined
+      : new Error(stderr.trim() || `Windows App 启动器退出（${code ?? signal}）`)));
+  });
+}
+
 type WindowsStopTarget = { pid: number; command: string; started: string };
 
 async function stopWindowsProcesses(run: Run, targets: WindowsStopTarget[], force: boolean) {
@@ -194,11 +233,7 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
       await options.run('/usr/bin/open', ['-a', application, ...Object.entries(launchValues()).flatMap(([key, value]) => ['--env', `${key}=${value}`]), '--args', ...APP_DEBUG_ARGS], 10_000);
       return;
     }
-    await new Promise<void>((done, fail) => {
-      const child = options.spawn(application, APP_DEBUG_ARGS, { detached: true, stdio: 'ignore', windowsHide: false, env: appLaunchEnv(options.env) });
-      child.once('error', fail);
-      child.once('spawn', () => { child.unref(); done(); });
-    });
+    await launchWindowsApp(application, APP_DEBUG_ARGS.join(' '), appLaunchEnv(options.env), options.spawn);
   }
   async function read() { assertPlatform(); const table = await processes(); return inspect(table, await options.locate(table)); }
   async function connect(updateProgress: (detail: string) => void): Promise<CodexSharedMode> {

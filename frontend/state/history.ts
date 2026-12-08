@@ -1,5 +1,5 @@
 import { object } from '../../shared/agents.ts';
-import type { CodexFileChangeSummary, CodexQuestionAnswer } from '../../shared/codex.ts';
+import type { CodexFileChangeSummary, CodexImage, CodexQuestionAnswer } from '../../shared/codex.ts';
 export interface Message {
   offset: number;
   role: string;
@@ -12,6 +12,7 @@ export interface Message {
   callId?: string;
   qa?: CodexQuestionAnswer[];
   answers?: Record<string, string[]>;
+  images?: CodexImage[];
 }
 export interface History { messages: Message[]; before: number | null; end: number; version: string }
 export const emptyHistory: History = { messages: [], before: null, end: 0, version: '' };

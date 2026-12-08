@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import type { CodexFileChangeSummary, CodexQuestionAnswer } from '../../shared/codex.ts';
+import type { CodexFileChangeSummary, CodexImage, CodexQuestionAnswer } from '../../shared/codex.ts';
 import { samePath, type HistoryRow } from '../storage/jsonl.ts';
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -11,6 +11,17 @@ function visibleText(content: unknown): string {
     const value = record(part);
     return value && ['text', 'Text'].includes(String(value.type)) && typeof value.text === 'string' ? [value.text] : [];
   }).join('\n');
+}
+
+export function codexInputImages(content: unknown): CodexImage[] {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap(entry => {
+    const part = record(entry);
+    if (part?.type === 'local_image' || part?.type === 'localImage') {
+      return typeof part.path === 'string' && part.path.length <= 4096 && !/[\0\r\n]/.test(part.path) && isAbsolute(part.path) ? [{ path: part.path }] : [{}];
+    }
+    return part?.type === 'image' ? [{}] : [];
+  }).slice(0, 20);
 }
 
 export function countLines(text: string): number {
@@ -185,7 +196,11 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
   if (event.type !== 'event_msg') return null;
   const turnId = mode === 'paginated' && typeof payload.turn_id === 'string' && payload.turn_id ? payload.turn_id.slice(0, 200) : undefined;
   let role = '', text = '', phase: 'commentary' | 'final_answer' | undefined;
-  if (mode === 'legacy' && payload.type === 'user_message' && typeof payload.message === 'string') { role = '你'; text = payload.message; }
+  let images: CodexImage[] = [];
+  if (mode === 'legacy' && payload.type === 'user_message' && typeof payload.message === 'string') {
+    role = '你'; text = payload.message;
+    if (Array.isArray(payload.local_images)) images = codexInputImages(payload.local_images.slice(0, 20).map(path => ({ type: 'local_image', path })));
+  }
   else if (mode === 'legacy' && payload.type === 'agent_message' && typeof payload.message === 'string') { role = 'Codex'; text = payload.message; }
   else if (mode === 'paginated' && payload.type === 'item_completed') {
     const item = record(payload.item);
@@ -204,7 +219,7 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
         ...(Number.isFinite(at) && { at }),
       };
     }
-    if (item.type === 'UserMessage') { role = '你'; text = visibleText(item.content); }
+    if (item.type === 'UserMessage') { role = '你'; text = visibleText(item.content); images = codexInputImages(item.content); }
     else if (item.type === 'AgentMessage' && item.phase !== 'analysis') {
       role = 'Codex';
       text = visibleText(item.content);
@@ -226,11 +241,12 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
       };
     } else if (item.type === 'ContextCompaction') { role = '系统'; text = '上下文已自动压缩'; }
   }
-  if (!role || !text) return null;
+  if (!role || (!text && !images.length)) return null;
   return {
     offset,
     role,
     text: text.length > 64_000 ? text.slice(0, 64_000) + '\n[内容过长，请在 Codex 桌面端查看完整记录]' : text,
+    ...(images.length && { images }),
     ...(turnId && { turnId }),
     ...(phase && { phase }),
     ...(Number.isFinite(at) && { at }),

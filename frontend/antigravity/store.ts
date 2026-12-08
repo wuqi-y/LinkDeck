@@ -26,13 +26,15 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     rows: [], live: null, version: '', end: 0, before: null, historyReady: false, loadingOlder: false,
     optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false, usage: null,
     sending: false, stopping: false, answering: false, nextChat: '', draft: '', error: '', toast: '', nav: [], navIndex: -1, revision: 0, olderRevision: 0 }));
-  let generation = 0, reading = false, olderQueued = false, forceRefresh = false, queueRequest = 0, modelRequest = 0;
+  let generation = 0, reading = false, forceRefresh = false, queueRequest = 0, modelRequest = 0;
+  let olderQueued: ((ok: boolean) => void) | undefined;
   let poll: ReturnType<typeof setInterval> | undefined, queueTimer: ReturnType<typeof setInterval> | undefined, usageTimer: ReturnType<typeof setInterval> | undefined, createTimer: ReturnType<typeof setTimeout> | undefined;
   const modelChoices = new Map<string, string>();
   const error = (value: unknown) => store.setState({ error: errorMessage(value) });
   const stopPolling = () => { clearInterval(poll); clearInterval(queueTimer); clearInterval(usageTimer); clearTimeout(createTimer); };
   const clear = () => {
-    generation++; reading = olderQueued = forceRefresh = false; stopPolling();
+    generation++; reading = forceRefresh = false; stopPolling();
+    olderQueued?.(false); olderQueued = undefined;
     channel.failPending('连接或选择已改变，已发出的操作请查看本机结果');
     store.setState({ attached: false, owned: false, busy: false, rows: [], live: null, version: '', end: 0, before: null, historyReady: false, loadingOlder: false,
       optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false,
@@ -104,25 +106,31 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     const [inode, size] = previous.split(':'), [nextInode, nextSize] = version.split(':');
     return inode !== nextInode || Number(nextSize) < Number(size) || (Number(nextSize) === Number(size) && version !== previous);
   };
-  const refresh = async (older = false, force = false): Promise<void> => {
+  const refresh = async (older = false, force = false): Promise<boolean> => {
     const current = store.getState();
-    if (!current.attached || current.selected?.kind !== 'chat' || (older && !current.before)) return;
+    if (!current.attached || current.selected?.kind !== 'chat' || (older && !current.before)) return false;
     if (reading) {
       forceRefresh ||= force;
-      // A slow background refresh should not discard the user's request for older rows.
-      if (older && !current.loadingOlder) {
-        olderQueued = true;
+      if (!older || current.loadingOlder) return false;
+      // The sentinel waits for the queued page's actual result if polling is in flight.
+      return new Promise<boolean>(resolve => {
+        olderQueued = resolve;
         store.setState({ loadingOlder: true });
-      }
-      return;
+      });
     }
     const gen = generation; reading = true;
     if (older && !current.loadingOlder) store.setState({ loadingOlder: true });
     try {
       const page = await call<ConversationPage>('history', older ? { before: current.before } : { version: force ? undefined : current.version || undefined });
-      if (gen !== generation) return;
+      if (gen !== generation) return false;
       if (!page.unchanged && (!Array.isArray(page.messages) || typeof page.version !== 'string')) throw new Error('历史记录格式无效');
-      if (older && replaced(page.version!)) { forceRefresh = true; return; }
+      if (older) {
+        if (!page.version || page.unchanged) throw new Error('历史分页格式无效');
+        if (replaced(page.version)) { forceRefresh = true; return false; }
+        if (page.end !== current.before || (page.before !== null && (!Number.isSafeInteger(page.before) || Number(page.before) < 1 || Number(page.before) >= current.before!))) {
+          throw new Error('历史分页游标无效');
+        }
+      }
       const reset = !page.unchanged && !older && (replaced(page.version!) || Number(page.before) > current.end);
       const messages = new Map((reset ? [] : current.rows).map(row => [row.offset, row]));
       let before = !page.unchanged && (!current.version || older || reset) ? page.before ?? null : current.before;
@@ -131,8 +139,8 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       const live = older ? current.live : page.live || null;
       while (!older && before && ![...messages.values()].some(row => row.role === '你')) {
         const earlier = await call<ConversationPage>('history', { before });
-        if (gen !== generation) return;
-        if (replaced(earlier.version!)) { forceRefresh = true; return; }
+        if (gen !== generation) return false;
+        if (replaced(earlier.version!)) { forceRefresh = true; return false; }
         if (earlier.before !== null && Number(earlier.before) >= before) throw new Error('历史游标没有前进');
         before = earlier.before ?? null;
         for (const row of earlier.messages || []) messages.set(row.offset, row);
@@ -145,14 +153,16 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
         selected: page.runStatus ? { ...store.getState().selected!, runStatus: page.runStatus } : store.getState().selected,
         revision: store.getState().revision + 1, olderRevision: older ? store.getState().olderRevision + 1 : store.getState().olderRevision,
         ...(page.timingError ? { error: page.timingError } : page.live?.truncated ? { error: '实时记录过大，当前显示最近步骤；较早内容可通过历史记录查看' } : {}) });
-    } catch (failure) { if (gen === generation) error(failure); }
+      return true;
+    } catch (failure) { if (gen === generation) error(failure); return false; }
     finally {
       if (gen === generation) {
         reading = false;
         const queued = olderQueued;
-        olderQueued = false;
-        if (queued && store.getState().before) void refresh(true);
+        olderQueued = undefined;
+        if (queued && store.getState().before) void refresh(true).then(queued);
         else {
+          queued?.(false);
           if (older || queued) store.setState({ loadingOlder: false });
           if (forceRefresh) { forceRefresh = false; void refresh(false, true); }
         }

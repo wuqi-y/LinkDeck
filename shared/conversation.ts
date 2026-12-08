@@ -30,6 +30,7 @@ export interface ConversationRow extends Timing {
   offset: number | string;
   role: string;
   text?: string;
+  images?: string[];
   title?: string;
   output?: string;
   hidden?: boolean;

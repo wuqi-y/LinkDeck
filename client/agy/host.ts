@@ -8,9 +8,9 @@ import { errorMessage } from '../../shared/errors.ts';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { installSidecar, sessionsEnabled } from './sidecar-config.ts';
-import { checkAgyCall } from '../../shared/agy.ts';
+import { AGY_IMAGE_PREFIX, checkAgyCall } from '../../shared/agy.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
-import { configDir, projects, dataDir, history, conversations } from './store.ts';
+import { configDir, projects, dataDir, history, conversations, readHistoryImage } from './store.ts';
 import { deliver, endpoint } from './sidecar/ipc.ts';
 import { PluginPanels } from './plugins.ts';
 import { localUsage } from './usage.ts';
@@ -183,9 +183,11 @@ export class AgyHost {
           // Stored privately on this Mac; a later message references it by ID.
           if (!await sessionsEnabled(configDir)) throw new Error('LinkDeck 桌面端已关闭「允许手机新建和续聊」');
           value = await uploads.chunk(args);
+        } else if (op === 'file' && String(args.path).startsWith(AGY_IMAGE_PREFIX)) {
+          if (!chat || args.view !== 'preview') throw new Error('会话图片只支持在所属会话中预览');
+          value = await readHistoryImage(dataDir, chat.id, String(args.path), args);
         } else if (op === 'file') {
-          // Source is read only for a viewer's click, never during catalog or
-          // history polling. Roots come from local sharing configuration.
+          // Roots come from local sharing configuration.
           const roots = [...project!.roots];
           if (chat) roots.push(join(dataDir, 'brain', chat.id));
           // Files this browser attached open like project files (no Git diff).

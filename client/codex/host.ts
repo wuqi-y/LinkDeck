@@ -2,11 +2,12 @@ import { checkAgentCall, errorMessage } from '../../shared/agents.ts';
 import type { AgentHost, AgentItem, AgentEvent, AgentCall } from '../../shared/agents.ts';
 import { codexHome, codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, type RolloutProbeEntry } from './store.ts';
 import { readLocalFile, readGitSummary } from '../files/read.ts';
-import { codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
+import { CODEX_IMAGE_PREFIX, codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { CodexControl } from './control.ts';
 import type { RpcFactory } from './rpc.ts';
 import { uploads, type UploadStore } from '../files/upload.ts';
+import { CodexClipboardImages } from './clipboard-images.ts';
 
 export const CODEX_READ_ONLY = 'Codex 桌面历史 · 仅查看；启用 App 直连并在 Client 允许远程操作后可继续会话';
 export class CodexHost implements AgentHost {
@@ -17,6 +18,7 @@ export class CodexHost implements AgentHost {
   private refreshing?: Promise<void>;
   private gitCache = new Map<string, { at: number; value: CodexGitSummary | null }>();
   private rolloutCache = new Map<string, RolloutProbeEntry>();
+  private clipboardImages = new CodexClipboardImages();
   constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: (detail: string) => void,
     private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
     const config = codexAccess(access);
@@ -144,6 +146,7 @@ export class CodexHost implements AgentHost {
           if (call.op === 'archive') return control.archive(item.id);
           if (call.op === 'activity') {
             const activity = await control.activity(item.id, call.args.cursor as string | undefined);
+            activity.messages = await this.clipboardImages.referenceRows(item.id, activity.messages);
             if (!call.args.cursor) {
               const root = await control.fileRoot(item.id).catch(() => '');
               if (root) activity.git = await this.cachedGit(root);
@@ -170,14 +173,19 @@ export class CodexHost implements AgentHost {
         return;
       }
       const thread = (await codexThreads(this.home, this.ids)).find(t => t.id === call.sessionId);
+      const clipboard = call.op === 'file' && String(call.args.path).startsWith(CODEX_IMAGE_PREFIX);
       if (call.op === 'file' && control?.ready && item.operations.includes('activity')) {
         // Files this browser attached open alongside project files (no Git diff).
         const roots = [await control.fileRoot(item.id), ...(call.args.view !== 'diff' ? [this.files.root] : [])];
-        this.result(call.requestId, await readLocalFile(roots, call.args)); return;
+        this.result(call.requestId, clipboard ? await this.clipboardImages.preview(item.id, call.args) : await readLocalFile(roots, call.args)); return;
       }
       if (!thread || !this.ids.includes(codexProjectId(thread.cwd))) throw new Error('会话已移出共享项目');
-      const value = call.op === 'history'
-        ? await codexHistory(this.home, thread, call.args)
+      if (call.op === 'history') {
+        const page = await codexHistory(this.home, thread, call.args);
+        if (page.messages) page.messages = await this.clipboardImages.referenceRows(item.id, page.messages);
+        this.result(call.requestId, page); return;
+      }
+      const value = clipboard ? await this.clipboardImages.preview(item.id, call.args)
         : await readLocalFile([thread.cwd, ...(call.args.view !== 'diff' ? [this.files.root] : [])], call.args);
       this.result(call.requestId, value);
     } catch (error) {

@@ -1,5 +1,6 @@
 import type { AgentCaller, FileReference, SourceFile, Report } from './types.ts';
 import { errorMessage } from '../../shared/errors.ts';
+import { AGY_IMAGE_PREFIX } from '../../shared/agy.ts';
 import { escapeHtml, highlightCode } from './agy-highlight.ts';
 import { MAX_PREVIEW_BYTES, previewFormat } from '../../shared/file-types.ts';
 import { loadPreview } from './agy-file-transfer.ts';
@@ -60,7 +61,9 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     const { signal } = controller;
     const format = previewFormat(reference.path);
     target = { path: reference.path, view: view || (reference.view === 'diff' ? 'diff' : format ? 'preview' : 'file') };
-    path.textContent = target.path;
+    const historyImage = target.path.startsWith(AGY_IMAGE_PREFIX);
+    const displayPath = (value: string) => historyImage ? value.slice(AGY_IMAGE_PREFIX.length) : value;
+    path.textContent = displayPath(target.path);
     notice.textContent = '正在从本地 Client 读取' + (target.view === 'diff' ? '差异' : '文件') + '…';
     notice.setAttribute('role', 'status');
     body.setAttribute('aria-busy', 'true');
@@ -71,7 +74,7 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     preview.hidden = !format;
     preview.setAttribute('aria-pressed', String(target.view === 'preview'));
     source.hidden = Boolean(format && !format.text);
-    diff.hidden = false;
+    diff.hidden = historyImage;
     if (!dialog.open) dialog.showModal();
     const report = (message: string) => {
       if (request !== sequence) return;
@@ -85,7 +88,7 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
           if (request === sequence) notice.textContent = `正在从本地 Client 读取… ${size ? Math.floor(read / size * 100) : 100}%`;
         });
         signal.throwIfAborted();
-        path.textContent = value.path;
+        path.textContent = displayPath(value.path);
         body.classList.add('file-content-preview');
         notice.textContent = format!.kind === 'html' ? 'HTML 静态预览：仅内嵌样式和资源，不加载脚本或外部文件'
           : format!.kind === 'markdown' ? 'Markdown 预览（图片资源不会自动读取）' : '本地文件预览';

@@ -101,6 +101,7 @@ export function CodexConversation() {
       ...(row.callId && { callId: row.callId }),
       ...(row.qa && { qa: row.qa }),
       ...(row.answers && { answers: row.answers }),
+      ...(row.images && { images: row.images }),
       ...(typeof row.at === 'number' && Number.isFinite(row.at) && { completedAt: row.at }),
     })),
     [messages],
@@ -286,7 +287,7 @@ export function CodexConversation() {
               <ErrorNotice message={error} />
               {attached && before !== null && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
               {attached && item?.operations.includes('history') && (
-                <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={openFile} />
+                <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={openFile} call={workspace.call} />
               )}
               {loadingHistory && <div className="cx-empty"><LoadingStatus message="正在读取历史记录…" /></div>}
               {attached && item?.operations.includes('history') && !loadingHistory && !messages.length && !error && (

@@ -60,14 +60,16 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const allowed = connection.connection === 'online' && state.attached && state.owned;
   const authStatus = active ? connection.auth[active]?.status : undefined;
   const activeDevice = state.devices.find(d => d.id === state.selected?.deviceId);
+  const powershell = activeDevice?.terminal === 'powershell';
   const activeSession = activeDevice?.sessions.find(s => s.id === state.selected?.sessionId);
   const count = state.devices.reduce((sum, d) => sum + d.sessions.length, 0);
   const connectionWait = connection.connection === 'connecting' ? '正在连接中转服务…'
     : connection.connection === 'online' && (!authStatus || authStatus === 'checking') ? '正在验证客户端连接…' : '';
   const screenWait = !state.error && (connectionWait || (connection.connection === 'online' && activeSession ? '正在同步终端屏幕…' : ''));
   const reconnecting = Boolean(frame && !state.attached && screenWait);
-  // A full-screen program keeps its history itself; the wheel scrolls it, as in iTerm2.
   const fullscreen = Boolean(frame?.alternate && frame.mouse);
+  // Claude Code on Windows can report mouse input in the normal buffer.
+  const mouseScroll = fullscreen || (powershell && Boolean(frame?.mouse));
   const frameSize = useRef({ cols: 0, rows: 0 });
   const cols = frame?.cols ?? 0, rows = frame?.rows ?? 0;
   useLayoutEffect(() => { frameSize.current = { cols, rows }; }, [cols, rows]);
@@ -109,7 +111,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   }, [state.draft, allowed]);
   useLayoutEffect(() => {
     const node = screen.current;
-    if (!node || !fullscreen) return;
+    if (!node || !mouseScroll) return;
     let pixels = 0, touchY: number | null = null, metrics: { line: number; cell: number } | null = null;
     let frameId: number | undefined, previousTop = node.scrollTop, direction = 0;
     const queued = { pixels: 0, lines: 0, pages: 0, x: 0, y: 0 };
@@ -188,7 +190,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
       node.removeEventListener('touchend', touchEnd);
       node.removeEventListener('touchcancel', touchEnd);
     };
-  }, [fullscreen, scrollRemote, font, state.selected]);
+  }, [mouseScroll, scrollRemote, font, state.selected]);
   const setError = (error: unknown) => terminal.store.setState({ error: errorMessage(error) });
   const openDrawer = (open: boolean) => {
     if (mobile) setDrawer(open); else { setCollapsed(!open); writePreference('remote-ssh-sidebar-collapsed', open ? '0' : '1'); }
@@ -211,7 +213,6 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     const session = terminal.store.getState().devices.find(d => d.id === device.id)?.sessions.find(s => s.id === sessionId);
     if (session) { select(device, session); setToast('已新建 PowerShell 会话', 'success'); }
   }); });
-  const powershell = activeDevice?.terminal === 'powershell';
   const sendComposer = (execute: boolean) => { if (terminal.sendComposer(execute)) composer.current?.focus(); };
   const toolbar = (button: HTMLButtonElement) => {
     if (button.disabled) return;
@@ -262,9 +263,10 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     notice: { hidden: !state.error && !reconnecting, role: reconnecting ? undefined : 'alert', className: `notice terminal-notice${reconnecting ? ' terminal-wait' : ''}` },
     'notice-dismiss': { hidden: reconnecting, onClick: () => terminal.store.setState({ error: '' }) },
     'screen-meta': { hidden: !frame }, 'copy-screen': { disabled: !frame, className: `btn-ghost btn-icon${copied ? ' btn-copied' : ''}`, onClick: async () => { const text = frame?.lines.join('\n'); if (!text) return; try { await navigator.clipboard.writeText(text); setCopied(true); setToast('已复制当前终端屏幕内容', 'success'); } catch { setError('浏览器禁止剪贴板写入，请手动选中终端文本复制'); } } },
-    terminal: { ref: screen, className: `terminal${allowed ? ' interactive' : ''}${fullscreen ? ' fullscreen' : ''}`, 'aria-busy': Boolean(loading),
+    terminal: { ref: screen, className: `terminal${allowed ? ' interactive' : ''}${fullscreen ? ' fullscreen' : mouseScroll ? ' mouse-scroll' : ''}`, 'aria-busy': Boolean(loading),
       style: { '--term-font-size': `${font}px` } as CSSProperties,
-      title: fullscreen ? `全屏程序：滚到顶部或底部后继续滚动，会像本机 ${terminalName(activeDevice)} 一样滚动程序自己的记录` : undefined,
+      title: fullscreen ? `全屏程序：滚到顶部或底部后继续滚动，会像本机 ${terminalName(activeDevice)} 一样滚动程序自己的记录`
+        : mouseScroll ? '滚到顶部或底部后继续滚动，可查看当前程序的记录' : undefined,
       onKeyDown: event => {
         if (!allowed || event.nativeEvent.isComposing || event.keyCode === 229) return;
         const control = sticky && !event.metaKey && !event.altKey ? ctrlSequence(event.key) : null;
@@ -322,7 +324,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'control-state': !state.attached ? '尚未连接会话' : state.owned ? '键盘已接管' : state.busy ? '只读 · 其他页面正在输入' : '只读模式',
     'terminal-loading': loading ? <LoadingStatus key={loading} message={loading === 'history' ? '正在加载更早的记录…' : '正在同步屏幕…'} />
       : scrollEdge ? <span role="status">画面未更新，可能已到{scrollEdge === 'top' ? '顶部' : '底部'}</span> : null,
-    screen: <ScreenLines frame={frame} />, scrollback: !fullscreen && history ? <ScrollbackLines key={display.revision} history={history} revision={display.revision} viewport={viewport} /> : null,
+    screen: <ScreenLines frame={frame} />, scrollback: !fullscreen && history ? <ScrollbackLines key={display.revision} history={history} revision={display.revision} viewport={viewport} renderWhileScrolling={powershell} /> : null,
     'screen-meta': frame ? `${cols} × ${rows}` : '', 'input-feedback': state.feedback, 'input-status': state.inputStatus,
     'font-fit': font, 'enter-mode-label': enter ? '↵ 直接执行' : 'Ctrl+↵ 执行', 'execute-kbd': enter ? '↵' : 'Ctrl+↵', 'toggle-more-keys': more ? '收起' : '更多',
     'toast-region': toast.message ? <div className={`toast ${toast.tone}${leaving ? ' leaving' : ''}`}>{toast.message}</div> : null,

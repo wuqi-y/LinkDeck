@@ -235,6 +235,7 @@ export function CodexComposer({
               <button
                 type="button"
                 className={`cx-plan-toggle-pill${planMode ? ' active' : ''}`}
+                aria-label="计划模式"
                 aria-pressed={planMode}
                 title="切换计划模式（先对齐方案，不改动代码）"
                 disabled={pending}

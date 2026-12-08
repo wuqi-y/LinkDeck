@@ -40,6 +40,42 @@ test('mounted terminal controls send exactly once, preserve IME and stop transpo
   await dom.act(async () => dom.root.render(null)); assert.equal(socket.onmessage, null); assert.equal(socket.readyState, 3);
 });
 
+for (const kind of ['powershell', 'iterm2']) test(`${kind} follows its wheel routing for a mouse-aware normal buffer`, async t => {
+  const dom = await reactDom(t), socket = new Socket();
+  const computedStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = element => ({ ...computedStyle(element), paddingTop: '0', paddingBottom: '0' });
+  const selection = { deviceId: kind, sessionId: 'session-1' };
+  const terminal = createTerminal(environment(socket, [{ deviceId: selection.deviceId, password: 'test-device-password' }]));
+  await dom.render(routed(createElement(TerminalPage, { terminal })));
+  const screen = dom.document.querySelector('#terminal');
+  Object.assign(screen, { scrollTop: 0, scrollLeft: 0, clientHeight: 360, scrollHeight: 360 });
+  dom.document.querySelector('#grid').getBoundingClientRect = () => ({ top: 0, left: 0 });
+  const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const frame = (mouse, alternate = false) => socket.receive({ type: 'screen', ...selection, rows: 3, cols: 120,
+    lines: ['Claude Code', '', '>'], cursor: { x: 1, y: 2 }, mouse, alternate });
+  await dom.act(async () => {
+    socket.onopen();
+    socket.receive({ type: 'catalog', devices: [{ id: selection.deviceId, name: kind, status: 'ready', terminal: kind,
+      sessions: [{ id: selection.sessionId, title: 'Claude Code', window: '1', tab: '1' }] }] });
+    terminal.select(selection);
+    socket.receive({ type: 'attached', ...selection });
+    frame(true);
+    await nextFrame();
+  });
+  const wheelUp = () => dom.act(async () => {
+    const event = new dom.window.Event('wheel');
+    Object.assign(event, { deltaY: -1, deltaMode: 1, clientX: 15, clientY: 18 });
+    screen.dispatchEvent(event);
+    await nextFrame();
+  });
+  const scrolls = () => socket.messages.filter(message => message.type === 'scroll').map(({ lines, y }) => ({ lines, y }));
+  await wheelUp();
+  assert.deepEqual(scrolls(), kind === 'powershell' ? [{ lines: -1, y: 2 }] : []);
+  await dom.act(async () => { frame(kind === 'iterm2', kind === 'iterm2'); await nextFrame(); });
+  await wheelUp();
+  assert.deepEqual(scrolls(), [{ lines: -1, y: 2 }]);
+});
+
 test('mounted Antigravity page binds catalogs, queue, model menus and keyboard cleanup', async t => {
   const dom = await reactDom(t), socket = new Socket(), client = createAntigravity(environment(socket));
   socket.handler = async op => op === 'models' ? { selected: 'm', models: [{ id: 'm', family: 'Model', variant: '', tag: '' }] } : op === 'history' ? { version: '1:100:1', end: 100, before: null, messages: [{ role: '你', text: 'hi', offset: 0 }] } : op === 'queue' ? [{ id: 'q', text: 'follow up' }] : {};
@@ -253,6 +289,35 @@ test('remote switch uses saved access while backend status remains independently
   await dom.act(async () => dom.root.render(null));
   dom.window.dispatchEvent(new dom.window.Event('focus'));
   assert.equal(reads, previousReads);
+});
+
+test('Windows Codex settings offer reconnect when the App port is ready after a failed bridge connection', async t => {
+  const dom = await reactDom(t);
+  const ok = value => Promise.resolve({ ok: true, value });
+  let reconnects = 0;
+  const host = { deviceId: 'windows', relay: 'online', bridge: 'offline', sessions: [], pluginReports: [],
+    agents: { codex: { detail: 'Codex 续聊不可用：App 调试端口未监听' } },
+    config: { name: 'Windows', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: ['p'], codexRemoteEnabled: true, codexWriteEnabled: true } };
+  const client = createDesktop({ platform: 'win32', getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]),
+    codexProjects: () => ok([{ id: 'p', name: 'Project' }]), sessionsEnabled: () => ok(false), onState: () => () => {},
+    codexSharedMode: () => ok({ status: 'enabled', detail: 'App 本机入口已验证' }),
+    connectCodexBackend: () => assert.fail('the verified App must not be restarted'),
+    connect: () => {
+      reconnects++;
+      return ok({ ...host, agents: { codex: { detail: 'Codex 本机连接已验证' } } });
+    },
+  });
+  await dom.render(routed(createElement(DesktopPage, { client })));
+  await dom.click('#tab-agent');
+  await dom.click('#select-agent-codex');
+  const button = dom.document.getElementById('codex-connect-backend');
+  const label = dom.document.getElementById('codex-mode-label');
+  assert.equal(label.textContent, 'App 待重连');
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, '保存并重连');
+  await dom.click('#codex-connect-backend');
+  assert.equal(reconnects, 1);
+  assert.equal(label.textContent, 'App 已接入');
 });
 
 test('React Router switches all Web surfaces and releases inactive connections and styles', async t => {

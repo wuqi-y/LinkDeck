@@ -56,6 +56,8 @@ export interface CodexFileChangeSummary {
   additions: number;
   deletions: number;
 }
+export interface CodexImage { path?: string }
+export const CODEX_IMAGE_PREFIX = 'codex-image:';
 export interface CodexMessage {
   id: string;
   role: string;
@@ -74,7 +76,7 @@ export interface CodexMessage {
   qa?: CodexQuestionAnswer[];
   answers?: Record<string, string[]>;
   /** User-attached images: local paths are previewable; inline images only counted. */
-  images?: { path?: string }[];
+  images?: CodexImage[];
   /** Turn that produced the row; history rows without one are segmented by user messages. */
   turnId?: string;
   /** Assistant message phase as reported by the model; absent means unknown. */
@@ -119,7 +121,26 @@ export interface CodexActivity {
 }
 export interface CodexCreateResult { sessionId: string; sent: boolean; error?: string }
 
-const MENTIONED_FILES = '# Files mentioned by the user:';
+function codexAttachmentPreamble(text: string) {
+  const header = /^\s*# Files mentioned by the user:[ \t]*\r?\n/.exec(text);
+  if (!header) return null;
+  const content = text.slice(header[0].length);
+  // The first request heading ends the generated preamble. Later headings
+  // belong to the user's message and must remain intact.
+  const request = /^## My request(?: for Codex)?:[ \t]*(?:\r?\n|$)/m.exec(content);
+  const prefix = request ? content.slice(0, request.index) : content;
+  const files = [...prefix.matchAll(/^## (.+?): ((?:\/|[a-z]:[\\/]|\\\\|file:\/\/).+?)(?: \(lines? [^)]*\))?\r?$/gim)]
+    .map(([, name, path]) => ({ name, path }));
+  if (!files.length) return null;
+  return { files, request: request ? content.slice(request.index + request[0].length).trim() : null };
+}
+
+/** Use the desktop attachment preamble for file chips and show only the request as text. */
+export function splitMentionedFiles(text: string) {
+  const preamble = codexAttachmentPreamble(text);
+  if (!preamble || preamble.request === null) return { files: [], text };
+  return { files: preamble.files, text: preamble.request };
+}
 
 /**
  * The sidebar title the Codex App shows: its own thread name when it has one,
@@ -128,14 +149,9 @@ const MENTIONED_FILES = '# Files mentioned by the user:';
 export function codexThreadTitle(name: unknown, title: unknown, fallback: string) {
   for (const value of [name, title]) {
     if (typeof value !== 'string') continue;
-    let text = value;
-    let files: string[] = [];
-    if (text.startsWith(MENTIONED_FILES)) {
-      const parts = text.split(/## My request(?: for Codex)?:/);
-      files = [...parts[0].matchAll(/^## (.+?): /gm)].map(match => match[1]);
-      text = parts.length > 1 ? parts.at(-1)! : '';
-    }
-    text = text.replace(/\s+/g, ' ').trim() || files.join('、');
+    const preamble = codexAttachmentPreamble(value);
+    const request = preamble ? preamble.request ?? '' : value;
+    const text = request.replace(/\s+/g, ' ').trim() || preamble?.files.map(file => file.name).join('、');
     if (text) return text.slice(0, 256);
   }
   return fallback;

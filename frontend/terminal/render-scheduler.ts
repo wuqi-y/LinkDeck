@@ -54,6 +54,10 @@ function afterIdle(callback: () => void) {
   return () => window.clearTimeout(id);
 }
 
+function usesPowerShell({ devices, selected }: TerminalState) {
+  return devices.some(device => device.id === selected?.deviceId && device.terminal === 'powershell');
+}
+
 export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLElement | null>, font: number) {
   const [display, setDisplay] = useState(() => snapshot(terminal.store.getState(), 0));
   const [showBottom, setShowBottom] = useState(false);
@@ -70,6 +74,7 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
     const metrics = viewport.current;
     const nativeScrollEnd = 'onscrollend' in node;
     let source = terminal.store.getState(), revision = metrics.revision, published: Display | undefined;
+    let powershell = usesPowerShell(source);
     let visibleRevision = -1, visibleFirst: number | undefined, measuredFont: number | undefined;
     let frameId: number | undefined, settleTimer: number | undefined, cancelIdle: (() => void) | undefined;
     let scrollDirty = false, endPending = false, scrolling = false, measure = false, resized = false;
@@ -159,12 +164,22 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
       }, SCREEN_WAIT_LIMIT_MS);
     }
 
-    function scheduleOlder() {
-      // Apply an arrived page and restore the anchor before testing for another one.
-      const prepended = revision === visibleRevision && source.history && visibleFirst !== undefined && source.history.first < visibleFirst;
-      if (scrolling || prepended || cancelIdle || !wantsOlder) return;
+    function cancelHistoryIdle() {
+      cancelIdle?.();
+      cancelIdle = undefined;
+    }
+
+    function scheduleOlder(prepended: boolean) {
+      if (prepended || !wantsOlder) return;
+      // PowerShell can fetch while the gesture is active. iTerm2 waits for idle.
+      if (powershell ? source.loadingOlder : scrolling || cancelIdle) return;
       wantsOlder = false;
-      if (following || source.loadingOlder || source.frame?.alternate || metrics.top >= Math.max(240, metrics.height)) return;
+      if (source.loadingOlder || source.frame?.alternate || metrics.top >= Math.max(240, metrics.height)) return;
+      if (powershell) {
+        if (!source.frame?.mouse && terminal.loadOlder()) following = false;
+        return;
+      }
+      if (following) return;
       const requestRevision = revision;
       cancelIdle = afterIdle(() => {
         cancelIdle = undefined;
@@ -175,6 +190,7 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
 
     function update() {
       frameId = undefined;
+      const previousTop = metrics.top;
       if (measure || scrollDirty) readViewport();
       if (scrollDirty) {
         // Our own anchoring writes also emit scroll events.
@@ -182,9 +198,10 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
         if (programTop === undefined || Math.abs(metrics.top - programTop) >= 1 || scrollLeft !== left) {
           following = maxTop - metrics.top < FOLLOW_DISTANCE;
           scrolling = true;
-          wantsOlder = true;
-          cancelIdle?.();
-          cancelIdle = undefined;
+          if (!powershell) {
+            wantsOlder = true;
+            cancelHistoryIdle();
+          } else if (metrics.top !== previousTop) wantsOlder = metrics.top < previousTop;
           if (!nativeScrollEnd) {
             window.clearTimeout(settleTimer);
             settleTimer = window.setTimeout(endScroll, SCROLL_SETTLE_MS);
@@ -207,12 +224,14 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
         setShowBottom(show);
       }
 
-      scheduleOlder();
+      // Restore the reader's anchor before checking for another page.
+      const prepended = revision === visibleRevision && source.history !== null && visibleFirst !== undefined && source.history.first < visibleFirst;
+      scheduleOlder(prepended);
       advanceRemoteScroll();
       if (remoteEdge && source.frame && visibleScreenChanged(remoteEdge.frame, source.frame)) clearRemoteEdge();
       const next = snapshot(source, revision, remote?.loading, remoteEdge?.side);
       // Keep the last complete viewport while waiting. Apply a ready half-screen in one frame.
-      const hold = scrolling || Boolean(remote) || (!following && (next.loading === 'history' || Boolean(cancelIdle)));
+      const hold = (scrolling && !(powershell && prepended)) || Boolean(remote) || (!following && (next.loading === 'history' || Boolean(cancelIdle)));
       if (hold && published?.revision === revision) {
         next.frame = remote?.ready ?? published.frame;
         next.history = published.history;
@@ -226,8 +245,7 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
 
     const stopMotion = () => {
       window.clearTimeout(settleTimer);
-      cancelIdle?.();
-      cancelIdle = undefined;
+      cancelHistoryIdle();
       scrollDirty = endPending = scrolling = metrics.moving = wantsOlder = false;
       programTop = undefined;
     };
@@ -270,7 +288,7 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
       },
       scrollRemote(lines, cell) {
         const { frame, selected, attached } = source;
-        if (published?.selected !== selected || !attached || !frame?.alternate || !frame.mouse) return;
+        if (published?.selected !== selected || !attached || !frame?.mouse || (!powershell && !frame.alternate)) return;
         if (remoteEdge && remoteEdge.side !== (lines < 0 ? 'top' : 'bottom')) {
           clearRemoteEdge();
           schedule();
@@ -300,6 +318,13 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
       if (!nativeScrollEnd) window.clearTimeout(settleTimer);
       schedule();
     };
+    const onWheel = (event: WheelEvent) => {
+      // At the top the browser has nowhere to scroll, so it emits no scroll event.
+      if (powershell && event.deltaY < 0 && !event.ctrlKey && metrics.top <= 0 && !source.frame?.alternate && !source.frame?.mouse) {
+        wantsOlder = true;
+        schedule();
+      }
+    };
     const resize = new ResizeObserver(([entry]) => {
       verticalPadding = node.clientHeight - entry.contentRect.height;
       resized = measure = true;
@@ -307,20 +332,23 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
     });
     resize.observe(node);
     node.addEventListener('scroll', onScroll, { passive: true });
+    node.addEventListener('wheel', onWheel, { passive: true });
     if (nativeScrollEnd) node.addEventListener('scrollend', endScroll);
     const unsubscribe = terminal.store.subscribe(next => {
       const previous = source;
       source = next;
       const changedSession = next.selected !== previous.selected;
+      const wasPowerShell = powershell;
+      if (changedSession || next.devices !== previous.devices) powershell = usesPowerShell(next);
+      const changedHost = powershell !== wasPowerShell;
       const replacedHistory = previous.history?.lines.length && next.history !== previous.history
         && (!next.history || next.history.top < previous.history.top || next.history.first >= previous.history.top);
-      if (changedSession || next.frame?.cols !== previous.frame?.cols || next.frame?.alternate !== previous.frame?.alternate
-        || (next.frame?.mouse !== previous.frame?.mouse && next.frame?.alternate) || replacedHistory) {
+      if (changedSession || changedHost || next.frame?.cols !== previous.frame?.cols || next.frame?.alternate !== previous.frame?.alternate
+        || ((powershell || next.frame?.alternate) && next.frame?.mouse !== previous.frame?.mouse) || replacedHistory) {
         metrics.revision = ++revision;
         stopRemoteScroll();
         clearRemoteEdge();
-        cancelIdle?.();
-        cancelIdle = undefined;
+        cancelHistoryIdle();
         wantsOlder = false;
         if (changedSession) {
           following = true;
@@ -332,7 +360,7 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
         clearRemoteEdge();
         schedule();
       }
-      if (next.frame !== previous.frame || next.history !== previous.history || next.loadingOlder !== previous.loadingOlder || changedSession) schedule();
+      if (next.frame !== previous.frame || next.history !== previous.history || next.loadingOlder !== previous.loadingOlder || changedSession || changedHost) schedule();
     });
     schedule();
     return () => {
@@ -340,6 +368,7 @@ export function useTerminalDisplay(terminal: Terminal, screen: RefObject<HTMLEle
       unsubscribe();
       resize.disconnect();
       node.removeEventListener('scroll', onScroll);
+      node.removeEventListener('wheel', onWheel);
       node.removeEventListener('scrollend', endScroll);
       if (frameId !== undefined) cancelAnimationFrame(frameId);
       stopMotion();

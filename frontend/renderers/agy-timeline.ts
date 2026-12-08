@@ -208,10 +208,13 @@ function ensureHandlers(timeline: HTMLElement, progress: HTMLElement, report: Re
 // index after prepending a page, without pairing a result to a different call.
 export function mergeLiveRows(rows: ConversationRow[], live: LiveSnapshot | null) {
   const saved = new Map(rows.filter(row => Number.isInteger(row.index)).map(row => [row.index, row]));
-  const merged = live ? rows.filter(row => !Number.isInteger(row.index) || row.index! < live.start || row.index! >= live.end) : [...rows];
+  const liveIndices = new Set(live?.rows.map(row => row.index));
+  const merged = live ? rows.filter(row => !Number.isInteger(row.index) || row.index! < live.start || row.index! >= live.end
+    || (row.images?.length && !liveIndices.has(row.index))) : [...rows];
   for (const row of live?.rows || []) {
     // Keep the persisted byte offset for pagination; step indices identify live updates.
-    merged.push({ ...row, offset: saved.get(row.index)?.offset ?? row.offset });
+    const persisted = saved.get(row.index);
+    merged.push({ ...row, offset: persisted?.offset ?? row.offset, ...(row.role === '你' && persisted?.images && { images: persisted.images }) });
   }
   return merged.sort((a, b) => Number.isInteger(a.index) && Number.isInteger(b.index)
     ? a.index! - b.index! : (a.at || 0) - (b.at || 0) || Number(a.offset) - Number(b.offset));
@@ -470,8 +473,19 @@ function renderTurn(key: string, sig: string, turn: Turn, open: Set<string | und
   article.dataset.turnKey = key;
   renderedParts.set(article, { key, sig, container: true });
   if (turn.user) {
-    const bubble = el('div', 'user-bubble' + (turn.user.optimistic ? ' optimistic' : ''), turn.user.text);
-    article.append(part('user', turn.user, bubble));
+    const { images, text, optimistic } = turn.user;
+    if (images?.length) {
+      const group = el('div', 'agy-user-images');
+      for (const [i, path] of images.entries()) {
+        const button = fileButton(path, 'preview', 'agy-user-image');
+        button.title = `查看图片 ${i + 1}`;
+        button.setAttribute('aria-label', button.title);
+        button.append(el('span', '', '图片'));
+        group.append(button);
+      }
+      article.append(part('images', images, group));
+    }
+    if (text || optimistic) article.append(part('user', [text, optimistic], el('div', 'user-bubble' + (optimistic ? ' optimistic' : ''), text)));
   }
   for (const [i, event] of turn.events.entries()) {
     const eventKey = event.kind + '-' + (event.index ?? event.offset);

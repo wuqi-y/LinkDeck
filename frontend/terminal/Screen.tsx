@@ -25,7 +25,7 @@ function joinBlock({ first, lines }: Scrollback, { start, end }: Block) {
   return lines.slice(start - first, end - first).join('\n') + '\n';
 }
 
-type ScrollbackProps = { history: Scrollback | null } & (
+type ScrollbackProps = { history: Scrollback | null; renderWhileScrolling?: boolean } & (
   { revision: number; viewport: RefObject<TerminalViewport> } | { revision?: undefined; viewport?: undefined }
 );
 
@@ -33,7 +33,7 @@ type ScrollbackProps = { history: Scrollback | null } & (
  * History rows in blocks. A row's text never changes once it scrolls off, so a
  * block whose range and edge rows match is reused instead of joined again.
  */
-export const ScrollbackLines = memo(function ScrollbackLines({ history, revision, viewport }: ScrollbackProps) {
+export const ScrollbackLines = memo(function ScrollbackLines({ history, revision, viewport, renderWhileScrolling = false }: ScrollbackProps) {
   const cache = useRef(new Map<number, CachedChunk>());
   const [prepared, setPrepared] = useState(cache.current);
   const request = useRef(0);
@@ -67,27 +67,32 @@ export const ScrollbackLines = memo(function ScrollbackLines({ history, revision
     const prepare = () => {
       const { top: pixels, height, lineHeight, moving, revision: currentRevision } = viewport.current;
       if (sequence !== request.current || revision !== currentRevision) return;
-      if (!moving && lineHeight > 0) {
-        const deadline = performance.now() + PREPARE_BUDGET_MS;
+      if (lineHeight > 0 && (!moving || renderWhileScrolling)) {
         const start = first + pixels / lineHeight, end = start + height / lineHeight;
         const distance = (block: Block) => Math.max(start - block.end, block.start - end, 0);
-        pending.sort((a, b) => distance(b) - distance(a));
-        const next = new Map(cache.current);
-        // Cap DOM insertions as well as text preparation. React and browser layout
-        // still need time in this frame after the strings have been joined.
-        for (let count = 0; pending.length && count < CHUNKS_PER_FRAME; count++) {
-          if (count && performance.now() >= deadline) break;
-          const block = pending.pop()!;
-          next.set(block.start, { ...block, text: joinBlock(source, block) });
+        // A fetched page can enter the viewport before the scroll gesture ends.
+        // Prepare those visible rows immediately and defer offscreen work.
+        if (!moving || pending.some(block => distance(block) === 0)) {
+          const deadline = performance.now() + PREPARE_BUDGET_MS;
+          pending.sort((a, b) => distance(b) - distance(a));
+          const next = new Map(cache.current);
+          // Cap DOM insertions so React and browser layout have time in this frame.
+          for (let count = 0; pending.length && count < CHUNKS_PER_FRAME; count++) {
+            if (count && performance.now() >= deadline) break;
+            const block = pending.at(-1)!;
+            if (moving && distance(block) > 0) break;
+            pending.pop();
+            next.set(block.start, { ...block, text: joinBlock(source, block) });
+          }
+          cache.current = next;
+          setPrepared(next);
         }
-        cache.current = next;
-        setPrepared(next);
       }
       if (pending.length) frameId = requestAnimationFrame(prepare);
     };
     frameId = requestAnimationFrame(prepare);
     return () => { request.current++; cancelAnimationFrame(frameId); };
-  }, [blocks, history, revision, viewport]);
+  }, [blocks, history, revision, viewport, renderWhileScrolling]);
 
   if (!history) return null;
   // Standalone rendering has no measured viewport and renders its existing static markup.

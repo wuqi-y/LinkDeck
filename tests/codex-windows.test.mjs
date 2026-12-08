@@ -138,7 +138,7 @@ test('Windows reads the current user’s registered Store installation even when
   await assert.rejects(locateWindowsApp('', { env: {}, run: async () => { throw new Error('AppX query failed'); } }), /AppX query failed/);
 });
 
-function windowsFixture({ application = APP, exitOnQuit = true, forceError = false, installedAlias = true, running = true, restartDuringClose = false } = {}) {
+function windowsFixture({ application = APP, exitOnQuit = true, forceError = false, installedAlias = true, running = true, restartDuringClose = false, launchExitCode = 0 } = {}) {
   const calls = [];
   let phase = running ? 'running' : 'quit';
   const table = (pid, started) => [
@@ -173,9 +173,13 @@ function windowsFixture({ application = APP, exitOnQuit = true, forceError = fal
       assert.fail('Unexpected command: ' + file);
     },
     spawn: (file, args, options) => {
-      calls.push({ file, args, options });
+      const script = args.includes('-EncodedCommand') ? Buffer.from(args.at(-1), 'base64').toString('utf16le') : '';
+      const encoded = script.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)?.[1];
+      const request = encoded ? JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) : null;
+      calls.push({ file, args, options, script, request });
       const child = new EventEmitter(); child.unref = () => {};
       queueMicrotask(() => { phase = 'opened'; child.emit('spawn'); });
+      setImmediate(() => child.emit('exit', launchExitCode, null));
       return child;
     },
   });
@@ -193,12 +197,19 @@ test('Windows App direct mode asks the App to close, then starts it with loopbac
   ]);
   const launch = f.calls.filter(call => call.options);
   assert.equal(launch.length, 1);
-  assert.equal(launch[0].file, APP);
-  assert.deepEqual(launch[0].args, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']);
-  assert.equal(launch[0].options.detached, true);
-  assert.equal(launch[0].options.stdio, 'ignore');
+  assert.match(launch[0].file, /System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/);
+  assert.deepEqual(launch[0].request, { file: APP, args: '--remote-debugging-address=127.0.0.1 --remote-debugging-port=0' });
+  assert.match(launch[0].script, /UseShellExecute = \$false/);
+  assert.equal(launch[0].options.windowsHide, true);
   assert.equal(launch[0].options.env.CLIENT_TOKEN, undefined);
   assert.equal(launch[0].options.env.CODEX_APP_SERVER_FORCE_CLI, '1');
+});
+
+test('Windows does not report App direct mode ready when its one-shot launcher fails', async () => {
+  const f = windowsFixture({ running: false, launchExitCode: 1 });
+  await assert.rejects(f.controller.connect(), /重新启动失败.*1/);
+  assert.equal(f.calls.filter(call => call.options).length, 1);
+  assert.equal(f.controller.busy, false);
 });
 
 test('Windows terminates the original tray App and its own runtime before restarting once', async () => {
@@ -238,8 +249,7 @@ test('a Microsoft Store App starts or restarts through its alias with loopback d
     assert.match(state.detail, running ? /^Codex 已重启/ : /^Codex 已启动/);
     assert.equal(f.calls.filter(call => call.stop).length, running ? 1 : 0);
     const launch = f.calls.find(call => call.options);
-    assert.equal(launch.file, STORE_ALIAS);
-    assert.deepEqual(launch.args, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']);
+    assert.deepEqual(launch.request, { file: STORE_ALIAS, args: '--remote-debugging-address=127.0.0.1 --remote-debugging-port=0' });
   }
 });
 

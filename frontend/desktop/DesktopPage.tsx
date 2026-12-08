@@ -128,13 +128,14 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const codexRelevant = Boolean(remoteEnabled && (s.selected.codex.length > 0 || (host?.config.codexProjectIds?.length ?? 0) > 0 || codexWriteWanted));
   const codexBridgeBroken = Boolean(host?.agents.codex?.detail && /^Codex (?:续聊不可用|写入已断开)/.test(host.agents.codex.detail));
   const codexNeedsReconnect = Boolean(remoteEnabled && mode?.status === 'enabled' && (s.codexReconnectRequired || (online && codexAuthorized && codexBridgeBroken)));
+  const windowsCodexNeedsReconnect = win && codexNeedsReconnect;
   const codexDirectReady = Boolean(mode?.status === 'enabled' && !s.codexReconnectRequired && !codexBridgeBroken);
   const codexWritePending = Boolean(online && codexAuthorized && !codexDirectReady && !s.codexModeReading && mode);
   useEffect(() => {
     if (codexBridgeBroken && !prevCodexBroken.current) void client.readCodexSharedMode();
     prevCodexBroken.current = codexBridgeBroken;
   }, [codexBridgeBroken, client]);
-  const modeLabel = switching ? '正在接入…' : s.codexModeReading || !mode ? '检测中…'
+  const modeLabel = switching ? '正在接入…' : s.codexModeReading || !mode ? '检测中…' : windowsCodexNeedsReconnect ? 'App 待重连'
     : ({ enabled: 'App 已接入', disabled: 'App 直连未启用', stopped: 'App 未运行', unknown: '状态未知' } as const)[mode.status];
   const modeError = Boolean(s.codexModeError || mode?.status === 'unknown');
   const remoteStatus = s.codexRemoteError || (s.codexRemoteSaving ? '正在保存并应用远程授权…' : !host ? '正在读取已保存的远程授权…'
@@ -282,8 +283,11 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-enabled': { checked: remoteEnabled, disabled: !s.ready || configuring, 'aria-busy': s.codexRemoteSaving, onChange: e => void client.setCodexRemoteEnabled(e.target.checked) },
     'codex-remote-label': { className: 'status-pill ' + (s.codexRemoteSaving ? 'connecting' : remoteEnabled ? 'online' : '') },
     'codex-remote-status': { className: s.codexRemoteError ? 'error' : 'panel-card-note', role: s.codexRemoteError ? 'alert' : 'status' },
-    'codex-connect-backend': { disabled: !s.ready || configuring || s.codexModeReading || !mode || mode.status === 'unknown' || mode.status === 'enabled', 'aria-busy': switching, onClick: () => void client.connectCodexBackend() },
-    'codex-mode-label': { className: 'status-pill ' + (switching || s.codexModeReading ? 'connecting' : mode?.status === 'enabled' ? 'online' : mode?.status === 'unknown' ? 'error' : '') },
+    'codex-connect-backend': {
+      disabled: !s.ready || configuring || s.codexModeReading || !mode || mode.status === 'unknown' || (mode.status === 'enabled' && !windowsCodexNeedsReconnect),
+      'aria-busy': switching || s.connecting, onClick: () => void (windowsCodexNeedsReconnect ? client.connect() : client.connectCodexBackend()),
+    },
+    'codex-mode-label': { className: 'status-pill ' + (switching || s.codexModeReading ? 'connecting' : windowsCodexNeedsReconnect ? 'warning' : mode?.status === 'enabled' ? 'online' : mode?.status === 'unknown' ? 'error' : '') },
     'codex-mode-status': { className: modeError ? 'error' : 'panel-card-note', role: modeError ? 'alert' : 'status' },
     'codex-write': { checked: s.codexWriteEnabled, disabled: configuring, onChange: e => client.store.setState({ codexWriteEnabled: e.target.checked }) },
     'session-write': { checked: s.sessions, disabled: !s.sessionReady || s.sessionSaving, onChange: e => void client.setSessions(e.target.checked) }, 'session-write-note': { className: s.sessionError ? 'error' : '' },
@@ -332,6 +336,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-label': s.codexRemoteSaving ? '保存中…' : !host ? '读取中…' : remoteEnabled ? '已开启' : '已关闭',
     'codex-remote-status': remoteStatus,
     'codex-mode-label': modeLabel,
+    'codex-connect-backend': windowsCodexNeedsReconnect ? '保存并重连' : undefined,
     'codex-mode-note': win ? '首次启用会自动重启 App，必要时强制退出并中断运行中的任务。启用后请保存并重连。App 普通启动后可能需要再次启用。' : undefined,
     'codex-mode-status': switching ? codexProgress : s.codexModeReading ? '正在读取 App 实际后台连接…' : [s.codexModeError, mode?.detail].filter(Boolean).join(' '),
     'overall-pill': overall[0], 'bridge-status': `${term} ` + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: host?.detail || '尚未连接',

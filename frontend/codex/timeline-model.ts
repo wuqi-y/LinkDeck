@@ -406,12 +406,3 @@ export function liveHeader(rows: CodexMessage[], thinking: string | null): LiveH
   }
   return { key: 'between', label: '处理中', icon: null, between: true };
 }
-
-/** The desktop composer prefixes attached files; show them as chips and the request as text. */
-export function splitMentionedFiles(text: string) {
-  if (!text.startsWith('# Files mentioned by the user:')) return { files: [] as { name: string; path: string }[], text };
-  const parts = text.split(/## My request(?: for Codex)?:\n?/);
-  if (parts.length < 2) return { files: [], text };
-  const files = [...parts[0].matchAll(/^## (.+?): (\/.+?)(?: \(lines? [^)]*\))?$/gm)].map(m => ({ name: m[1], path: m[2] }));
-  return { files, text: parts.at(-1)!.trim() };
-}

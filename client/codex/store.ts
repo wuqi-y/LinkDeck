@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, access, readdir, readFile, open, realpath } from 'node:fs/promises';
-import { join, basename, resolve, isAbsolute, relative, sep } from 'node:path';
+import { join, basename, resolve, isAbsolute, relative, sep, toNamespacedPath } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { UUID } from '../../shared/agy.ts';
@@ -11,12 +11,28 @@ import { readJsonlPage, samePath } from '../storage/jsonl.ts';
 import { codexRow } from './transcript.ts';
 import { object } from '../../shared/agents.ts';
 import { codexThreadTitle } from '../../shared/codex.ts';
+import { codexPathKey, sameCodexPath } from './paths.ts';
 
 export const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
 export interface CodexProject { id: string; name: string; root: string; appProjectId: string }
 export interface CodexThread { id: string; title: string; cwd: string; rollout: string; updatedAt: number; historyMode: 'legacy' | 'paginated' }
 const projectId = (root: string) => 'codex.' + createHash('sha256').update(root).digest('hex');
 const REQUIRED = ['id', 'cwd', 'title', 'rollout_path', 'updated_at', 'archived'];
+
+export function codexProjectForCwd(projects: CodexProject[], cwd: string) {
+  const exact = projects.find(project => project.root === cwd);
+  if (exact || process.platform !== 'win32') return exact;
+  // Resolve against all App projects before checking the sharing selection.
+  const matches = projects.filter(project => sameCodexPath(project.root, cwd));
+  if (matches.length === 1) return matches[0];
+}
+
+function threadRootFilter(db: DatabaseSync, roots: string[]) {
+  const windows = process.platform === 'win32';
+  if (windows) db.function('codex_path_key', { deterministic: true }, cwd => typeof cwd === 'string' ? codexPathKey(cwd) : null);
+  const column = windows ? 'codex_path_key(cwd)' : 'cwd';
+  return { sql: `${column} IN (${roots.map(() => '?').join(',')})`, args: roots.map(root => codexPathKey(root)) };
+}
 
 async function readOnlyDatabase(file: string) {
   const wal = await lstat(file + '-wal').catch(error => { if (errorCode(error) !== 'ENOENT') throw error; return null; });
@@ -69,9 +85,10 @@ async function appUserThreads(home: string, roots: string[]) {
     }
     // The App catalog proves visibility, not which client originally created a
     // chat. Restrict it to local user chats; cwd alone cannot authorize sharing.
+    const filter = threadRootFilter(db, roots);
     const rows = db.prepare(`SELECT thread_id, cwd, project_id FROM local_thread_catalog
       WHERE host_id = 'local' AND source_kind = 'vscode' AND thread_source IN ('user', 'voice_chat')
-      AND missing_candidate = 0 AND cwd IN (${roots.map(() => '?').join(',')})`).all(...roots);
+      AND missing_candidate = 0 AND ${filter.sql}`).all(...filter.args);
     for (const row of rows) {
       if (typeof row.thread_id !== 'string' || !UUID.test(row.thread_id) || typeof row.cwd !== 'string'
         || row.project_id !== null && typeof row.project_id !== 'string') throw new Error('Codex App 会话目录记录无效');
@@ -98,7 +115,7 @@ export async function codexProjects(home = codexHome): Promise<CodexProject[]> {
       if (typeof row.id !== 'string' || typeof row.cwd !== 'string' || !isAbsolute(row.cwd)) throw new Error('Codex App 项目目录无效');
       if (seen.has(row.cwd)) return [];
       seen.add(row.cwd);
-      // Match the database cwd exactly; normalizing here would lose trailing-slash projects.
+      // Keep App roots as written so existing saved sharing IDs stay valid.
       const root = row.cwd;
       return [{ id: projectId(root), name: (typeof row.name === 'string' && row.name.trim() || basename(root) || root).slice(0, 200), root, appProjectId: row.id }];
     });
@@ -106,8 +123,8 @@ export async function codexProjects(home = codexHome): Promise<CodexProject[]> {
 }
 
 export async function codexThreads(home: string, ids: string[]): Promise<CodexThread[]> {
-  const projects = (await codexProjects(home)).filter(project => ids.includes(project.id));
-  const roots = projects.map(p => p.root);
+  const projects = await codexProjects(home);
+  const roots = projects.filter(project => ids.includes(project.id)).map(p => p.root);
   if (!roots.length) return [];
   const stateFile = await readFile(join(home, '.codex-global-state.json'), 'utf8').catch(error => {
     if (errorCode(error) === 'ENOENT') return '{}';
@@ -121,26 +138,27 @@ export async function codexThreads(home: string, ids: string[]): Promise<CodexTh
   const db = await database(home);
   if (!db) return [];
   try {
-    const placeholders = roots.map(() => '?').join(',');
+    const filter = threadRootFilter(db, roots);
     const columns = new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name));
     if (['source', 'originator', 'project_id'].some(name => !columns.has(name))) throw new Error('当前 Codex App 会话来源索引格式不受支持');
     const mode = columns.has('history_mode') ? 'history_mode' : "'legacy'";
     // Newer indexes keep the App's own thread name next to the raw first message.
     const name = columns.has('name') ? 'name' : 'NULL';
     const rows = db.prepare(`SELECT id, ${name} AS name, title, cwd, rollout_path, updated_at, source, originator, project_id, ${mode} AS history_mode FROM threads
-      WHERE archived = 0 AND cwd IN (${placeholders}) AND source IN ('vscode', 'exec')
-      ORDER BY updated_at DESC`).all(...roots);
+      WHERE archived = 0 AND ${filter.sql} AND source IN ('vscode', 'exec')
+      ORDER BY updated_at DESC`).all(...filter.args);
     return rows.flatMap<CodexThread>(row => {
       if (typeof row.id !== 'string' || !UUID.test(row.id) || typeof row.cwd !== 'string' || typeof row.rollout_path !== 'string') return [];
       if (projectless.includes(row.id)) return [];
-      const project = projects.find(p => p.root === row.cwd)!;
-      if (row.project_id !== null && row.project_id !== project.appProjectId) return [];
+      const project = codexProjectForCwd(projects, row.cwd);
+      if (!project || !ids.includes(project.id) || row.project_id !== null && row.project_id !== project.appProjectId) return [];
       const assignment = assignments[row.id] === undefined ? null : object(assignments[row.id]);
       const legacyProject = assignment && typeof assignment.projectId === 'string' ? legacyProjects[assignment.projectId] : undefined;
       const legacyRoots = legacyProject === undefined ? [] : object(legacyProject).rootPaths;
-      const assigned = assignment?.projectKind === 'local' && (assignment.projectId === project.appProjectId || Array.isArray(legacyRoots) && legacyRoots.includes(row.cwd));
+      const assigned = assignment?.projectKind === 'local' && (assignment.projectId === project.appProjectId
+        || Array.isArray(legacyRoots) && legacyRoots.some(root => typeof root === 'string' && codexProjectForCwd(projects, root)?.id === project.id));
       const catalog = appThreads.get(row.id);
-      if (catalog && (catalog.cwd !== row.cwd || catalog.projectId !== null && catalog.projectId !== project.appProjectId)) return [];
+      if (catalog && (codexProjectForCwd(projects, catalog.cwd)?.id !== project.id || catalog.projectId !== null && catalog.projectId !== project.appProjectId)) return [];
       if (assignment && !assigned) return [];
       const appVisible = row.source === 'vscode' && (catalog !== undefined || row.project_id === project.appProjectId);
       const legacyVisible = (row.originator === 'Codex Desktop' || row.originator === null
@@ -150,7 +168,7 @@ export async function codexThreads(home: string, ids: string[]): Promise<CodexTh
       // local user catalog without weakening the legacy membership boundary.
       if (!appVisible && !legacyVisible) return [];
       if (row.history_mode !== 'legacy' && row.history_mode !== 'paginated') throw new Error('当前 Codex 历史格式不受支持');
-      return [{ id: row.id, title: codexThreadTitle(row.name, row.title, row.id), cwd: row.cwd, rollout: row.rollout_path, updatedAt: Number(row.updated_at) * 1000, historyMode: row.history_mode }];
+      return [{ id: row.id, title: codexThreadTitle(row.name, row.title, row.id), cwd: project.root, rollout: row.rollout_path, updatedAt: Number(row.updated_at) * 1000, historyMode: row.history_mode }];
     }).slice(0, 480);
   } finally { db.close(); }
 }
@@ -159,11 +177,12 @@ export async function codexHistory(home: string, thread: CodexThread, args: { be
   if (!UUID.test(thread.id)) throw new Error('Codex 会话 ID 无效');
   // Archived sessions are deliberately excluded. A DB entry cannot authorize an
   // arbitrary file outside sessions, even if it is manually modified locally.
-  const sessions = join(home, 'sessions');
+  const sessions = toNamespacedPath(join(home, 'sessions'));
   if (!basename(thread.rollout).endsWith(thread.id + '.jsonl')) throw new Error('会话记录与会话 ID 不匹配');
-  return readJsonlPage(sessions, resolve(thread.rollout), args, (value, offset) => codexRow(value, offset, thread.historyMode, thread.cwd), metadata => {
+  return readJsonlPage(sessions, toNamespacedPath(resolve(thread.rollout)), args, (value, offset) => codexRow(value, offset, thread.historyMode, thread.cwd), metadata => {
     const record = metadata as { type?: string; payload?: { id?: string; cwd?: string } } | null;
-    if (record?.type !== 'session_meta' || record.payload?.id !== thread.id || record.payload?.cwd !== thread.cwd) throw new Error('会话记录与授权项目不匹配');
+    if (record?.type !== 'session_meta' || record.payload?.id !== thread.id || typeof record.payload.cwd !== 'string'
+      || !sameCodexPath(record.payload.cwd, thread.cwd)) throw new Error('会话记录与授权项目不匹配');
   });
 }
 
@@ -216,7 +235,7 @@ export async function codexRolloutActive(
 ): Promise<boolean> {
   try {
     if (!UUID.test(thread.id) || !basename(thread.rollout).endsWith(thread.id + '.jsonl')) return false;
-    const file = resolve(thread.rollout);
+    const file = toNamespacedPath(resolve(thread.rollout));
     const now = options.now ?? Date.now();
     const staleMs = options.staleMs ?? CODEX_ROLLOUT_STALE_MS;
     const info = await lstat(file);
@@ -228,7 +247,7 @@ export async function codexRolloutActive(
       cache?.set(thread.id, { sig, active: false, mtimeMs: info.mtimeMs });
       return false;
     }
-    const sessions = join(home, 'sessions');
+    const sessions = toNamespacedPath(join(home, 'sessions'));
     const base = await realpath(sessions);
     const target = await realpath(file);
     const rel = relative(resolve(sessions), file);

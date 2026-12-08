@@ -2,12 +2,13 @@ import type { ConversationSummary } from './types.ts';
 import type { ConversationPage } from '../../shared/conversation.ts';
 import { errorCode } from '../../shared/errors.ts';
 import { DatabaseSync } from 'node:sqlite';
-import { access, lstat, readdir, readFile } from 'node:fs/promises';
+import { access, lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { readJsonlPage } from '../storage/jsonl.ts';
+import { readJsonlPage, samePath } from '../storage/jsonl.ts';
+import { readPreview } from '../files/read.ts';
 import { transcriptRow } from './transcript.ts';
-import { UUID } from '../../shared/agy.ts';
+import { AGY_IMAGE_NAME, AGY_IMAGE_PREFIX, UUID } from '../../shared/agy.ts';
 import { configDir } from './paths.ts';
 export { configDir, dataDir } from './paths.ts';
 
@@ -57,7 +58,7 @@ export async function history(base: string, id: string, { before, version }: { b
   if (!UUID.test(id)) throw new Error('会话 ID 无效');
   const file = resolve(base, 'brain', id, '.system_generated/logs/transcript.jsonl');
   try {
-    const page = await readJsonlPage(base, file, { before, version }, transcriptRow);
+    const page = await readJsonlPage(base, file, { before, version }, (row, offset) => transcriptRow(row, offset, id));
     // Preserve the original Antigravity response shape for existing clients.
     return page.unchanged ? { unchanged: true } : page;
   } catch (error) {
@@ -65,5 +66,23 @@ export async function history(base: string, id: string, { before, version }: { b
     // A newly created conversation is indexed before its first transcript exists.
     const pending = 'pending:0:0';
     return version === pending ? { unchanged: true } : { messages: [], before: null, end: 0, version: pending };
+  }
+}
+
+export async function readHistoryImage(base: string, id: string, reference: string, args: { offset?: number; version?: string }) {
+  const name = reference.slice(AGY_IMAGE_PREFIX.length);
+  if (!UUID.test(id) || !reference.startsWith(AGY_IMAGE_PREFIX) || !AGY_IMAGE_NAME.test(name)) throw new Error('会话图片引用无效');
+  // A web request can only name a generated image inside the selected chat.
+  // Compare the canonical target so junctions and symlinks cannot widen that scope.
+  const path = join(await realpath(base), 'brain', id, '.user_uploaded', name);
+  try {
+    const target = await realpath(path);
+    if (!samePath(path, target)) throw new Error('会话图片路径异常');
+    const image = await readPreview(target, args);
+    if (!image.size) throw new Error('本机会话图片内容为空');
+    return { ...image, path: reference };
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') throw new Error('本机会话图片文件已不存在', { cause: error });
+    throw error;
   }
 }
