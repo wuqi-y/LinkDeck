@@ -1,6 +1,6 @@
 # LinkDeck 更新与 R2 发布
 
-更新源为 `https://updates.example.org/`，存储桶为 `linkdeck`。客户端无需令牌，更新不经过业务 Server。GitHub 仅用于项目链接及可选的 CI 构建，不再发布第二套 Release。
+更新源为 `https://updates.example.org/`，存储桶为 `linkdeck`。客户端无需令牌，更新不经过业务 Server。GitHub Release 记录版本说明及当前版本的 R2 下载链接，安装包仅上传 R2；发布 Release 不触发 GitHub Actions 打包。
 
 ## 一次性配置
 
