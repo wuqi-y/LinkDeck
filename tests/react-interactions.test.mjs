@@ -406,8 +406,14 @@ test('React Router switches all Web surfaces and releases inactive connections a
   dom.document.querySelector('link[href="/agy.css"]').dispatchEvent(new Event('load'));
   assert.equal(dom.document.documentElement.dataset.styling, 'pending');
   dom.document.querySelector('link[href="/file-viewer.css"]').dispatchEvent(new Event('error'));
-  assert.equal(dom.document.documentElement.dataset.styling, undefined);
+  assert.equal(dom.document.documentElement.dataset.styling, 'failed');
+  assert.equal(dom.document.getElementById('root').inert, true);
   await dom.act(async () => go('/codex')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('[aria-label="工作区导航"]')); assert.ok(dom.document.querySelector('link[href="/codex.css"]')); assert.equal(dom.document.querySelector('link[href="/agy.css"]'), null);
+  assert.equal(dom.document.documentElement.dataset.styling, 'pending');
+  dom.document.querySelector('link[href="/codex.css"]').dispatchEvent(new Event('load'));
+  dom.document.querySelector('link[href="/file-viewer.css"]').dispatchEvent(new Event('load'));
+  assert.equal(dom.document.documentElement.dataset.styling, undefined);
+  assert.equal(dom.document.getElementById('root').inert, false);
   await dom.act(async () => go('/agents')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/codex.css"]'));
   // The workspace switcher links change routes in place; the relay connection is reused.
   await dom.act(async () => go('/terminal'));
@@ -421,6 +427,7 @@ test('React Router switches all Web surfaces and releases inactive connections a
   external.remove();
   await dom.act(async () => dom.root.render(null)); assert.equal(opened, closed); assert.equal(dom.document.querySelector('link[rel="stylesheet"]'), null);
   assert.equal(dom.document.documentElement.dataset.styling, undefined);
+  assert.equal(dom.document.getElementById('root').inert, false);
 });
 
 test('overview surfaces Codex direct-connect notice, reflects accurate status, and jumps to enable or reconnect', async t => {

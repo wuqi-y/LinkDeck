@@ -99,7 +99,13 @@ export function WorkspaceRoutes() {
       link.addEventListener('error', failed, { once: true });
       document.head.append(link); return link;
     });
-    return () => { active = false; links.forEach(link => link.remove()); };
+    return () => {
+      active = false;
+      links.forEach(link => link.remove());
+      // These document-wide flags must not hide or disable the next mounted view.
+      delete root.dataset.styling;
+      if (app) app.inert = false;
+    };
   }, [styleGroup]);
   useLayoutEffect(() => {
     document.title = path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
