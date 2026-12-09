@@ -8,26 +8,36 @@ import { readLocalFile, readGitSummary } from '../files/read.ts';
 import { CODEX_IMAGE_PREFIX, codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { CodexControl, mergeUserInputRows } from './control.ts';
+import type { AgentStatus } from '../agents/manager.ts';
 import type { RpcFactory } from './rpc.ts';
 import { uploads, type UploadStore } from '../files/upload.ts';
 import { CodexClipboardImages } from './clipboard-images.ts';
 
+const CATALOG_POLL_MS = 4000;
 export const CODEX_READ_ONLY = 'Codex 桌面历史 · 仅查看；启用 App 直连并在 Client 允许远程操作后可继续会话';
 export class CodexHost implements AgentHost {
   private closed = false;
   private timer?: ReturnType<typeof setTimeout>;
   private items = new Map<string, AgentItem>();
   private control?: CodexControl;
+  private createControl?: () => CodexControl;
+  private retryAt = 0;
+  private retryDelay = CATALOG_POLL_MS;
   private refreshing?: Promise<void>;
   private gitCache = new Map<string, { at: number; value: CodexGitSummary | null }>();
   private rolloutCache = new Map<string, RolloutProbeEntry>();
   private userInputCache = new Map<string, RolloutUserInputCacheEntry>();
   private savedThreads = new Map<string, CodexThread>();
   private clipboardImages = new CodexClipboardImages();
-  constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: (detail: string) => void,
+  constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: AgentStatus,
     private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
     const config = codexAccess(access);
-    if (config.codexWriteEnabled) this.control = new CodexControl(home, ids, () => this.disconnected(), factory, (threadId, runStatus) => this.updateRunStatus(threadId, runStatus));
+    if (config.codexWriteEnabled) {
+      // A replacement transport must respect sessions explicitly released by this host.
+      const released = new Set<string>(), created = new Set<string>();
+      this.createControl = () => new CodexControl(home, ids, () => this.disconnected(), factory,
+        (threadId, runStatus) => this.updateRunStatus(threadId, runStatus), released, created);
+    }
   }
   private updateRunStatus(threadId: string, status: string) {
     if (this.closed) return;
@@ -36,7 +46,7 @@ export class CodexHost implements AgentHost {
     item.runStatus = status;
     this.publish({ type: 'agent-catalog', items: [...this.items.values()], detail: (this.control?.detail || CODEX_READ_ONLY).slice(0, 800) });
   }
-  async start() { await this.control?.start(); if (!this.closed) await this.poll(); }
+  async start() { await this.poll(); }
   private disconnected() {
     if (this.closed) return;
     // Revoke write capabilities immediately; do not wait for the next catalog poll.
@@ -45,15 +55,26 @@ export class CodexHost implements AgentHost {
       item.runStatus = 'disconnected';
     }
     this.publish({ type: 'agent-catalog', items: [...this.items.values()], detail: (this.control?.detail || CODEX_READ_ONLY).slice(0, 800) });
-    this.status(this.control?.detail || CODEX_READ_ONLY);
+    this.status(this.control?.detail || CODEX_READ_ONLY, [], 'recovering');
+    this.retryAt = Date.now() + this.retryDelay;
   }
   async poll() {
     clearTimeout(this.timer);
-    await this.refresh();
-    if (!this.closed) this.timer = setTimeout(() => void this.poll(), 4000);
-  }
-  private async refresh() {
-    await this.withCatalog(() => this.refreshCatalog());
+    await this.withCatalog(async () => {
+      if (this.createControl && !this.control?.ready && Date.now() >= this.retryAt) {
+        this.control?.close();
+        this.control = this.createControl();
+        await this.control.start();
+        if (this.closed) return;
+        if (this.control.ready) this.retryDelay = CATALOG_POLL_MS;
+        else {
+          this.retryAt = Date.now() + this.retryDelay;
+          this.retryDelay = Math.min(30_000, this.retryDelay * 2);
+        }
+      }
+      await this.refreshCatalog();
+    });
+    if (!this.closed) this.timer = setTimeout(() => void this.poll(), CATALOG_POLL_MS);
   }
   private async withCatalog(action: () => Promise<void>) {
     if (this.closed) return;
@@ -105,13 +126,13 @@ export class CodexHost implements AgentHost {
       this.items = new Map(items.map(item => [item.id, item]));
       const detail = this.control?.detail || CODEX_READ_ONLY;
       this.publish({ type: 'agent-catalog', items, detail: detail.slice(0, 800) });
-      this.status(detail);
+      this.status(detail, [], this.control ? this.control.ready ? 'writable' : 'recovering' : 'readable');
     } catch (error) {
       if (this.closed) return;
       this.items.clear();
       const detail = '读取 Codex 会话失败：' + errorMessage(error);
       this.publish({ type: 'agent-catalog', items: [], detail: detail.slice(0, 800) });
-      this.status(detail);
+      this.status(detail, [], 'recovering');
     }
   }
   async handle(call: AgentCall) {

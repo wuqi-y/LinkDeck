@@ -2,7 +2,7 @@ import { pluginReports } from '../shared/plugin-reports.ts';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { ITerm2Status, TerminalSession } from '../shared/terminal.ts';
 import type { ConnectionAgents } from './agents/registry.ts';
-import type { AgentDefinition } from './agents/manager.ts';
+import type { AgentDefinition, AgentHealth } from './agents/manager.ts';
 import type { AgentCall } from '../shared/agents.ts';
 import type { Verifier } from '../shared/device-auth.ts';
 import { BrowserHost } from './browser/host.ts';
@@ -17,7 +17,7 @@ export interface BridgeCommand { command: string; args: string[]; cwd: string }
 export interface ConnectionState {
   relay: string; bridge: string; detail: string; sessions: TerminalSession[];
   iterm2?: ITerm2Status;
-  pluginReports: import('./agy/plugins.ts').PluginReport[]; agents: Record<string, { detail: string; reports: unknown[] }>;
+  pluginReports: import('./agy/plugins.ts').PluginReport[]; agents: Record<string, { detail: string; reports: unknown[]; health?: AgentHealth }>;
   reconnecting: boolean; agyDetail?: string;
   /** Browsers using this device right now, as reported by the Server. */
   webs: RemoteWeb[];
@@ -50,6 +50,13 @@ import { AgentManager } from './agents/manager.ts';
 import type { HostMessage, HostedTerminal } from './terminal/hosted.ts';
 import { agentDefinitions } from './agents/registry.ts';
 
+const REGISTRATION_TIMEOUT_MS = 10_000;
+const ITERM_CATALOG_TIMEOUT_MS = 60_000;
+
+function retryDelay(attempt: number) {
+  return Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
+}
+
 export class Connection extends EventEmitter {
   readonly root: string;
   private identity: () => HelloIdentity;
@@ -62,6 +69,9 @@ export class Connection extends EventEmitter {
   private config!: ConnectionConfig & { url: string };
   private socket: WebSocket | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
+  private itermRetry = 0;
+  private itermTimer?: ReturnType<typeof setTimeout>;
+  private itermWatchdog?: ReturnType<typeof setTimeout>;
   private itermSessions: TerminalSession[] = [];
   private agents: AgentManager<ConnectionAgents> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -218,16 +228,19 @@ export class Connection extends EventEmitter {
       handshakeTimeout: 10_000, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false,
     });
     this.socket = socket;
-    let alive = true;
+    let alive = true, registered = false, failure = '';
+    let registration: ReturnType<typeof setTimeout> | undefined;
     const heartbeat = setInterval(() => {
       if (socket.readyState !== WebSocket.OPEN) return;
-      if (!alive) { socket.terminate(); return; }
+      if (!alive) { failure = '中转心跳超时'; socket.terminate(); return; }
       alive = false;
       socket.ping();
     }, 20_000);
     socket.on('pong', () => { alive = true; });
     socket.on('open', () => {
       if (generation !== this.generation) return;
+      // A responding WebSocket can still be stuck waiting for application registration.
+      registration = setTimeout(() => { failure = '中转注册超时'; socket.terminate(); }, REGISTRATION_TIMEOUT_MS);
       const { deviceId, secret, verifier } = this.identity();
       // The block list travels with hello so blocked browsers never get in while it is on its way.
       this.send({ type: 'hello', deviceId, name: this.config.name, secret, verifier, blocklist: this.blocklist() });
@@ -237,6 +250,9 @@ export class Connection extends EventEmitter {
       try {
         const message = parseMessage(raw.toString());
         if (message.type === 'registered') {
+          if (registered) throw new Error('Server 重复确认注册');
+          clearTimeout(registration);
+          registered = true;
           this.retry = 0;
           this.update({ relay: 'online', reconnecting: false, detail: 'Server 已连接' });
           this.browserSupported = message.browser === true;
@@ -244,9 +260,13 @@ export class Connection extends EventEmitter {
           if (this.browserSupported) this.send({ type: 'browser-catalog', chrome: this.browser.state });
           this.requestSiteChannel();
           this.startBridge(message.macTerminal === true);
-          const manager = new AgentManager(this.agentDefinitions, msg => this.send(msg), (id, detail, reports) => {
+          const manager = new AgentManager(this.agentDefinitions, msg => this.send(msg), (id, detail, reports, health) => {
             if (this.agents !== manager || generation !== this.generation) return;
-            this.update({ agents: { ...this.state.agents, [id]: { detail, reports } },
+            const previous = this.state.agents[id]?.health;
+            if (health === 'recovering' && (previous === 'readable' || previous === 'writable')) {
+              this.emit('interrupted', this.agentDefinitions.find(def => def.id === id)?.name ?? id);
+            }
+            this.update({ agents: { ...this.state.agents, [id]: { detail, reports, health } },
               ...(id === 'agy' && { agyDetail: detail, pluginReports: pluginReports(reports) }) });
           });
           this.agents = manager;
@@ -302,10 +322,12 @@ export class Connection extends EventEmitter {
         socket.close(1008, '协议错误');
       }
     });
-    socket.on('error', error => { if (generation === this.generation) this.update({ detail: `连接失败：${errorMessage(error)}` }); });
+    socket.on('error', error => { failure = `连接失败：${errorMessage(error)}`; });
     socket.on('close', (code, reason) => {
       clearInterval(heartbeat);
+      clearTimeout(registration);
       if (generation !== this.generation) return;
+      if (registered) this.emit('interrupted', '中转服务');
       this.stopBrowserRelay();
       this.stopAgents();
       this.stopBridge();
@@ -329,8 +351,8 @@ export class Connection extends EventEmitter {
         return;
       }
       if (this.running) {
-        const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.retry++, 5));
-        this.update({ reconnecting: true, detail: `${this.state.detail}；${delay / 1000} 秒后重连` });
+        const delay = retryDelay(this.retry++);
+        this.update({ reconnecting: true, detail: `${failure || reason.toString() || '中转连接已断开'}；${delay / 1000} 秒后自动重连` });
         this.timer = setTimeout(() => this.connect(), delay);
       }
     });
@@ -371,9 +393,15 @@ export class Connection extends EventEmitter {
     }
   }
 
-  private failITerm2(detail: string) {
+  private failITerm2(detail: string, retry = true) {
+    if (this.state.iterm2?.status === 'ready') this.emit('interrupted', 'iTerm2');
     this.stopITerm2();
     this.publishSessions();
+    if (retry && this.running && this.state.relay === 'online') {
+      const delay = retryDelay(this.itermRetry++);
+      detail = `${detail.slice(0, 900)}；${delay / 1000} 秒后自动重连`;
+      this.itermTimer = setTimeout(() => this.startITerm2(), delay);
+    }
     this.setITerm2({ status: 'error', detail: detail.slice(0, 1000) });
   }
 
@@ -386,8 +414,14 @@ export class Connection extends EventEmitter {
     const child = spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
     this.child = child;
     let buffer = '', diagnostic = '';
-    const fail = (detail: string) => {
-      if (this.child === child) this.failITerm2(detail);
+    let ready = false;
+    const fail = (detail: string, retry = ready) => {
+      if (this.child === child) this.failITerm2(detail, retry);
+    };
+    // Only a completed iTerm2 catalog poll proves that the SDK is responsive.
+    const armWatchdog = () => {
+      clearTimeout(this.itermWatchdog);
+      this.itermWatchdog = setTimeout(() => fail('iTerm2 会话巡检超时'), ITERM_CATALOG_TIMEOUT_MS);
     };
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-3000); });
@@ -408,8 +442,14 @@ export class Connection extends EventEmitter {
               this.itermSessions = [];
               this.publishSessions();
             }
+            ready = iterm2.status === 'ready';
+            if (ready) armWatchdog();
             this.setITerm2(iterm2);
+          } else if (message.type === 'catalog-heartbeat') {
+            if (ready) armWatchdog();
           } else if (message.type === 'sessions') {
+            this.itermRetry = 0;
+            if (ready) armWatchdog();
             this.itermSessions = validateSessions(message.sessions);
             this.publishSessions();
           } else this.send(message);
@@ -418,7 +458,7 @@ export class Connection extends EventEmitter {
     });
     child.stdin.on('error', error => fail(`iTerm2 输入通道断开：${errorMessage(error)}`));
     child.on('error', error => fail(`无法启动本机桥接：${errorMessage(error)}。${this.packagedBridge ? '请重新安装 LinkDeck' : '请运行 pnpm run setup'}`));
-    child.on('exit', code => fail(`iTerm2 连接结束（${code ?? 'signal'}）。请确认 iTerm2 已运行、Python API 已开启并允许授权。${diagnostic.slice(-350)}`));
+    child.on('exit', code => fail(`iTerm2 连接结束（${code ?? 'signal'}）。请确认 iTerm2 已运行、Python API 已开启并允许授权。${diagnostic.slice(-350)}`, ready || code === 75));
   }
 
   retryBridge() {
@@ -428,12 +468,15 @@ export class Connection extends EventEmitter {
       this.publishSessions();
       return;
     }
+    this.itermRetry = 0;
     this.stopITerm2();
     this.publishSessions();
     this.startITerm2();
   }
 
   private stopITerm2() {
+    clearTimeout(this.itermTimer);
+    clearTimeout(this.itermWatchdog);
     this.itermSessions = [];
     const child = this.child;
     this.child = null;
@@ -445,6 +488,7 @@ export class Connection extends EventEmitter {
   }
 
   stopBridge() {
+    this.itermRetry = 0;
     if (this.terminalsOnline) {
       this.terminalsOnline = false;
       this.terminals?.watch([]);

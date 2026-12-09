@@ -1,6 +1,7 @@
 import type { PreviewFile, Report } from './types.ts';
 import type { PreviewFormat } from '../../shared/file-types.ts';
 import { previewFormat } from '../../shared/file-types.ts';
+import { mountImageZoom } from '../ui/image-zoom.ts';
 
 export function previewText(bytes: Uint8Array) {
   if (bytes.includes(0)) throw new Error('文件不是 UTF-8 文本，无法显示');
@@ -8,7 +9,7 @@ export function previewText(bytes: Uint8Array) {
   catch (error) { throw new Error('文件不是 UTF-8 文本，无法显示', { cause: error }); }
 }
 
-function mediaPreview(body: HTMLElement, value: PreviewFile, format: PreviewFormat, signal: AbortSignal, report: Report) {
+function mediaPreview(body: HTMLElement, value: PreviewFile, format: PreviewFormat, signal: AbortSignal, report: Report, onDismiss?: () => void) {
   const node = document.createElement(format.kind === 'image' ? 'img' : format.kind) as HTMLImageElement | HTMLMediaElement;
   const url = URL.createObjectURL(new Blob([value.bytes], { type: format.mime }));
   signal.addEventListener('abort', () => {
@@ -19,11 +20,20 @@ function mediaPreview(body: HTMLElement, value: PreviewFile, format: PreviewForm
     URL.revokeObjectURL(url);
   }, { once: true });
   node.className = 'file-preview-media';
-  if (format.kind === 'image') (node as HTMLImageElement).alt = value.path.split('/').pop()!;
-  else { (node as HTMLMediaElement).controls = true; (node as HTMLMediaElement).preload = 'metadata'; }
+  if (format.kind === 'image') {
+    (node as HTMLImageElement).alt = value.path.split('/').pop()!;
+    (node as HTMLImageElement).draggable = false;
+  } else {
+    (node as HTMLMediaElement).controls = true;
+    (node as HTMLMediaElement).preload = 'metadata';
+  }
   node.onerror = () => { if (!signal.aborted) report('文件解码失败：文件已损坏或浏览器不支持此媒体编码'); };
   node.src = url;
-  body.replaceChildren(node);
+  if (format.kind === 'image') {
+    mountImageZoom(body, node as HTMLImageElement, { signal, onDismiss });
+  } else {
+    body.replaceChildren(node);
+  }
 }
 
 export function parseTable(text: string, delimiter: string) {
@@ -98,11 +108,11 @@ function htmlPreview(body: HTMLElement, text: string, signal: AbortSignal, repor
   body.replaceChildren(frame);
 }
 
-export async function mountPreview(body: HTMLElement, value: PreviewFile, signal: AbortSignal, report: Report) {
+export async function mountPreview(body: HTMLElement, value: PreviewFile, signal: AbortSignal, report: Report, onDismiss?: () => void) {
   signal.throwIfAborted();
   const format = previewFormat(value.path);
   if (!format) throw new Error('此格式暂不支持预览');
-  if (['image', 'video', 'audio'].includes(format.kind)) return mediaPreview(body, value, format, signal, report);
+  if (['image', 'video', 'audio'].includes(format.kind)) return mediaPreview(body, value, format, signal, report, onDismiss);
   if (format.kind === 'pdf') {
     const { mountPdf } = await import('./agy-pdf-preview.ts');
     signal.throwIfAborted();

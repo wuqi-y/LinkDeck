@@ -287,6 +287,7 @@ test('writable host publishes project creation and loaded chats, scopes files, a
           calls.push({ method, params });
           if (method === 'thread/loaded/list') return { data: [...metadata.keys()], nextCursor: null };
           if (method === 'thread/read' || method === 'thread/resume') return { thread: metadata.get(params.threadId) };
+          if (method === 'thread/unsubscribe') return { status: 'unsubscribed' };
           if (method === 'thread/start') { const thread = { ...metadata.get(a), id: createdId }; metadata.set(createdId, thread); return { thread }; }
           if (method === 'thread/turns/list' || method === 'thread/items/list') return { data: [], nextCursor: null };
           if (method === 'turn/start') return { turn: { id: 'turn', status: 'inProgress' } };
@@ -304,11 +305,35 @@ test('writable host publishes project creation and loaded chats, scopes files, a
   assert.equal(calls.find(c => c.method === 'thread/start').params.cwd, root);
   await host.handle({ requestId: 'file', sessionId: createdId, op: 'file', args: { path: 'new.txt' } });
   assert.equal(events.find(e => e.requestId === 'file').value.content, 'project file');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const previous = callbacks;
   callbacks.disconnected(new Error('network lost'));
   assert.ok(catalog().every(item => !item.writable));
   const count = calls.length;
   await host.handle({ requestId: 'stale', sessionId: a, op: 'message', args: { text: 'no' } });
   assert.match(events.find(e => e.requestId === 'stale').error, /无法投递/); assert.equal(calls.length, count);
+  await host.poll();
+  assert.equal(callbacks, previous);
+  t.mock.timers.tick(4000);
+  await host.poll();
+  assert.notEqual(callbacks, previous);
+  assert.equal(catalog().find(i => i.id === a).writable, true);
+  assert.equal(catalog().find(i => i.id === createdId).writable, true);
+  assert.equal(calls.filter(c => c.method === 'turn/start').length, 1);
+  previous.disconnected(new Error('stale callback'));
+  assert.equal(catalog().find(i => i.id === a).writable, true);
+  // The desktop can keep a thread loaded after the Web releases its subscription.
+  await host.handle({ requestId: 'release', sessionId: a, op: 'release', args: {} });
+  assert.equal(events.find(e => e.requestId === 'release').value.released, true);
+  callbacks.disconnected(new Error('second loss'));
+  t.mock.timers.tick(4000);
+  await host.poll();
+  assert.equal(catalog().find(i => i.id === a).writable, false);
+  const current = callbacks;
+  host.close();
+  t.mock.timers.tick(60_000);
+  await host.poll();
+  assert.equal(callbacks, current);
 });
 
 test('project choices come only from App projects, including empty projects, with App names', async t => {

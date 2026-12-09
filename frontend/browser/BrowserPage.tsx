@@ -1,3 +1,4 @@
+// 远程浏览器为实验性功能，因交互体验不佳，暂不开放入口。
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useStore } from 'zustand';
 import { browserUrl, type BrowserTab } from '../../shared/browser.ts';

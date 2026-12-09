@@ -16,6 +16,7 @@ import type {
   CodexStatusReport,
 } from '../../shared/codex.ts';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
+import type { Workspace } from '../state/workspace.ts';
 import { ErrorNotice } from '../components/ErrorNotice.tsx';
 import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -42,6 +43,28 @@ const statuses: Record<string, string> = {
 };
 
 const empty: CodexActivity = { messages: [], cursor: null, runStatus: '', turnId: null, requests: [], notice: '' };
+const deviceModelsCache = new WeakMap<Workspace, Map<string, { models: CodexModelInfo[]; defaultModel: string }>>();
+const sessionModelCache = new WeakMap<Workspace, Map<string, ModelChoice>>();
+
+function getCachedDeviceModels(workspace: Workspace, deviceId: string) {
+  return deviceModelsCache.get(workspace)?.get(deviceId);
+}
+
+function setCachedDeviceModels(workspace: Workspace, deviceId: string, entry: { models: CodexModelInfo[]; defaultModel: string }) {
+  let map = deviceModelsCache.get(workspace);
+  if (!map) { map = new Map(); deviceModelsCache.set(workspace, map); }
+  map.set(deviceId, entry);
+}
+
+function getCachedSessionModel(workspace: Workspace, key: string) {
+  return sessionModelCache.get(workspace)?.get(key);
+}
+
+function setCachedSessionModel(workspace: Workspace, key: string, choice: ModelChoice) {
+  let map = sessionModelCache.get(workspace);
+  if (!map) { map = new Map(); sessionModelCache.set(workspace, map); }
+  map.set(key, choice);
+}
 
 function mergeRows(previous: CodexMessage[], next: CodexMessage[], older: boolean) {
   if (older) {
@@ -103,6 +126,7 @@ function CommandInfoCard({ panel, onClose }: { panel: CommandPanelState; onClose
 export function CodexSession({
   item,
   attached,
+  opening = false,
   deviceId,
   sessionId,
   preserveScroll,
@@ -115,6 +139,7 @@ export function CodexSession({
 }: {
   item?: AgentItem;
   attached: boolean;
+  opening?: boolean;
   deviceId: string;
   sessionId: string;
   preserveScroll?: () => void;
@@ -134,14 +159,16 @@ export function CodexSession({
   const busy = useWorkspaceState(s => s.busy);
   const devices = useWorkspaceState(s => s.devices);
   const seed = location.state as { draft?: string; error?: string } | null;
+  const sessionKey = `${deviceId}/${sessionId}`;
+  const cachedModels = getCachedDeviceModels(workspace, deviceId);
   const [draft, setDraft] = useState(seed?.draft || '');
   const [error, setError] = useState(seed?.error || '');
   const [readError, setReadError] = useState('');
   const [pending, setPending] = useState(false);
   const [reading, setReading] = useState(false);
   const [activity, setActivity] = useState<CodexActivity>(empty);
-  const [models, setModels] = useState<CodexModelInfo[]>([]);
-  const [defaultModel, setDefaultModel] = useState('');
+  const [models, setModels] = useState<CodexModelInfo[]>(() => cachedModels?.models ?? []);
+  const [defaultModel, setDefaultModel] = useState(() => cachedModels?.defaultModel ?? '');
   // An explicit pick in this view. Without one, an existing chat shows its own
   // settings and a new chat starts from the last pick saved for this device.
   const [choice, setChoice] = useState<ModelChoice | null>(null);
@@ -208,8 +235,10 @@ export function CodexSession({
       .then(result => {
         if (!active || !mounted.current) return;
         const list = Array.isArray(result?.models) ? result.models : [];
+        const resolvedDefault = result?.defaultModel || list.find(m => m.isDefault)?.model || list[0]?.model || '';
         setModels(list);
-        setDefaultModel(result?.defaultModel || list.find(m => m.isDefault)?.model || list[0]?.model || '');
+        setDefaultModel(resolvedDefault);
+        if (list.length) setCachedDeviceModels(workspace, deviceId, { models: list, defaultModel: resolvedDefault });
       })
       .catch(() => {});
     return () => {
@@ -218,15 +247,19 @@ export function CodexSession({
   }, [attached, canModels, sessionId, workspace]);
 
   const creatingChat = item?.kind === 'project';
+  const cachedSessionModel = !creatingChat ? getCachedSessionModel(workspace, sessionKey) : undefined;
+  const awaitingSessionModel = !creatingChat && canRead && activity === empty && !readError && !cachedSessionModel;
   const shown = useMemo<ModelChoice>(() => {
     const explicit = validChoice(models, choice);
     if (explicit) return explicit;
     if (!creatingChat && activity.model) return { model: activity.model, effort: activity.reasoningEffort || '' };
+    if (cachedSessionModel) return cachedSessionModel;
+    if (awaitingSessionModel) return { model: '', effort: '' };
     const saved = validChoice(models, readModelChoice(deviceId));
     if (saved) return saved;
     const fallback = models.find(m => m.model === defaultModel) || models[0];
     return fallback ? { model: fallback.model, effort: fallback.defaultReasoningEffort } : { model: '', effort: '' };
-  }, [models, choice, creatingChat, activity.model, activity.reasoningEffort, deviceId, defaultModel]);
+  }, [models, choice, creatingChat, activity.model, activity.reasoningEffort, cachedSessionModel, awaitingSessionModel, deviceId, defaultModel]);
   // New chats always state the shown model; existing chats only override on an explicit pick.
   const sendChoice = creatingChat ? shown : validChoice(models, choice);
   const pick = (next: ModelChoice) => {
@@ -251,6 +284,7 @@ export function CodexSession({
           cursor: previous.messages.length ? previous.cursor : value.cursor,
         };
         setActivity(snapshot.current);
+        if (value.model) setCachedSessionModel(workspace, sessionKey, { model: value.model, effort: value.reasoningEffort || '' });
         setReadError('');
         if (!planModeDirty && value.collaborationMode) setPlanMode(value.collaborationMode === 'plan');
         // Streamed deltas are buffered on the Client; poll briskly while a turn runs.
@@ -371,7 +405,9 @@ export function CodexSession({
     }
   };
 
+  const connecting = Boolean(opening && !attached);
   const writable = Boolean(attached && item?.writable);
+  const displayWritable = Boolean(item?.writable && (attached || connecting));
   const blocked = pending || !writable || (busy && !owned);
   const active = Boolean(activity.turnId);
   const creating = item?.kind === 'project';
@@ -389,7 +425,9 @@ export function CodexSession({
         ? '新会话将在所选项目中运行'
         : '写入未连接，请在 Client 启用远程操作并保存重连'
       : statuses[activity.runStatus || item?.runStatus || ''] || '正在读取状态'
-    : '连接已断开';
+    : connecting
+      ? '正在连接会话…'
+      : '连接已断开';
 
   const modePayload = (override?: CodexCollaborationMode): { collaborationMode?: CodexCollaborationMode } => {
     const mode = override ?? (planMode ? 'plan' : activity.collaborationMode === 'plan' ? 'default' : undefined);
@@ -432,7 +470,7 @@ export function CodexSession({
   }, [devices, deviceId, item?.projectId, item?.project]);
 
   const slashCommands = useMemo<CodexSlashCommand[]>(() => {
-    if (!writable) return [];
+    if (!displayWritable) return [];
     const ops = item?.operations || [];
     const usage = contextUsage(activity.tokenUsage);
     const list: CodexSlashCommand[] = [
@@ -472,7 +510,7 @@ export function CodexSession({
       list.push({ id: 'archive', name: 'archive', label: '/archive', description: '归档当前聊天并返回工作台', icon: 'trash' });
     }
     return list;
-  }, [writable, item?.operations, activity.tokenUsage, planMode, creating, projectItem]);
+  }, [displayWritable, item?.operations, activity.tokenUsage, planMode, creating, projectItem]);
 
   const handleSlashCommand = (cmd: CodexSlashCommand) => {
     setCommandPanel(null);
@@ -584,6 +622,7 @@ export function CodexSession({
         canQueue={canQueue}
         canSend={canSend}
         writable={writable}
+        displayWritable={displayWritable}
         pending={pending}
         busyOther={busy && !owned}
         status={status}
@@ -615,9 +654,13 @@ export function CodexSession({
     <div className="cx-session">
       <ErrorNotice message={readError} />
       <ErrorNotice message={activity.notice} />
+      {canRead && !readError && (connecting || (attached && activity === empty)) && (
+        <div className="cx-empty">
+          <LoadingStatus variant="stage" message={attached ? '正在读取会话内容…' : '正在打开 Codex 会话…'} />
+        </div>
+      )}
       {canRead && attached && (
         <>
-          {activity === empty && !readError && <div className="cx-empty"><LoadingStatus message="正在读取会话内容…" /></div>}
           {activity.cursor && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
           <CodexTranscript rows={activity.messages} activeTurnId={activity.turnId} lastTurn={activity.lastTurn} onOpenFile={onOpenFile} call={workspace.call} />
         </>

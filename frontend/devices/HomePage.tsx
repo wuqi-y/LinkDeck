@@ -5,6 +5,7 @@ import { createChannel, homeEnvironment, refused, type Channel, type ChannelEnvi
 import { vault as defaultVault, type SavedDevice, type Vault } from '../state/devices.ts';
 import { useChannel } from '../ui/lifecycle.ts';
 import { LoadingStatus } from '../components/LoadingStatus.tsx';
+import { ConfirmModal, Modal } from '../components/Modal.tsx';
 import { readPreference, replayAnimation, useTheme, writePreference } from '../ui/preferences.ts';
 import { formatDeviceId, normalizeDeviceId, validatePassword } from '../../shared/device-auth.ts';
 import { errorMessage } from '../../shared/errors.ts';
@@ -12,7 +13,7 @@ import { deviceStatus, type HomeState } from './access.tsx';
 import { verifyDevice } from './verify.ts';
 
 const ITERM2_PATH = '/terminal?source=iterm2';
-const WORKSPACES = [['/terminal', '终端'], [ITERM2_PATH, 'iTerm2'], ['/agy', 'Antigravity'], ['/codex', 'Codex'], ['/browser', '浏览器']] as const;
+const WORKSPACES = [['/terminal', '终端'], [ITERM2_PATH, 'iTerm2'], ['/agy', 'Antigravity'], ['/codex', 'Codex']] as const;
 const LAST_WORKSPACE = 'linkdeck-last-workspace';
 const icon = (path: ReactNode) => <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">{path}</svg>;
 const icons = {
@@ -42,33 +43,59 @@ type Dialog = { mode: 'add' } | { mode: 'edit'; device: SavedDevice };
 interface Confirm { title: string; body: string; action: string; run(): void }
 
 /** Proves a password before it is saved; offline devices are saved and verified when they return. */
-function DeviceDialog({ dialog, vault, env, onClose, onSaved }: { dialog: Dialog; vault: Vault; env: Pick<ChannelEnvironment, 'socket' | 'browser'>; onClose(): void; onSaved(device: SavedDevice, note: string): void }) {
-  const editing = dialog.mode === 'edit' ? dialog.device : null;
-  const [id, setId] = useState(editing ? formatDeviceId(editing.id) : ''), [password, setPassword] = useState(''), [name, setName] = useState('');
+function DeviceDialog({ dialog, vault, env, onClose, onSaved }: { dialog: Dialog | null; vault: Vault; env: Pick<ChannelEnvironment, 'socket' | 'browser'>; onClose(): void; onSaved(device: SavedDevice, note: string): void }) {
+  const open = Boolean(dialog);
+  const lastDialog = useRef<Dialog>({ mode: 'add' });
+  if (dialog) lastDialog.current = dialog;
+  const activeDialog = dialog ?? lastDialog.current;
+  const editing = activeDialog.mode === 'edit' ? activeDialog.device : null;
+  const [id, setId] = useState(''), [password, setPassword] = useState(''), [name, setName] = useState('');
   const [visible, setVisible] = useState(false), [working, setWorking] = useState(false), [error, setError] = useState('');
   const first = useRef<HTMLInputElement>(null);
-  useEffect(() => { first.current?.focus(); }, []);
+  const errorEl = useRef<HTMLParagraphElement>(null);
+
   useEffect(() => {
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && !working) { event.preventDefault(); onClose(); } };
-    document.addEventListener('keydown', key);
-    return () => document.removeEventListener('keydown', key);
-  }, [working, onClose]);
+    if (!dialog) return;
+    setId(dialog.mode === 'edit' ? formatDeviceId(dialog.device.id) : '');
+    setPassword('');
+    setName('');
+    setVisible(false);
+    setWorking(false);
+    setError('');
+    requestAnimationFrame(() => first.current?.focus());
+  }, [dialog]);
+
+  const showError = (msg: string) => {
+    setError(msg);
+    if (errorEl.current) replayAnimation(errorEl.current, 'shake');
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setError('');
     let deviceId: string;
     try { deviceId = normalizeDeviceId(id); validatePassword(password); }
-    catch (failure) { setError(errorMessage(failure)); return; }
+    catch (failure) { showError(errorMessage(failure)); return; }
     setWorking(true);
     try {
       const result = await verifyDevice({ deviceId, password }, env);
-      if (refused(result.status)) { setError(result.reason || '设备密码不正确'); return; }
+      if (refused(result.status)) { showError(result.reason || '设备密码不正确'); return; }
       const device = vault.save({ id: deviceId, password, name: result.name || name, supportsITerm2: result.supportsITerm2 });
       onSaved(device, result.status === 'offline' ? '设备当前离线，已保存。设备上线后即可进入。' : editing ? '密码已更新' : '已添加客户端');
-    } catch (failure) { setError(errorMessage(failure)); }
+    } catch (failure) { showError(errorMessage(failure)); }
     finally { setWorking(false); }
   };
-  return <div className="home-modal" role="presentation" onPointerDown={event => { if (event.target === event.currentTarget && !working) onClose(); }}>
-    <form className="home-dialog" role="dialog" aria-modal="true" aria-labelledby="device-dialog-title" onSubmit={submit}>
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      canDismiss={!working}
+      asForm
+      onSubmit={submit}
+      labelledBy="device-dialog-title"
+      className="home-dialog"
+      backdropClassName="home-modal"
+    >
       <div className="home-dialog-head">
         <h2 id="device-dialog-title">{editing ? '更新设备密码' : '添加客户端'}</h2>
         <button type="button" className="btn-icon btn-ghost" aria-label="关闭" disabled={working} onClick={onClose}>{icons.close}</button>
@@ -86,34 +113,14 @@ function DeviceDialog({ dialog, vault, env, onClose, onSaved }: { dialog: Dialog
       {!editing && <><label htmlFor="device-name-input">备注名称<span className="home-optional">可选，设备上线后显示其本机名称</span></label>
         <input id="device-name-input" type="text" maxLength={120} autoComplete="off" placeholder="例如 公司 Mac" value={name} onChange={event => setName(event.target.value)} /></>}
       <p className="home-privacy">连接后，设备所有者可以在客户端看到这个浏览器的类型、系统、屏幕和 IP 地址，并可以断开或禁止它访问。</p>
-      <p className="error" role="alert" hidden={!error}>{error}</p>
+      <p ref={errorEl} className="error" role="alert" hidden={!error}>{error}</p>
       {working && <LoadingStatus message="正在验证客户端…" className="home-dialog-progress" />}
       <div className="home-dialog-actions">
         <button type="button" className="btn-ghost" disabled={working} onClick={onClose}>取消</button>
         <button type="submit" className="primary" disabled={working} aria-busy={working}>{working ? '正在验证…' : editing ? '验证并保存' : '验证并添加'}</button>
       </div>
-    </form>
-  </div>;
-}
-
-function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose(): void }) {
-  const cancel = useRef<HTMLButtonElement>(null);
-  useEffect(() => { cancel.current?.focus(); }, []);
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } };
-    document.addEventListener('keydown', key);
-    return () => document.removeEventListener('keydown', key);
-  }, [onClose]);
-  return <div className="home-modal" role="presentation" onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="home-dialog home-confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body">
-      <h2 id="confirm-title">{confirm.title}</h2>
-      <p id="confirm-body" className="home-dialog-lead">{confirm.body}</p>
-      <div className="home-dialog-actions">
-        <button ref={cancel} type="button" className="btn-ghost" onClick={onClose}>取消</button>
-        <button type="button" className="danger-button" onClick={() => { confirm.run(); onClose(); }}>{confirm.action}</button>
-      </div>
-    </div>
-  </div>;
+    </Modal>
+  );
 }
 
 export function HomePage({ vault = defaultVault, env = homeEnvironment, channel: supplied }: { vault?: Vault; env?: ChannelEnvironment; channel?: Channel }) {
@@ -125,10 +132,19 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
   const from = (location.state as HomeState | null)?.from;
   const { theme, toggle } = useTheme('#f7f9fb', '#0b0e13');
   const [dialog, setDialog] = useState<Dialog | null>(null), [confirm, setConfirm] = useState<Confirm | null>(null);
-  const [notice, setNotice] = useState((location.state as HomeState | null)?.notice || ''), [toast, setToast] = useState('');
+  const lastConfirm = useRef<Confirm>({ title: '', body: '', action: '', run() {} });
+  if (confirm) lastConfirm.current = confirm;
+  const [notice, setNotice] = useState((location.state as HomeState | null)?.notice || '');
+  const [toast, setToastState] = useState(''), [toastLeaving, setToastLeaving] = useState(false);
+  const setToast = (message: string) => { setToastLeaving(false); setToastState(message); };
   useChannel(channel);
   useEffect(() => { document.title = 'LinkDeck · 我的客户端'; }, []);
-  useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 2600); return () => clearTimeout(timer); }, [toast]);
+  useEffect(() => {
+    if (!toast) return;
+    const fade = setTimeout(() => setToastLeaving(true), 2400);
+    const clear = setTimeout(() => { setToastState(''); setToastLeaving(false); }, 2600);
+    return () => { clearTimeout(fade); clearTimeout(clear); };
+  }, [toast]);
   // Every change to the saved list is proved again on the open socket.
   const known = devices.map(device => `${device.id}:${device.password}`).join(',');
   const first = useRef(true);
@@ -140,7 +156,9 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
     if (status === 'kicked' || status === 'blocked') { channel.refresh(); setToast('正在重新检查'); return; }
     vault.activate(device.id);
     const supportsITerm2 = auth[device.id]?.supportsITerm2 ?? device.supportsITerm2;
-    const destination = path === ITERM2_PATH && !supportsITerm2 ? '/terminal' : path;
+    // Older sessions can still point at the retired browser workspace via storage or history.
+    const unavailable = /^\/browser(?:[/?#]|$)/.test(path) || (path === ITERM2_PATH && !supportsITerm2);
+    const destination = unavailable ? '/terminal' : path;
     if (WORKSPACES.some(([route]) => route === destination)) writePreference(LAST_WORKSPACE, destination);
     navigate(destination);
   };
@@ -221,9 +239,16 @@ export function HomePage({ vault = defaultVault, env = homeEnvironment, channel:
         </ol>
       </section>}
     </main>
-    {dialog && <DeviceDialog dialog={dialog} vault={vault} env={env} onClose={() => setDialog(null)}
-      onSaved={(_device, message) => { setDialog(null); setToast(message); }} />}
-    {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
-    <div className="toast-region" aria-live="polite">{toast && <div className="toast success">{toast}</div>}</div>
+    <DeviceDialog dialog={dialog} vault={vault} env={env} onClose={() => setDialog(null)}
+      onSaved={(_device, message) => { setDialog(null); setToast(message); }} />
+    <ConfirmModal
+      open={Boolean(confirm)}
+      title={lastConfirm.current.title}
+      body={lastConfirm.current.body}
+      confirmLabel={lastConfirm.current.action}
+      onConfirm={lastConfirm.current.run}
+      onClose={() => setConfirm(null)}
+    />
+    <div className="toast-region" aria-live="polite">{toast && <div className={`toast success${toastLeaving ? ' leaving' : ''}`}>{toast}</div>}</div>
   </div>;
 }

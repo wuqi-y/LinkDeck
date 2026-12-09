@@ -57,6 +57,7 @@ export function CodexComposer({
   canQueue,
   canSend,
   writable,
+  displayWritable = writable,
   pending,
   busyOther,
   status,
@@ -90,6 +91,7 @@ export function CodexComposer({
   canQueue: boolean;
   canSend: boolean;
   writable: boolean;
+  displayWritable?: boolean;
   pending: boolean;
   busyOther: boolean;
   status: string;
@@ -141,13 +143,12 @@ export function CodexComposer({
   return (
     <div className="cx-composer-wrap">
       <ErrorNotice message={error || attachmentNotice} />
-      {menuOpen && (
-        <CodexSlashMenu
-          commands={filteredCommands}
-          selectedIndex={Math.min(slashIndex, filteredCommands.length - 1)}
-          onSelect={executeSlash}
-        />
-      )}
+      <CodexSlashMenu
+        open={menuOpen}
+        commands={filteredCommands}
+        selectedIndex={Math.min(slashIndex, Math.max(0, filteredCommands.length - 1))}
+        onSelect={executeSlash}
+      />
       <form
         className={`cx-composer codex-composer${dragging ? ' dragging' : ''}${planMode ? ' plan-mode' : ''}`}
         onSubmit={onSubmit}
@@ -218,35 +219,35 @@ export function CodexComposer({
         <div className="cx-composer-bar">
           <div className="cx-composer-left">
             {canAttach && <AttachButton className="cx-attach-btn" onFiles={files => onAddFiles?.(files)} disabled={attachDisabled} />}
-            {slashCommands.length > 0 && writable && (
+            {slashCommands.length > 0 && displayWritable && (
               <button
                 type="button"
                 className={`cx-slash-trigger${slashPickerOpen ? ' active' : ''}`}
                 aria-label="快捷命令"
                 aria-expanded={menuOpen}
                 title="快捷命令（输入 /）"
-                disabled={pending}
+                disabled={pending || !writable}
                 onClick={() => setSlashPickerOpen(v => !v)}
               >
                 /
               </button>
             )}
-            {onTogglePlanMode && writable && (
+            {onTogglePlanMode && displayWritable && (
               <button
                 type="button"
                 className={`cx-plan-toggle-pill${planMode ? ' active' : ''}`}
                 aria-label="计划模式"
                 aria-pressed={planMode}
                 title="切换计划模式（先对齐方案，不改动代码）"
-                disabled={pending}
+                disabled={pending || !writable}
                 onClick={onTogglePlanMode}
               >
                 <Icon name="sparkle" size={13} />
                 <span>计划</span>
               </button>
             )}
-            <span className={`cx-access-label${writable ? ' writable' : ''}`} title={status}>
-              {writable ? '完全访问' : '只读'}
+            <span className={`cx-access-label${displayWritable ? ' writable' : ''}`} title={status}>
+              {displayWritable ? '完全访问' : '只读'}
             </span>
           </div>
 

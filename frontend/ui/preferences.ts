@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { suppressThemeTransitions } from './viewport.ts';
 export function replayAnimation(element: HTMLElement, className: string) {
   element.classList.remove(className);
   // Force layout so repeated clicks restart the existing CSS animation.
@@ -24,7 +25,10 @@ export function useMedia(query: string) {
 }
 export function useTheme(lightColor: string, darkColor: string) {
   const [theme, setTheme] = useState(() => readPreference('remote-ssh-theme', 'dark'));
+  const mounted = useRef(false);
   useEffect(() => {
+    if (mounted.current) suppressThemeTransitions();
+    mounted.current = true;
     document.documentElement.dataset.theme = theme;
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? lightColor : darkColor);
     writePreference('remote-ssh-theme', theme);

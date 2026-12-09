@@ -3,6 +3,15 @@ import type { ConnectionState } from '../client/connection.ts';
 import type { BlockEntry } from './web-access.ts';
 import type { AboutInfo, ReleaseEntry, UpdateState } from './updates.ts';
 import type { ChromeDiscovery } from './browser.ts';
+export function connectionIssue(state?: ConnectionState | null) {
+  if (state?.reconnecting) return { label: '中转自动重连中', detail: state.detail };
+  if (state?.relay !== 'online') return;
+  for (const [id, agent] of Object.entries(state.agents)) {
+    if (agent.health === 'recovering') return { label: `${id === 'agy' ? 'Antigravity' : id === 'codex' ? 'Codex' : id} 正在恢复`, detail: agent.detail };
+  }
+  if (state.iterm2?.status === 'error') return { label: 'iTerm2 连接异常', detail: state.iterm2.detail };
+}
+
 export interface ClientConfig extends CodexAccess { serverUrl: string; name: string; tokenConfigured: boolean; projectIds: string[] | null; pluginIds: string[] | null; codexProjectIds: string[] | null }
 export interface ClientState extends ConnectionState {
   config: ClientConfig; deviceId: string; identityNotice?: string;

@@ -14,10 +14,10 @@ async function fixture(t) {
   const project = { id: codexProjectId(root), name: 'project', root, appProjectId: 'app-one' };
   const thread = { id: a, cwd: root, name: 'Existing', canAcceptDirectInput: true, status: { type: 'idle' } };
   const threads = new Map([[a, thread]]), loaded = new Set([a]), calls = [], responses = [], rejected = [];
-  let events, hook, homeReply = home;
+  let events, hook;
   const turns = new Map(), items = new Map();
   const rpc = {
-    connect: async () => ({ codexHome: homeReply }),
+    connect: async () => ({ codexHome: home }),
     request: async (method, params) => {
       calls.push({ method, params });
       const overridden = await hook?.(method, params); if (overridden !== undefined) return overridden;
@@ -43,7 +43,7 @@ async function fixture(t) {
   t.after(() => control.close());
   await control.start(); await control.refresh([project], [{ id: a }]); calls.length = 0;
   return { control, calls, responses, rejected, threads, loaded, turns, items, events, project, thread, root, other, home,
-    hook: value => { hook = value; }, homeReply: value => { homeReply = value; } };
+    hook: value => { hook = value; } };
 }
 const eventually = async action => {
   for (let i = 0; i < 100; i++) { if (await action()) return; await new Promise(resolve => setTimeout(resolve, 2)); }
@@ -393,10 +393,16 @@ test('concurrent mutations fail explicitly and closing cannot replay or accept n
 });
 
 test('different Codex homes fail before any thread RPC is issued', async t => {
-  const f = await fixture(t); f.control.close(); f.homeReply(f.other); f.calls.length = 0;
-  await f.control.start();
-  assert.equal(f.control.ready, false); assert.match(f.control.detail, /Home.*不一致/);
-  assert.deepEqual(f.calls, []);
+  const f = await fixture(t);
+  const calls = [];
+  const replacement = new CodexControl(f.home, [f.project.id], () => {}, () => ({
+    connect: async () => ({ codexHome: f.other }), close() {}, request: method => calls.push(method),
+  }));
+  t.after(() => replacement.close());
+  await replacement.start();
+  await replacement.refresh([f.project], [{ id: a }]);
+  assert.equal(replacement.ready, false); assert.match(replacement.detail, /Home.*不一致/);
+  assert.deepEqual(calls, []);
 });
 
 

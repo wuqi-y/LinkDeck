@@ -356,7 +356,7 @@ test('Windows Codex settings offer reconnect when the App port is ready after a 
   const ok = value => Promise.resolve({ ok: true, value });
   let reconnects = 0;
   const host = { deviceId: 'windows', relay: 'online', bridge: 'offline', sessions: [], pluginReports: [],
-    agents: { codex: { detail: 'Codex 续聊不可用：App 调试端口未监听' } },
+    agents: { codex: { health: 'recovering', detail: 'Codex 续聊不可用：App 调试端口未监听' } },
     config: { name: 'Windows', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: ['p'], codexRemoteEnabled: true, codexWriteEnabled: true } };
   const client = createDesktop({ platform: 'win32', getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]),
     codexProjects: () => ok([{ id: 'p', name: 'Project' }]), sessionsEnabled: () => ok(false), onState: () => () => {},
@@ -364,7 +364,7 @@ test('Windows Codex settings offer reconnect when the App port is ready after a 
     connectCodexBackend: () => assert.fail('the verified App must not be restarted'),
     connect: () => {
       reconnects++;
-      return ok({ ...host, agents: { codex: { detail: 'Codex 本机连接已验证' } } });
+      return ok({ ...host, agents: { codex: { health: 'writable', detail: 'Codex 本机连接已验证' } } });
     },
   });
   await dom.render(routed(createElement(DesktopPage, { client })));
@@ -372,7 +372,8 @@ test('Windows Codex settings offer reconnect when the App port is ready after a 
   await dom.click('#select-agent-codex');
   const button = dom.document.getElementById('codex-connect-backend');
   const label = dom.document.getElementById('codex-mode-label');
-  assert.equal(label.textContent, 'App 待重连');
+  assert.equal(label.textContent, '自动重连中');
+  assert.equal(dom.document.getElementById('overall-pill').textContent, 'Codex 正在恢复');
   assert.equal(button.disabled, false);
   assert.equal(button.textContent, '保存并重连');
   await dom.click('#codex-connect-backend');
@@ -407,6 +408,9 @@ test('React Router switches all Web surfaces and releases inactive connections a
   await dom.act(async () => vault.save({ id: '123456789', password: 'correct-horse-battery', name: 'Mac' }));
   assert.equal(opened - closed, 1, 'the device list checks saved devices on one socket');
   assert.match(dom.document.querySelector('.device-card').textContent, /123 456 789/);
+  assert.doesNotMatch(dom.document.querySelector('.device-shortcuts').textContent, /浏览器/);
+  await dom.act(async () => go('/'));
+  localStorage.getItem = key => key === 'linkdeck-last-workspace' ? '/browser' : null;
   await dom.click('.device-card .device-enter');
   assert.equal(vault.store.getState().active, '123456789');
   assert.ok(dom.document.querySelector('#device-switcher .ld-switcher'));
@@ -453,7 +457,7 @@ test('overview surfaces Codex direct-connect notice, reflects accurate status, a
   let connected = 0, finishRestart, onProgress;
   const host = {
     deviceId: 'mac', relay: 'online', bridge: 'offline', detail: '',
-    agents: { codex: { detail: 'Codex 续聊不可用：App 调试端口未监听；请在 Client 检查 App 直连状态后保存并重连' } },
+    agents: { codex: { health: 'recovering', detail: 'Codex 续聊不可用：App 调试端口未监听；将自动重试 App 直连' } },
     sessions: [], pluginReports: [],
     config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', tokenConfigured: true, projectIds: [], pluginIds: [], codexProjectIds: ['p'], codexRemoteEnabled: true, codexWriteEnabled: true },
   };
@@ -469,7 +473,7 @@ test('overview surfaces Codex direct-connect notice, reflects accurate status, a
     connect: value => {
       connected++;
       host.config = { ...host.config, ...value };
-      host.agents = { codex: { detail: 'Codex 本机连接已验证 · 支持查看、继续会话、停止与审批' } };
+      host.agents = { codex: { health: 'writable', detail: 'Codex 本机连接已验证 · 支持查看、继续会话、停止与审批' } };
       return ok(host);
     },
     setCodexRemoteEnabled: enabled => {

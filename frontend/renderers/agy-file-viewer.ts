@@ -38,11 +38,39 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
   const source = find<HTMLButtonElement>('file-view-source'), diff = find<HTMLButtonElement>('file-view-diff'), retry = find<HTMLButtonElement>('file-retry'), copy = find<HTMLButtonElement>('file-copy');
   const preview = find('file-view-preview');
   let sequence = 0, target: FileReference | null = null, result: SourceFile | null = null, controller: AbortController | undefined;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const canAnimateClose = () => {
+    if (typeof window === 'undefined' || typeof requestAnimationFrame !== 'function') return false;
+    if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    const rect = dialog.getBoundingClientRect?.();
+    return Boolean(rect && rect.width > 0);
+  };
+
+  function showDialog() {
+    clearTimeout(closeTimer);
+    if (!dialog.open) {
+      dialog.dataset.state = 'closed';
+      dialog.showModal();
+      if (canAnimateClose()) {
+        requestAnimationFrame(() => {
+          if (dialog.open) dialog.dataset.state = 'open';
+        });
+      } else {
+        dialog.dataset.state = 'open';
+      }
+    } else {
+      dialog.dataset.state = 'open';
+    }
+  }
 
   function reset() {
+    clearTimeout(closeTimer);
     controller?.abort();
     body.replaceChildren();
     body.classList.remove('file-content-preview');
+    delete dialog.dataset.mediaKind;
+    delete dialog.dataset.imageOnly;
     result = null;
   }
 
@@ -51,7 +79,22 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     reset();
     target = result = null;
     path.textContent = notice.textContent = '';
+    delete dialog.dataset.state;
     if (dialog.open) dialog.close();
+  }
+
+  function dismiss() {
+    if (!dialog.open) return;
+    if (!canAnimateClose()) {
+      close();
+      return;
+    }
+    sequence++;
+    dialog.dataset.state = 'closed';
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => {
+      close();
+    }, 170);
   }
 
   async function open(reference: FileReference, view?: string) {
@@ -75,7 +118,13 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     preview.setAttribute('aria-pressed', String(target.view === 'preview'));
     source.hidden = Boolean(format && !format.text);
     diff.hidden = historyImage;
-    if (!dialog.open) dialog.showModal();
+    if (target.view === 'preview' && format?.kind === 'image') {
+      dialog.dataset.mediaKind = 'image';
+      if (source.hidden && diff.hidden) dialog.dataset.imageOnly = 'true';
+    } else {
+      dialog.dataset.mediaKind = target.view === 'preview' ? 'preview' : 'code';
+    }
+    showDialog();
     const report = (message: string) => {
       if (request !== sequence) return;
       notice.textContent = message;
@@ -91,8 +140,9 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
         path.textContent = displayPath(value.path);
         body.classList.add('file-content-preview');
         notice.textContent = format!.kind === 'html' ? 'HTML 静态预览：仅内嵌样式和资源，不加载脚本或外部文件'
-          : format!.kind === 'markdown' ? 'Markdown 预览（图片资源不会自动读取）' : '本地文件预览';
-        await mountPreview(body, value, signal, report);
+          : format!.kind === 'markdown' ? 'Markdown 预览（图片资源不会自动读取）'
+            : format!.kind === 'image' ? '双指捏合或双击缩放，放大后可拖动查看' : '本地文件预览';
+        await mountPreview(body, value, signal, report, dismiss);
         return;
       }
       // Text artifacts use the same chunk transfer as their previews, so the
@@ -139,7 +189,14 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     body.setAttribute('aria-busy', 'true');
     copy.disabled = true;
     retry.hidden = source.hidden = diff.hidden = preview.hidden = true;
-    if (!dialog.open) dialog.showModal();
+    const format = previewFormat(name);
+    if (format?.kind === 'image') {
+      dialog.dataset.mediaKind = 'image';
+      dialog.dataset.imageOnly = 'true';
+    } else {
+      dialog.dataset.mediaKind = format ? 'preview' : 'code';
+    }
+    showDialog();
     const report = (message: string) => {
       if (request !== sequence) return;
       notice.textContent = message;
@@ -149,11 +206,10 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
       if (file.size > MAX_PREVIEW_BYTES) throw new Error('附件超过 20 MiB 预览上限');
       const bytes = new Uint8Array(await file.arrayBuffer());
       signal.throwIfAborted();
-      const format = previewFormat(name);
       if (format) {
         body.classList.add('file-content-preview');
-        notice.textContent = '附件预览（尚未发送）';
-        await mountPreview(body, { path: name, mime: format.mime, size: bytes.length, version: '', bytes }, signal, report);
+        notice.textContent = format.kind === 'image' ? '附件图片预览（尚未发送）· 双击或双指缩放' : '附件预览（尚未发送）';
+        await mountPreview(body, { path: name, mime: format.mime, size: bytes.length, version: '', bytes }, signal, report, dismiss);
         return;
       }
       const content = previewText(bytes);
@@ -172,9 +228,18 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
   source.onclick = () => { if (target) void open(target, 'file'); };
   diff.onclick = () => { if (target) void open(target, 'diff'); };
   retry.onclick = () => { if (target) void open(target, target.view); };
-  find('file-close').onclick = close;
-  const cancel = (event: Event) => { event.preventDefault(); close(); };
+  find('file-close').onclick = dismiss;
+  const cancel = (event: Event) => { event.preventDefault(); dismiss(); };
+  const onBackdropClick = (event: MouseEvent) => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect?.();
+    if (!rect || !rect.width) return;
+    const inside = event.clientX >= rect.left && event.clientX <= rect.right
+      && event.clientY >= rect.top && event.clientY <= rect.bottom;
+    if (!inside) dismiss();
+  };
   dialog.addEventListener('cancel', cancel);
+  dialog.addEventListener('click', onBackdropClick);
   copy.onclick = async () => {
     if (!result) return;
     const request = sequence;
@@ -185,5 +250,16 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
       if (request === sequence) { notice.textContent = '复制失败，请检查浏览器剪贴板权限'; notice.setAttribute('role', 'alert'); }
     }
   };
-  return { open, openLocal, close, dispose() { close(); dialog.removeEventListener('cancel', cancel); preview.onclick = source.onclick = diff.onclick = retry.onclick = copy.onclick = null; find('file-close').onclick = null; } };
+  return {
+    open,
+    openLocal,
+    close,
+    dispose() {
+      close();
+      dialog.removeEventListener('cancel', cancel);
+      dialog.removeEventListener('click', onBackdropClick);
+      preview.onclick = source.onclick = diff.onclick = retry.onclick = copy.onclick = null;
+      find('file-close').onclick = null;
+    },
+  };
 }

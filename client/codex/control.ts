@@ -235,10 +235,8 @@ export class CodexControl {
   private closed = false;
   private projects: CodexProject[] = [];
   private threads = new Map<string, Metadata>();
-  private created = new Set<string>();
   private unstarted = new Set<string>();
   private initialRead = new Set<string>();
-  private released = new Set<string>();
   private requests = new Map<string, PendingRequest>();
   private asyncQuestions = new Map<string, CodexAsyncQuestions>();
   private incoming = new Map<RpcId, { threadId: string; token: symbol }>();
@@ -257,23 +255,26 @@ export class CodexControl {
   detail = 'Codex app-server 正在连接';
 
   constructor(private home: string, private ids: string[], private changed: () => void,
-    factory: RpcFactory = events => new AppBridgeRpc(events), private onStatus?: (threadId: string, status: string) => void) {
+    factory: RpcFactory = events => new AppBridgeRpc(events), private onStatus?: (threadId: string, status: string) => void,
+    private released = new Set<string>(), private created = new Set<string>()) {
     this.rpc = factory({
-      notification: (method, params) => this.notification(method, params),
-      request: (wireId, method, params) => { void this.serverRequest(wireId, method, params); },
+      notification: (method, params) => { if (!this.closed && !this.failed) this.notification(method, params); },
+      request: (wireId, method, params) => { if (!this.closed && !this.failed) void this.serverRequest(wireId, method, params); },
       disconnected: error => {
+        if (this.closed || this.failed) return;
         this.failed = true;
         this.available = false; this.requests.clear(); this.asyncQuestions.clear(); this.incoming.clear(); this.live.clear(); this.userInputs.clear(); this.reasoningParts.clear();
         this.tokenUsage.clear(); this.turnDiffs.clear(); this.modelsCache = undefined;
         this.collabCache = undefined; this.threadModes.clear();
         this.joined.clear(); this.joining.clear();
-        this.detail = `Codex 写入已断开：${error.message}；请在 Client 保存并重连`;
-        if (!this.closed) this.changed();
+        this.detail = `Codex 写入已断开：${error.message}；将自动重连`;
+        this.changed();
       },
     });
   }
   get ready() { return this.available && !this.closed; }
   async start() {
+    if (this.closed) return;
     try {
       const result = await this.rpc.connect();
       const serverHome = requireString(result.codexHome, 'app-server Codex Home', 8192);
@@ -282,8 +283,9 @@ export class CodexControl {
       this.available = true;
       this.detail = 'Codex 本机连接已验证 · 支持查看、继续会话、停止与审批';
     } catch (error) {
+      if (this.closed) return;
       this.rpc.close();
-      this.detail = `Codex 续聊不可用：${errorMessage(error)}；请在 Client 检查 App 直连状态后保存并重连`;
+      this.detail = `Codex 续聊不可用：${errorMessage(error)}；将自动重试 App 直连`;
     }
   }
   private assertReady() { if (!this.ready) throw new Error(this.detail); }
@@ -301,7 +303,7 @@ export class CodexControl {
     const cached = this.threads.get(threadId);
     if (!cached || cached.status === status) return;
     cached.status = status;
-    this.onStatus?.(threadId, status);
+    if (this.ready) this.onStatus?.(threadId, status);
   }
   private parseThreadStatus(value: unknown): string {
     const status = object(value);
@@ -989,6 +991,7 @@ export class CodexControl {
   }
   async fileRoot(threadId: string) { return (await this.authorize(threadId)).cwd; }
   close() {
+    this.detail = 'Codex 写入已断开';
     this.closed = true; this.available = false; this.requests.clear(); this.asyncQuestions.clear(); this.incoming.clear();
     this.live.clear(); this.userInputs.clear(); this.reasoningParts.clear(); this.tokenUsage.clear(); this.turnDiffs.clear();
     this.modelsCache = undefined; this.collabCache = undefined; this.threadModes.clear(); this.rpc.close();

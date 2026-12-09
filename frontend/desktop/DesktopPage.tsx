@@ -7,13 +7,11 @@ import { pluginPresentation } from './presentation.ts';
 import { DESKTOP_SIDEBAR_COLLAPSED_KEY, DESKTOP_SIDEBAR_DEFAULT, DESKTOP_SIDEBAR_MAX, DESKTOP_SIDEBAR_MIN, DESKTOP_SIDEBAR_RAIL, DESKTOP_SIDEBAR_WIDTH_KEY, desktopSidebarMax, readDesktopSidebarCollapsed, readDesktopSidebarWidth, resolveDesktopSidebarDrag } from './sidebar.ts';
 import { readPreference, replayAnimation, writePreference } from '../ui/preferences.ts';
 import type { TerminalSession } from '../../shared/terminal.ts';
-import type { WindowsWindowAction } from '../../shared/desktop.ts';
+import { connectionIssue, type WindowsWindowAction } from '../../shared/desktop.ts';
 import { errorMessage } from '../../shared/errors.ts';
 import { formatDeviceId } from '../../shared/device-auth.ts';
 import { BlockList, WebList } from './AccessPanel.tsx';
 import { AboutPanel } from './AboutPanel.tsx';
-import { BrowserPanel } from './BrowserPanel.tsx';
-import { disconnectedBrowser } from '../../shared/browser.ts';
 const BUILTIN_AGENTS = ['antigravity', 'codex'] as const;
 type AgentProviderId = (typeof BUILTIN_AGENTS)[number];
 const names: Record<string, string> = { offline: '未连接', connecting: '连接中', online: '已连接', ready: '已连接', error: '连接失败' };
@@ -24,7 +22,6 @@ const workspaceMeta = (term: string, listedTerm: string, iterm: boolean): Record
   access: ['远程访问', '查看正在使用本机的浏览器，断开或禁止访问'],
   connection: ['连接设置', '配置中转服务地址、本机名称与客户端密钥'],
   about: ['关于 LinkDeck', '版本信息与软件更新'],
-  browser: ['Chrome 浏览器', '连接本机 Chrome，为远程网页提供本机账号与网络访问'],
 });
 const pill = (value: string) => ['ready', 'online'].includes(value) ? 'online' : ['connecting', 'error'].includes(value) ? value : '';
 function hostPlatform(reported?: string) {
@@ -56,7 +53,7 @@ const windowButtons = [
 export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const [client] = useState(() => supplied || createDesktop(window.remoteClient));
   const s = useStore(client.store), navigate = useNavigate(), location = useLocation();
-  const tab = ['agent', 'terminal', 'access', 'connection', 'about', 'browser'].includes(location.pathname.slice(1)) ? location.pathname.slice(1) : 'overview';
+  const tab = ['agent', 'terminal', 'access', 'connection', 'about'].includes(location.pathname.slice(1)) ? location.pathname.slice(1) : 'overview';
   const [activeAgent, setActiveAgent] = useState<AgentProviderId>('antigravity');
   const [theme, setTheme] = useState(() => readPreference('remote-ssh-client-theme', 'dark'));
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(() => readDesktopSidebarWidth());
@@ -125,12 +122,11 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const webs = host?.webs || [], blocks = host?.blocklist || [];
   const total = s.selected.project.length + s.selected.plugin.length + s.selected.codex.length;
   const online = relay === 'online', relayConnecting = relay === 'connecting' || Boolean(host?.reconnecting), shared = new Set(host?.config.pluginIds || []);
-  const chrome = host?.chrome ?? disconnectedBrowser();
-  const chromeStatus = { disconnected: '未开启', connecting: '开启中', ready: '已连接', error: '连接异常' }[chrome.status];
   const reports = host?.pluginReports || [], active = online ? reports.filter(r => shared.has(r.id)) : [];
   const panels = active.reduce((count, r) => count + r.panelCount, 0), failed = active.filter(r => ['error', 'partial'].includes(r.status)).length, pending = online ? shared.size - active.length : 0;
   const summary = online ? [`当前可共享 ${panels} 个面板`, ...(pending ? [`${pending} 个插件检测中`] : []), ...(failed ? [`${failed} 个插件检测失败`] : [])].join(' · ') : '连接后检测面板能力';
-  const overall = online && bridge === 'ready' ? ['桥接在线', 'online'] : online && total ? ['Agent 在线', 'agent'] : relay === 'connecting' || bridge === 'connecting' || host?.reconnecting ? ['正在连接', 'connecting'] : bridge === 'error' ? [`${term} 异常`, 'error'] : ['等待连接', ''];
+  const issue = connectionIssue(host);
+  const overall = issue ? [issue.label, 'warning'] : online && bridge === 'ready' ? ['桥接在线', 'online'] : online && total ? ['Agent 在线', 'agent'] : relay === 'connecting' || bridge === 'connecting' || host?.reconnecting ? ['正在连接', 'connecting'] : bridge === 'error' ? [`${term} 异常`, 'error'] : ['等待连接', ''];
   const remoteEnabled = Boolean(host && host.config.codexRemoteEnabled !== false);
   const codexAuthorized = Boolean(remoteEnabled && host?.config.codexWriteEnabled && host.config.codexProjectIds?.length);
   const mode = s.codexSharedMode, switching = s.codexModeTarget !== null;
@@ -138,16 +134,17 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const configuring = s.connecting || switching || s.codexRemoteSaving;
   const codexWriteWanted = Boolean(s.codexWriteEnabled || host?.config.codexWriteEnabled);
   const codexRelevant = Boolean(remoteEnabled && (s.selected.codex.length > 0 || (host?.config.codexProjectIds?.length ?? 0) > 0 || codexWriteWanted));
-  const codexBridgeBroken = Boolean(host?.agents.codex?.detail && /^Codex (?:续聊不可用|写入已断开)/.test(host.agents.codex.detail));
-  const codexNeedsReconnect = Boolean(remoteEnabled && mode?.status === 'enabled' && (s.codexReconnectRequired || (online && codexAuthorized && codexBridgeBroken)));
-  const windowsCodexNeedsReconnect = win && codexNeedsReconnect;
-  const codexDirectReady = Boolean(mode?.status === 'enabled' && !s.codexReconnectRequired && !codexBridgeBroken);
+  const codexBridgeBroken = host?.agents.codex?.health === 'recovering';
+  const codexNeedsReconnect = Boolean(remoteEnabled && mode?.status === 'enabled' && s.codexReconnectRequired);
+  const codexRecovering = online && codexBridgeBroken && mode?.status === 'enabled';
+  const windowsCodexNeedsReconnect = win && (codexNeedsReconnect || codexRecovering);
+  const codexDirectReady = Boolean(mode?.status === 'enabled' && !s.codexReconnectRequired && host?.agents.codex?.health === 'writable');
   const codexWritePending = Boolean(online && codexAuthorized && !codexDirectReady && !s.codexModeReading && mode);
   useEffect(() => {
-    if (codexBridgeBroken && !prevCodexBroken.current) void client.readCodexSharedMode();
+    if (codexBridgeBroken !== prevCodexBroken.current) void client.readCodexSharedMode();
     prevCodexBroken.current = codexBridgeBroken;
   }, [codexBridgeBroken, client]);
-  const modeLabel = switching ? '正在接入…' : s.codexModeReading || !mode ? '检测中…' : windowsCodexNeedsReconnect ? 'App 待重连'
+  const modeLabel = switching ? '正在接入…' : s.codexModeReading || !mode ? '检测中…' : codexRecovering ? '自动重连中' : windowsCodexNeedsReconnect ? 'App 待重连'
     : ({ enabled: 'App 已接入', disabled: 'App 直连未启用', stopped: 'App 未运行', unknown: '状态未知' } as const)[mode.status];
   const modeError = Boolean(s.codexModeError || mode?.status === 'unknown');
   const remoteStatus = s.codexRemoteError || (s.codexRemoteSaving ? '正在保存并应用远程授权…' : !host ? '正在读取已保存的远程授权…'
@@ -155,8 +152,9 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     : !host.config.codexProjectIds?.length ? '远程授权已开启；请勾选项目并保存连接配置。'
     : !online ? '远程授权已开启；连接中转服务后生效。'
     : codexAuthorized ? '已授权远程查看、新建和续聊；后台连接状态见下方。' : '已授权远程查看；新建和续聊尚未授权。');
-  const agyWriteReady = Boolean(online && s.selected.project.length && s.sessions);
-  const agentPill: [string, string] = codexWritePending ? [codexNeedsReconnect ? 'Codex 待重连' : 'Codex 待直连', 'warning']
+  const agyWriteReady = Boolean(online && s.sessions && host?.agents.agy?.health === 'writable');
+  const agyRecovering = online && host?.agents.agy?.health === 'recovering';
+  const agentPill: [string, string] = agyRecovering ? ['Antigravity 正在恢复', 'warning'] : codexRecovering ? ['Codex 正在恢复', 'warning'] : codexWritePending ? [codexNeedsReconnect ? 'Codex 待重连' : 'Codex 待直连', 'warning']
     : agyWriteReady ? ['读写就绪', 'agent']
     : online && codexAuthorized ? ['Codex 已授权', 'agent']
     : online && total ? ['仅查看', 'online']
@@ -164,11 +162,12 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   // The Client reports Antigravity as `agy`; it is the same Agent as the built-in `antigravity` card.
   const agentCount = new Set<string>([...BUILTIN_AGENTS, ...Object.keys(host?.agents || {}).map(id => id === 'agy' ? 'antigravity' : id)]).size;
   const agyTotal = s.selected.project.length + s.selected.plugin.length;
-  const agyStatus: [string, string] = online && s.selected.project.length && s.sessions ? ['读写就绪', 'online'] : online && agyTotal ? ['仅查看', 'agent'] : agyTotal ? ['待连接', ''] : ['未共享', ''];
+  const agyStatus: [string, string] = agyRecovering ? ['正在恢复', 'warning'] : agyWriteReady ? ['读写就绪', 'online'] : online && agyTotal ? ['仅查看', 'agent'] : agyTotal ? ['待连接', ''] : ['未共享', ''];
   const codexStatus: [string, string] = !remoteEnabled ? ['已关闭', '']
     : switching ? ['正在接入…', 'connecting']
     : online && codexAuthorized ? (
       codexDirectReady ? ['读写就绪', 'online']
+      : codexRecovering ? ['正在恢复', 'warning']
       : codexNeedsReconnect ? ['待重连生效', 'warning']
       : s.codexModeReading || !mode ? ['检测中…', 'connecting']
       : mode.status === 'disabled' ? ['未启用直连', 'warning']
@@ -185,6 +184,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const codexNotice: { tone: 'warning' | 'error' | 'connecting'; title: string; desc: string; action: string; onAction: () => void; disabled?: boolean } | null = !host ? null
     : switching ? { tone: 'connecting', title: '正在启用 Codex App 直连…', desc: codexProgress, action: '查看进度', onAction: () => openAgent('codex') }
     : codexNeedsReconnect ? { tone: 'warning', title: 'Codex App 直连已就绪，待保存并重连', desc: 'App 直连入口已验证，点击「保存并重连」后远程新建与续聊立即生效。', action: '保存并重连', onAction: () => { void client.connect(); }, disabled: !s.ready || configuring }
+    : codexRecovering ? { tone: 'warning', title: 'Codex 正在恢复连接', desc: host.agents.codex.detail, action: '查看设置', onAction: openCodexDirect }
     : !codexRelevant || s.codexModeReading || !mode ? null
     : mode.status === 'disabled' ? { tone: 'warning', title: 'Codex App 直连未启用', desc: codexWriteWanted ? '当前远程仅可查看历史，新建与续聊不可用；前往开启 App 直连（首次会重启 App）后即可恢复。' : '当前仅可查看 Codex 本地历史；如需远程新建和续聊，请前往开启 App 直连。', action: '去开启', onAction: openCodexDirect }
     : mode.status === 'stopped' ? { tone: 'warning', title: 'Codex App 未运行', desc: codexWriteWanted ? 'Codex App 未启动，远程新建与续聊不可用；前往启动并开启 App 直连后即可恢复。' : 'Codex App 未启动，当前仅可查看本地历史；前往开启 App 直连后即可远程新建和续聊。', action: '去开启', onAction: openCodexDirect }
@@ -281,8 +281,6 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     connect: { disabled: !s.ready || configuring, 'aria-busy': s.connecting || relayConnecting }, 'apply-agent-changes': { disabled: !s.ready || configuring, onClick: () => void client.connect() },
     retry: { hidden: !mac && !win, disabled: !online, title: `${retryLabel} (${mod}⇧R)`, onClick: () => void client.action('retry') }, disconnect: { disabled: relay === 'offline' && !host?.reconnecting, onClick: () => void client.action('disconnect') }, error: { hidden: !s.error, className: 'error shake' },
     'jump-agent': { onClick: () => navigate('/agent') }, 'jump-terminal': { onClick: () => navigate('/terminal') }, 'agent-dirty-bar': { hidden: !isDirty(s) },
-    'jump-browser': { onClick: () => navigate('/browser') },
-    'overview-browser-pill': { className: 'status-pill ' + pill(chrome.status) },
     'select-agent-antigravity': { 'aria-selected': activeAgent === 'antigravity', onClick: () => setActiveAgent('antigravity') },
     'select-agent-codex': { 'aria-selected': activeAgent === 'codex', onClick: () => setActiveAgent('codex') },
     'agent-pane-antigravity': { hidden: activeAgent !== 'antigravity' },
@@ -339,15 +337,10 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     access: `远程访问 · ${webs.length} 个在线设备`,
     connection: `连接设置 (${mod}5)`,
     about: `关于 (${mod}6)`,
-    browser: 'Chrome 浏览器',
   };
-  for (const value of ['overview', 'agent', 'terminal', 'access', 'connection', 'about', 'browser'] as const) { bindings[`tab-${value}`] = { 'aria-selected': tab === value, title: tabTitles[value], onClick: () => navigate('/' + value) }; bindings[`panel-${value}`] = { hidden: tab !== value }; }
+  for (const value of ['overview', 'agent', 'terminal', 'access', 'connection', 'about'] as const) { bindings[`tab-${value}`] = { 'aria-selected': tab === value, title: tabTitles[value], onClick: () => navigate('/' + value) }; bindings[`panel-${value}`] = { hidden: tab !== value }; }
   for (const key of ['copy-url', 'overview-copy-url'] as const) bindings[key] = { className: (key === 'copy-url' ? 'input-trailing' : 'btn-ghost copy-url-btn') + (copied === key ? ' btn-copied' : ''), onClick: () => void copy(s.serverUrl.trim(), key, '已复制服务地址，可在手机浏览器打开') };
   const content: DesktopViewContent = {
-    'panel-browser': tab === 'browser' ? <BrowserPanel api={client.api} host={host} /> : null,
-    'overview-browser-pill': chromeStatus,
-    'overview-browser-meta': chrome.status === 'ready' ? `${chrome.tabs.length} 个标签页 · ${chrome.tabs.filter(tab => tab.supported).length} 个可操作` : chrome.status === 'connecting' ? '正在开启 Chrome 接入…' : chrome.status === 'error' ? 'Chrome 连接未完成' : '一键接入正在使用的 Chrome',
-    'overview-browser-detail': chrome.status === 'ready' ? online ? '远程 Web 进入「浏览器」即可打开原生网页；网站请求使用本机账号。' : 'Chrome 已连接；连接中转服务后，远程 Web 即可访问。' : chrome.status === 'disconnected' ? '自动检测并引导开启，在 Chrome 中允许后即可远程访问。' : chrome.detail,
     'panel-about': tab === 'about' ? <AboutPanel api={client.api} /> : null,
     'workspace-heading': heading,
     'workspace-subtitle': subtitle,
@@ -358,7 +351,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-connect-backend': windowsCodexNeedsReconnect ? '保存并重连' : undefined,
     'codex-mode-note': win ? '首次启用会自动重启 App，必要时强制退出并中断运行中的任务。启用后请保存并重连。App 普通启动后可能需要再次启用。' : undefined,
     'codex-mode-status': switching ? codexProgress : s.codexModeReading ? '正在读取 App 实际后台连接…' : [s.codexModeError, mode?.detail].filter(Boolean).join(' '),
-    'overall-pill': overall[0], 'bridge-status': `${term} ` + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: host?.detail || '尚未连接',
+    'overall-pill': overall[0], 'bridge-status': `${term} ` + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: issue?.detail || host?.detail || '尚未连接',
     'connect-label': online || relayConnecting ? '保存并重连' : '连接服务', 'connect-kbd': `${mod}↵`, 'surface-badge': `${platformName} 桥接端`, error: s.error, 'overview-url': s.serverUrl.trim() || host?.config.serverUrl || '',
     'copy-url': copied === 'copy-url' ? checkIcon : copyIcon,
     'overview-copy-url': <>{copied === 'overview-copy-url' ? checkIcon : copyIcon}<span>{copied === 'overview-copy-url' ? '已复制' : '复制地址'}</span></>,
@@ -402,11 +395,11 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
         <span className={'overview-agent-state ' + codexStatus[1]}>{codexStatus[0]}</span>
       </div>
     </>,
-    'overview-write-pill': codexAuthorized
+    'overview-write-pill': codexRecovering ? 'Codex 正在恢复' : agyRecovering ? 'Antigravity 正在恢复' : codexAuthorized
       ? codexWritePending
-        ? (s.sessions ? 'Antigravity 可续聊 · Codex 待直连' : codexNeedsReconnect ? 'Codex 待保存并重连' : 'Codex 待启用直连')
+        ? (agyWriteReady ? 'Antigravity 可续聊 · Codex 待直连' : codexNeedsReconnect ? 'Codex 待保存并重连' : 'Codex 待启用直连')
         : (s.sessions ? 'Antigravity / Codex 已授权续聊' : 'Codex 已授权续聊')
-      : s.sessions ? 'Antigravity 可新建和续聊' : '手机仅查看历史',
+      : s.sessions ? 'Antigravity 已授权续聊' : '手机仅查看历史',
     'session-write-note': s.sessionError || (s.sessionSaving ? '正在保存…' : s.sessions ? '已开启。Antigravity 扩展就绪后，手机端可新建和续聊。' : '已关闭。手机端仅可查看已共享项目的历史对话。'),
     'toggle-all-projects': s.choices.project.length && s.choices.project.every(c => s.selected.project.includes(c.id)) ? '清空' : '全选',
     'agy-projects': choices('project', '未发现本地 Antigravity 项目'), 'agy-plugins': choices('plugin', '未发现声明 MCP 服务的本地插件'),
@@ -415,7 +408,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'overview-term-subtitle': mac ? '客户端托管的终端会话与 iTerm2 同步' : `客户端托管的 ${term} 会话`,
     'adapter-terminal': <><i className="adapter-dot" aria-hidden="true"></i>{term}<em>{mac ? '支持 iTerm2' : '已接入'}</em></>,
     'tip-terminal': <><strong>{term}会话</strong>可以在客户端或网页新建，退出客户端后结束。{mac && ' iTerm2 页签同步它自己的窗口和分屏。'}</>,
-    'overview-access-note': `在手机或任意浏览器打开下方地址，用本机设备 ID 和访问密码添加后，即可访问本机的${term}会话、已授权的 Agent 与 Chrome 标签页。`,
+    'overview-access-note': `在手机或任意浏览器打开下方地址，用本机设备 ID 和访问密码添加后，即可访问本机的${term}会话与已授权的 Agent。`,
     'overview-term-pill': names[bridge] || bridge,
     'overview-term-meta': hostedSessions.length ? `已打开 ${hostedSessions.length} 个会话` : '暂无打开的会话',
     'overview-term-preview': hostedSessions.length ? hostedSessions.slice(0, 3).map(session => <div className="preview-item" key={session.id} role="button" tabIndex={0} title={`查看全部${term}会话`} onClick={() => { switchTerminal(false); navigate('/terminal'); }} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTerminal(false); navigate('/terminal'); } }}><strong>{session.tabTitle || session.title}</strong><span>{shortCwd(session.cwd)}</span></div>)

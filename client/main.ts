@@ -1,6 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
-import type { WindowsWindowAction } from '../shared/desktop.ts';
+import { connectionIssue, type WindowsWindowAction } from '../shared/desktop.ts';
 import { codexAccess } from '../shared/codex.ts';
 import { connectInput, savedConfig, trustedPage, desktopDevelopmentUrl, type SavedConfig } from './config.ts';
 import { errorMessage, errorCode } from '../shared/errors.ts';
@@ -230,6 +230,8 @@ async function bootstrap() {
     return image;
   }
   function statusLabel() {
+    const issue = connectionIssue(connection.state);
+    if (issue) return issue.label;
     const { relay, bridge, reconnecting } = connection.state;
     if (relay === 'online') return bridge === 'ready' ? '桥接在线' : bridge === 'error' ? `服务在线 · ${connection.terminalName} 异常` : '服务在线';
     if (relay === 'connecting' || reconnecting) return '正在连接…';
@@ -451,6 +453,12 @@ async function bootstrap() {
   handle('client:retry', () => { connection.retryBridge(); return state(); });
   handle('client:create-terminal', () => connection.createTerminal());
   handle<unknown>('client:close-terminal', id => { connection.closeTerminal(String(id)); return state(); });
+  connection.on('interrupted', (name: string) => {
+    if (quitting || window?.isFocused() || !Notification.isSupported()) return;
+    const notice = new Notification({ title: 'LinkDeck 连接中断', body: `${name} 连接异常，点击查看当前状态。` });
+    notice.on('click', openWindow);
+    notice.show();
+  });
   connection.on('state', next => {
     if (next.relay === 'online') conflicts = 0;
     if (window && !window.isDestroyed()) window.webContents.send('client:state', state());

@@ -40,7 +40,7 @@ export class AppBridgeRpc extends JsonRpc {
     await this.renderer.evaluate(rendererBridgeExpression(this.key, binding));
     this.heartbeat = setInterval(() => {
       void this.evaluate('heartbeat()').then(result => {
-        if (result !== true) throw new Error('App 消息桥已失效，请保存并重连');
+        if (result !== true) throw new Error('App 消息桥已失效');
       }).catch(error => this.fail(error));
     }, 5000);
     this.heartbeat.unref();

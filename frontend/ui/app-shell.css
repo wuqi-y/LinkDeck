@@ -1,0 +1,542 @@
+/* ==========================================================================
+   LinkDeck App-Shell Layer
+   Shared across all Web routes (/, /terminal, /agy, /codex) via startup.css.
+   Provides native-app touch physics, pinch-zoom lock, route transitions,
+   standard animated modals/sheets/toasts/tips, and interactive image zoom.
+   ========================================================================== */
+
+:root {
+  --ld-ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ld-ease-enter: cubic-bezier(0.19, 1, 0.22, 1);
+  --ld-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ld-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ld-dur-tip: 150ms;
+  --ld-dur-fast: 160ms;
+  --ld-dur-mid: 240ms;
+  --ld-dur-sheet: 320ms;
+  --ld-dur-route: 220ms;
+
+  --ld-modal-bg: #171d26;
+  --ld-modal-surface: #11161d;
+  --ld-modal-line: rgba(255, 255, 255, 0.12);
+  --ld-modal-text: #eef2f7;
+  --ld-modal-muted: #9aa7b8;
+  --ld-modal-hover: rgba(255, 255, 255, 0.08);
+  --ld-modal-danger: #f43f5e;
+  --ld-modal-accent: #10b981;
+  --ld-modal-on-accent: #041d15;
+  --ld-backdrop: rgba(4, 7, 12, 0.62);
+}
+
+html[data-theme="light"] {
+  --ld-modal-bg: #ffffff;
+  --ld-modal-surface: #f4f6f9;
+  --ld-modal-line: rgba(15, 23, 42, 0.12);
+  --ld-modal-text: #0f172a;
+  --ld-modal-muted: #526075;
+  --ld-modal-hover: rgba(15, 23, 42, 0.06);
+  --ld-modal-danger: #dc2626;
+  --ld-modal-accent: #0d9488;
+  --ld-modal-on-accent: #ffffff;
+  --ld-backdrop: rgba(15, 23, 42, 0.42);
+}
+
+/* Native-app touch & scroll physics */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+  touch-action: pan-x pan-y;
+}
+
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: pan-x pan-y;
+}
+
+a, button, summary, [role="button"], [role="option"], [role="menuitem"], [role="menuitemradio"] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Prevent sluggish transition smearing on theme toggle or screen rotation */
+html.ld-theme-switching *,
+html.ld-theme-switching *::before,
+html.ld-theme-switching *::after,
+html[data-rotating="true"] *,
+html[data-rotating="true"] *::before,
+html[data-rotating="true"] *::after {
+  transition-duration: 0ms !important;
+}
+
+/* ==========================================================================
+   Route Transitions
+   Use animations that settle to transform:none so position:fixed children
+   are never trapped inside a transformed containing block.
+   ========================================================================== */
+.ld-route-stage {
+  display: contents;
+}
+
+.ld-route-stage[data-animating="true"] {
+  display: block;
+  width: 100%;
+  min-height: 100%;
+  will-change: transform, opacity;
+}
+
+.ld-route-stage[data-animating="true"][data-nav="forward"] {
+  animation: ld-route-forward var(--ld-dur-route) var(--ld-ease-enter) both;
+}
+
+.ld-route-stage[data-animating="true"][data-nav="back"] {
+  animation: ld-route-back var(--ld-dur-route) var(--ld-ease-enter) both;
+}
+
+.ld-route-stage[data-animating="true"][data-nav="switch"] {
+  animation: ld-route-switch 190ms var(--ld-ease-out) both;
+}
+
+@keyframes ld-route-forward {
+  from { opacity: 0.72; transform: translate3d(12px, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes ld-route-back {
+  from { opacity: 0.72; transform: translate3d(-12px, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes ld-route-switch {
+  from { opacity: 0.78; transform: translate3d(0, 4px, 0) scale(0.996); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ==========================================================================
+   Standard Animated Modal & Bottom Sheet
+   ========================================================================== */
+.ld-modal-backdrop {
+  position: fixed;
+  inset: var(--vvo, 0px) 0 auto;
+  height: var(--vvh, 100dvh);
+  z-index: 160;
+  display: grid;
+  place-items: center;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: var(--ld-backdrop);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  overscroll-behavior: contain;
+  opacity: 0;
+  transition: opacity var(--ld-dur-fast) var(--ld-ease-exit);
+}
+
+.ld-modal-backdrop[data-state="open"] {
+  opacity: 1;
+  transition: opacity 210ms var(--ld-ease-out);
+}
+
+.ld-modal-backdrop[data-state="closed"] {
+  pointer-events: none;
+}
+
+.ld-modal-card {
+  width: min(440px, 100%);
+  max-block-size: calc(100% - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px;
+  border: 1px solid var(--ld-modal-line);
+  border-radius: 16px;
+  background: var(--ld-modal-bg);
+  color: var(--ld-modal-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  opacity: 0;
+  transform: translate3d(0, 10px, 0) scale(0.98);
+  transition:
+    opacity var(--ld-dur-fast) var(--ld-ease-exit),
+    transform var(--ld-dur-fast) var(--ld-ease-exit);
+}
+
+.ld-modal-backdrop[data-state="open"] .ld-modal-card {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 220ms var(--ld-ease-out),
+    transform 280ms var(--ld-ease-enter);
+}
+
+.ld-modal-card.ld-modal-wide {
+  width: min(560px, 100%);
+}
+
+.ld-sheet-handle {
+  display: none;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 24%, transparent);
+  margin: 0 auto 10px;
+  flex: none;
+}
+
+.ld-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ld-modal-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 660;
+  letter-spacing: -0.01em;
+}
+
+.ld-modal-lead {
+  margin: 4px 0 10px;
+  color: var(--ld-modal-muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.ld-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.ld-modal-actions button {
+  min-height: 38px;
+  padding-inline: 16px;
+  border-radius: 10px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+/* Mobile portrait: native bottom sheet with drag handle */
+@media (max-width: 600px) {
+  .ld-modal-backdrop {
+    align-items: end;
+    padding: 12px 0 0;
+  }
+
+  .ld-modal-card,
+  .ld-modal-card.ld-modal-wide {
+    width: 100%;
+    max-block-size: calc(var(--vvh, 100dvh) - max(18px, env(safe-area-inset-top)));
+    border-radius: 20px 20px 0 0;
+    border-bottom: 0;
+    padding: 10px max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    transform: translate3d(0, 48px, 0);
+  }
+
+  .ld-modal-backdrop[data-state="open"] .ld-modal-card {
+    transform: translate3d(0, 0, 0);
+    transition:
+      opacity 220ms var(--ld-ease-out),
+      transform var(--ld-dur-sheet) var(--ld-ease-enter);
+  }
+
+  .ld-sheet-handle {
+    display: block;
+  }
+
+  .ld-modal-actions {
+    gap: 10px;
+  }
+
+  .ld-modal-actions button {
+    flex: 1;
+    min-height: 44px;
+    font-size: 14.5px;
+  }
+}
+
+/* Mobile landscape: compact centered modal with safe-area padding and internal scroll */
+@media (orientation: landscape) and (max-height: 540px) and (max-width: 960px) {
+  .ld-modal-backdrop {
+    align-items: center;
+    padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+
+  .ld-modal-card,
+  .ld-modal-card.ld-modal-wide {
+    width: min(460px, 100%);
+    max-block-size: calc(var(--vvh, 100dvh) - 16px);
+    border-radius: 16px;
+    border-bottom: 1px solid var(--ld-modal-line);
+    padding: 14px 16px;
+    transform: translate3d(0, 10px, 0) scale(0.98);
+  }
+
+  .ld-sheet-handle {
+    display: none;
+  }
+
+  .ld-modal-actions button {
+    min-height: 36px;
+    font-size: 13.5px;
+  }
+}
+
+/* ==========================================================================
+   Animated Interactive Image Lightbox (Zoom / Pinch / Pan / Rotate)
+   ========================================================================== */
+.ld-image-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 240px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.04), transparent 72%),
+    #0a0d12;
+}
+
+html[data-theme="light"] .ld-image-stage {
+  background:
+    radial-gradient(circle at 50% 45%, rgba(15, 23, 42, 0.03), transparent 72%),
+    #11151d;
+}
+
+.ld-image-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.ld-image-stage.is-zoomed {
+  cursor: grab;
+}
+
+.ld-image-stage.is-zoomed.is-dragging {
+  cursor: grabbing;
+}
+
+.ld-image-viewport {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 20px 16px 76px;
+  pointer-events: none;
+}
+
+.ld-image-stage .file-preview-media {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  margin: 0;
+  border-radius: 6px;
+  object-fit: contain;
+  pointer-events: auto;
+  transform-origin: center center;
+  will-change: transform;
+  background-color: transparent;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.06) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  outline: 1px solid rgba(255, 255, 255, 0.1);
+  outline-offset: -1px;
+  -webkit-user-drag: none;
+}
+
+.ld-image-stage.is-animating .file-preview-media {
+  transition: transform 240ms var(--ld-ease-enter);
+}
+
+.ld-zoom-controls {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translate3d(-50%, 0, 0);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(18, 22, 30, 0.84);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  color: #f1f5f9;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  transition:
+    opacity 200ms var(--ld-ease-out),
+    transform 220ms var(--ld-ease-enter);
+  animation: ld-zoom-bar-in 220ms var(--ld-ease-enter) both;
+}
+
+.ld-image-stage.controls-hidden .ld-zoom-controls {
+  opacity: 0;
+  transform: translate3d(-50%, 14px, 0);
+  pointer-events: none;
+}
+
+.ld-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #e2e8f0;
+  font: 560 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms var(--ld-ease-out), color 140ms var(--ld-ease-out), transform 100ms var(--ld-ease-out);
+}
+
+@media (hover: hover) {
+  .ld-zoom-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+}
+
+.ld-zoom-btn:active:not(:disabled) {
+  transform: scale(0.94);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ld-zoom-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.ld-zoom-btn svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ld-zoom-pct {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ld-zoom-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: rgba(255, 255, 255, 0.14);
+  flex: none;
+}
+
+.ld-zoom-hint {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translate3d(-50%, 0, 0);
+  z-index: 5;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(15, 19, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(241, 245, 249, 0.82);
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms var(--ld-ease-out), transform 200ms var(--ld-ease-out);
+}
+
+.ld-zoom-hint.visible {
+  opacity: 1;
+}
+
+@keyframes ld-zoom-bar-in {
+  from { opacity: 0; transform: translate3d(-50%, 10px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
+}
+
+@media (orientation: landscape) and (max-height: 540px) and (max-width: 960px) {
+  .ld-image-viewport {
+    padding: 8px max(16px, env(safe-area-inset-right)) 54px max(16px, env(safe-area-inset-left));
+  }
+  .ld-zoom-controls {
+    bottom: max(8px, env(safe-area-inset-bottom));
+    padding: 3px 5px;
+  }
+  .ld-zoom-btn {
+    min-width: 30px;
+    height: 30px;
+  }
+}
+
+/* ==========================================================================
+   Animated Tip / Tooltip & Shared Keyframes
+   ========================================================================== */
+@keyframes ld-tip-in {
+  from { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes ld-sheet-in {
+  from { opacity: 0; transform: translate3d(0, 28px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes ld-pop-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes ld-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Desktop hover tooltips for any button carrying data-tip (never latches on touch) */
+@media (hover: hover) {
+  [data-tip] {
+    position: relative;
+  }
+  [data-tip]:not([aria-expanded="true"]):hover::after,
+  [data-tip]:not([aria-expanded="true"]):focus-visible::after {
+    animation: ld-tip-in var(--ld-dur-tip) var(--ld-ease-out) both;
+  }
+}
+
+/* Reduced motion global fallback for App-Shell primitives */
+@media (prefers-reduced-motion: reduce) {
+  .ld-route-stage[data-animating="true"],
+  .ld-zoom-controls {
+    animation: ld-fade-in 120ms linear both !important;
+  }
+  .ld-modal-backdrop,
+  .ld-modal-card,
+  .ld-image-stage.is-animating .file-preview-media {
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -195,7 +195,7 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 <span className={"crumb-sep"} aria-hidden={"true"}>{"/"}</span>
 <h1 id={"title"} {...bindings["title"]}>{content["title"] ?? <>{"新建会话"}</>}</h1>
 </div>
-<div className={"topbar-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}><a href="/browser" className="mode-tab">浏览器</a><a href={"/terminal"} className={"mode-tab"}>{"终端"}</a>
+<div className={"topbar-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}><a href={"/terminal"} className={"mode-tab"}>{"终端"}</a>
 <span className={"mode-tab active"} aria-current={"page"}>{"Antigravity"}</span>
 <a href={"/codex"} className={"mode-tab"}>{"Codex"}</a>
 </nav>

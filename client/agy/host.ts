@@ -3,6 +3,7 @@ import type { AgentCall, AgentItem } from '../../shared/agents.ts';
 import type { ConversationSummary, SidecarCall } from './types.ts';
 import type { PluginReport } from './plugins.ts';
 import type { AgentConfig } from '../agents/antigravity.ts';
+import type { AgentHealth } from '../agents/manager.ts';
 type ChatItem = Omit<AgentItem, 'operations'>;
 import { errorMessage } from '../../shared/errors.ts';
 import { createHash } from 'node:crypto';
@@ -16,6 +17,9 @@ import { PluginPanels } from './plugins.ts';
 import { localUsage } from './usage.ts';
 import { readLocalFile } from '../files/read.ts';
 import { uploads } from '../files/upload.ts';
+
+const POLL_MS = 4000;
+const CATALOG_RESYNC_MS = 30_000;
 
 async function readActivity(id: string, start: number) {
   if (!await sessionsEnabled(configDir)) return;
@@ -33,13 +37,15 @@ export class AgyHost {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private closed = false;
   private signature = '';
+  private lastPublished = 0;
+  private chatHealth?: AgentHealth;
   private usageRequest: ReturnType<typeof localUsage> | null = null;
   private usageRefreshing = false;
   private usageRefreshAt = 0;
-  private publish: (event: Record<string, unknown>) => void;
-  private status: (detail: string, reports?: PluginReport[]) => void;
+  private publish: (event: Record<string, unknown>) => boolean;
+  private status: (detail: string, reports?: PluginReport[], health?: AgentHealth) => void;
   /** @param {{ projectIds?: string[], pluginIds?: string[] }} config */
-  constructor({ projectIds = [], pluginIds = [] }: AgentConfig, publish: (event: Record<string, unknown>) => void, status: (detail: string, reports?: PluginReport[]) => void) {
+  constructor({ projectIds = [], pluginIds = [] }: AgentConfig, publish: (event: Record<string, unknown>) => boolean, status: (detail: string, reports?: PluginReport[], health?: AgentHealth) => void) {
     this.projectIds = projectIds; this.publish = publish; this.status = status;
     this.plugins = new PluginPanels(pluginIds, { projectIds });
     this.chats = new Map();
@@ -49,17 +55,21 @@ export class AgyHost {
 
   async refreshChats() {
     const names = new Map((await projects()).filter(p => this.projectIds.includes(p.id)).map(p => [p.id, p.name]));
-    let socket;
+    let socket, chatDetail;
+    let health: AgentHealth | undefined;
     try {
-      this.chatDetail = '在 LinkDeck 桌面端的「Agent」面板中打开「允许手机新建和续聊」';
+      chatDetail = '在 LinkDeck 桌面端的「Agent」面板中打开「允许手机新建和续聊」';
       if (await sessionsEnabled(configDir)) {
+        health = 'recovering';
         await installSidecar(configDir);
         socket = await endpoint(dataDir);
-        if (!socket) this.chatDetail = '开关已开启，等待本机 Antigravity 连接扩展';
-        else this.chatDetail = socket.userTurns ? '可新建和继续会话' : '开关已开启，正在等待 Antigravity 加载更新后的会话扩展';
+        if (socket?.userTurns) health = 'writable';
+        if (!socket) chatDetail = '开关已开启，等待本机 Antigravity 连接扩展';
+        else chatDetail = socket.userTurns ? '可新建和继续会话' : '开关已开启，正在等待 Antigravity 加载更新后的会话扩展';
       }
     } catch (error) {
-      this.chatDetail = '会话扩展连接失败：' + errorMessage(error);
+      health = 'recovering';
+      chatDetail = '会话扩展连接失败：' + errorMessage(error);
     }
     const items = new Map<string, ChatItem>();
     for (const [projectId, project] of names) {
@@ -72,6 +82,8 @@ export class AgyHost {
         project: names.get(row.projectId)!, projectId: row.projectId, updatedAt, writable: Boolean(socket?.userTurns), runStatus: row.runStatus });
     }
     this.chats = items;
+    this.chatDetail = chatDetail;
+    this.chatHealth = health;
   }
 
   async poll(plugins: boolean) {
@@ -88,9 +100,21 @@ export class AgyHost {
           id, status: 'error', panelCount: 0, detail: this.pluginDetail.slice(0, 1200),
         }]));
       }
-      else { this.chats.clear(); this.chatDetail = '读取会话失败：' + errorMessage(error); }
+      else { this.chatHealth = 'recovering'; this.chats.clear(); this.chatDetail = '读取会话失败：' + errorMessage(error); }
     }
     if (this.closed) return;
+    try {
+      this.publishCatalog();
+    } catch (error) {
+      this.signature = '';
+      this.status('会话目录同步失败，将自动重试：' + errorMessage(error), [...this.plugins.reports.values()], 'recovering');
+    }
+    if (this.closed) return;
+    const timer = setTimeout(() => { this.timers.delete(timer); void this.poll(plugins); }, POLL_MS);
+    this.timers.add(timer);
+  }
+
+  private publishCatalog() {
     const items = [...this.chats.values(), ...this.plugins.items.values()];
     // Keep shared projects and plugin entry points accessible when history hits the wire limit,
     // and retain running and most recent chats first within the 512-item budget.
@@ -108,14 +132,14 @@ export class AgyHost {
     const catalog = items.slice(0, 512).map(({ id, kind, title, project, projectId, updatedAt, writable, runStatus }) => ({ id, kind, title, project, projectId, updatedAt, writable, runStatus }));
     const reports = [...this.plugins.reports.values()];
     const signature = JSON.stringify([catalog, detail, reports]);
-    if (this.signature !== signature) {
-      this.signature = signature;
-      this.publish({ type: 'agy-catalog', items: catalog, chatDetail: this.chatDetail.slice(0, 800) });
-      // Capability diagnostics belong to the local selector, not the relay catalog.
-      this.status(detail, reports);
+    // Periodically resend the snapshot so a stale Web catalog can converge even without local edits.
+    if (this.signature === signature && Date.now() - this.lastPublished < CATALOG_RESYNC_MS) return;
+    if (this.publish({ type: 'agy-catalog', items: catalog, chatDetail: this.chatDetail.slice(0, 800) }) === false) {
+      throw new Error('中转连接不可用');
     }
-    const timer = setTimeout(() => { this.timers.delete(timer); void this.poll(plugins); }, 4000);
-    this.timers.add(timer);
+    this.lastPublished = Date.now();
+    this.signature = signature;
+    this.status(detail, reports, this.chatHealth ?? 'readable');
   }
 
   start() {

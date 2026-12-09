@@ -2,6 +2,7 @@ import type { ModelOption, ModelOptions } from '../../shared/conversation.ts';
 import type { Usage } from './types.ts';
 import { popupMenu } from './agy-select.ts';
 import { usagePanel } from './agy-usage.ts';
+import { isCompactLandscapeViewport } from '../ui/viewport.ts';
 
 export function modelPicker(button: HTMLButtonElement, menu: HTMLElement, label: HTMLElement, onRetry: () => void, onSelect: (id: string) => void, loadUsage?: (refresh: boolean) => Promise<Usage>) {
   let options: ModelOption[] = [];
@@ -61,12 +62,13 @@ export function modelPicker(button: HTMLButtonElement, menu: HTMLElement, label:
     if (restore) parent?.focus();
   }
   function showSubmenu(level: number, trigger: HTMLButtonElement, submenu: HTMLElement, focus: boolean, width: number, dispose?: () => void) {
+    const mobileSheet = window.innerWidth < 800 || isCompactLandscapeViewport();
     const bounds = menu.getBoundingClientRect();
     const workspace = menu.closest('.workspace')?.getBoundingClientRect();
     const right = Math.min(window.innerWidth, workspace?.right ?? window.innerWidth) - bounds.right;
     const left = bounds.left - Math.max(0, workspace?.left ?? 0);
-    const stack = Math.max(right, left) < width;
-    if (!focus && !dispose && (window.innerWidth < 800 || (level === 0 ? stack : menu.classList.contains('submenu-stack')))) return;
+    const stack = mobileSheet || Math.max(right, left) < width;
+    if (!focus && !dispose && (mobileSheet || (level === 0 ? stack : menu.classList.contains('submenu-stack')))) return;
     if (openGroups[level]?.trigger !== trigger) {
       closeGroups(level);
       openGroups.push({ trigger, submenu, dispose });
@@ -79,7 +81,7 @@ export function modelPicker(button: HTMLButtonElement, menu: HTMLElement, label:
         menu.classList.toggle('submenu-stack', stack);
       }
       // Align side panels with their trigger while keeping the last option on screen.
-      if (!dispose && !menu.classList.contains('submenu-stack') && window.innerWidth >= 800) {
+      if (!dispose && !menu.classList.contains('submenu-stack') && !mobileSheet) {
         const bottom = Math.min(window.innerHeight, workspace?.bottom ?? window.innerHeight);
         const top = Math.max(Math.max(0, workspace?.top ?? 0) + 8, Math.min(trigger.getBoundingClientRect().top, bottom - submenu.offsetHeight - 8));
         if (Number.isFinite(top)) submenu.style.top = `${top - bounds.top}px`;

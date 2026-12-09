@@ -68,7 +68,7 @@ export interface TerminalViewBindings {
 }
 // Preserve the established element order, IDs and classes; behavior is supplied by the page.
 export type TerminalViewContent = Partial<Record<keyof TerminalViewBindings | 'terminal-sources', ReactNode>>;
-export function TerminalView({ bindings = {}, content = {} }: { bindings?: TerminalViewBindings; content?: TerminalViewContent }) {
+export function TerminalView({ bindings = {}, content = {}, extra }: { bindings?: TerminalViewBindings; content?: TerminalViewContent; extra?: ReactNode }) {
 return <><div id={"workspace"} className={"workspace"} hidden {...bindings["workspace"]}>{content["workspace"] ?? <><header className={"topbar"}><div className={"topbar-left"}><button type={"button"} id={"drawer-toggle"} className={"btn-icon btn-ghost"} aria-label={"切换会话列表"} aria-expanded={"false"} title={"切换会话列表 (⌘\\\\)"} {...bindings["drawer-toggle"]}>{content["drawer-toggle"] ?? <><svg className={"icon"} viewBox={"0 0 24 24"}><rect x={"3"} y={"3"} width={"18"} height={"18"} rx={"2"}></rect>
 <line x1={"9"} y1={"3"} x2={"9"} y2={"21"}></line>
 </svg>
@@ -84,7 +84,6 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 </>}</button>
 </div>
 <div className={"top-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}>{content["terminal-sources"] ?? <span className={"mode-tab active"} aria-current={"page"}>{"终端"}</span>}
-<a href="/browser" className="mode-tab mode-agent"><span>浏览器</span></a>
 <a href={"/agy"} className={"mode-tab mode-agent"}><span className={"mode-dot"} aria-hidden={"true"}></span>
 <span>{"Antigravity"}</span>
 </a>
@@ -346,5 +345,6 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 </div>
 </>}</div>
 <div id={"toast-region"} className={"toast-region"} aria-live={"polite"} aria-atomic={"true"} {...bindings["toast-region"]}>{content["toast-region"] ?? <></>}</div>
+{extra}
 </>;
 }

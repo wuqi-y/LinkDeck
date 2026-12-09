@@ -1,14 +1,17 @@
 import { agentCatalog, errorMessage, providerId } from '../../shared/agents.ts';
 import type { AgentHost, AgentEvent, AgentCall } from '../../shared/agents.ts';
 
+export type AgentHealth = 'readable' | 'writable' | 'recovering';
+export type AgentStatus = (detail: string, reports?: unknown[], health?: AgentHealth) => void;
+
 export interface AgentDefinition<Config = unknown> {
   id: string;
   name: string;
   enabled(config: Config): boolean;
-  create(config: Config, publish: (event: AgentEvent) => void, status: (detail: string, reports?: unknown[]) => void): AgentHost;
+  create(config: Config, publish: (event: AgentEvent) => boolean, status: AgentStatus): AgentHost;
 }
-type Publish = (message: Record<string, unknown>) => void;
-type Status = (id: string, detail: string, reports: unknown[]) => void;
+type Publish = (message: Record<string, unknown>) => boolean;
+type Status = (id: string, detail: string, reports: unknown[], health?: AgentHealth) => void;
 
 /** A connection owns its hosts: reconnect never reuses a previous generation. */
 export class AgentManager<Config> {
@@ -36,9 +39,9 @@ export class AgentManager<Config> {
     this.hosts.delete(id);
     const current = () => !this.closed && this.revisions.get(id) === revision;
     const emit = (event: AgentEvent) => {
-      if (!current()) return;
+      if (!current()) return false;
       if (event.type === 'agent-catalog') event = { ...event, items: agentCatalog(event.items), detail: event.detail.slice(0, 800) };
-      this.publish({ ...event, provider: id, ...(event.type === 'agent-catalog' && { name: def.name }) });
+      return this.publish({ ...event, provider: id, ...(event.type === 'agent-catalog' && { name: def.name }) });
     };
     // Revoke the relay catalog before awaiting shutdown. Late reads and results
     // from the old host must never restore access after the local switch is off.
@@ -48,7 +51,7 @@ export class AgentManager<Config> {
     if (previous) await this.closeHost(id, previous, current);
     if (!current() || !enabled) return;
     try {
-      const host = def.create(config, emit, (detail, reports = []) => { if (current()) this.status(id, detail, reports); });
+      const host = def.create(config, emit, (detail, reports = [], health) => { if (current()) this.status(id, detail, reports, health); });
       this.hosts.set(id, host);
       await host.start();
     } catch (error) {

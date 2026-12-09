@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createElement, StrictMode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { CodexPage } from '../frontend/codex/CodexPage.tsx';
+import { CodexSidebar } from '../frontend/codex/CodexSidebar.tsx';
 import { CodexSession } from '../frontend/codex/CodexSession.tsx';
 import { CodexConversation } from '../frontend/codex/CodexConversation.tsx';
 import { WorkspaceContext } from '../frontend/state/context.tsx';
@@ -443,6 +444,42 @@ test('Codex welcome sorts projects by latest chat while the sidebar prioritizes 
   assert.deepEqual(projectNames, ['RunningProj', 'RecentProj', 'OldProj', 'EmptyProj']);
   const runChats = [...dom.document.querySelector('.cx-project-group').querySelectorAll('.cx-thread-title')].map(el => el.textContent);
   assert.deepEqual(runChats, ['Active Older', 'Idle Newer']);
+});
+
+test('mobile sidebar previews a clipped title before navigating and opens a fitting title directly', async t => {
+  const dom = await reactDom(t, 390);
+  const workspace = createWorkspace(environment(new Socket()));
+  const longTitle = '检查当前项目的浏览器兼容性'.repeat(5);
+  workspace.store.setState({ devices: [{ id: 'mac', name: 'Mac', agents: [{ id: 'codex',
+    items: [{ ...chat, title: longTitle }, { ...chat, id: 'short' }] }] }] });
+  let navigations = 0;
+  await dom.render(createElement(WorkspaceContext.Provider, { value: workspace },
+    createElement(MemoryRouter, { initialEntries: ['/codex'] },
+      createElement(CodexSidebar, { mobile: true, onNavigate: () => navigations++ }))));
+  const [long, short] = dom.document.querySelectorAll('.cx-thread-title');
+  // Linkedom has no layout engine, so supply the measured text and available widths.
+  for (const [label, width] of [[long, 500], [short, 120]]) {
+    Object.defineProperties(label, { scrollWidth: { value: width }, clientWidth: { value: 120 } });
+  }
+  const tap = label => dom.act(async () => {
+    const click = new dom.window.Event('click', { bubbles: true, cancelable: true });
+    click.button = 0;
+    label.dispatchEvent(click);
+  });
+  await tap(long);
+  const tip = dom.document.getElementById(long.parentElement.getAttribute('aria-describedby'));
+  assert.equal(tip.getAttribute('role'), 'tooltip');
+  assert.ok(tip.textContent.includes(longTitle));
+  assert.equal(navigations, 0);
+  await dom.act(async () => short.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true })));
+  assert.equal(dom.document.querySelector('[role="tooltip"]'), null);
+  await tap(long);
+  await tap(long);
+  assert.equal(navigations, 1);
+  assert.equal(long.parentElement.getAttribute('aria-current'), 'page');
+  await tap(short);
+  assert.equal(navigations, 2);
+  assert.equal(short.parentElement.getAttribute('aria-current'), 'page');
 });
 
 test('Codex sidebar shows spinner without timestamp for running states and read-only conversation shows live thinking status', async t => {

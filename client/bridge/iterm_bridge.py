@@ -258,6 +258,8 @@ class Bridge:
             if sessions != previous:
                 emit({"type": "sessions", "sessions": sessions})
                 previous = sessions
+            else:
+                emit({"type": "catalog-heartbeat"})
             await asyncio.sleep(2)
 
     async def watch_screen(self, session_id):
@@ -445,4 +447,9 @@ if __name__ == "__main__":
     # The SDK can print authentication diagnostics; keep them away from JSONL stdout.
     sys.stdout = sys.stderr
     emit({"type": "status", "status": "connecting", "detail": "正在连接 iTerm2，请留意本机授权提示"})
-    iterm2.run_until_complete(main, retry=False)
+    try:
+        iterm2.Connection().run_until_complete(main, retry=False)
+    except ConnectionRefusedError as error:
+        # Temporary transport loss is retryable. Native authorization errors require user action.
+        print(error, file=sys.stderr)
+        sys.exit(75)

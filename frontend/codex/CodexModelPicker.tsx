@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CodexModelInfo } from '../../shared/codex.ts';
 import { Icon } from '../components/Icon.tsx';
 import { usePresence } from '../ui/presence.ts';
+import { useIsMobile } from '../ui/viewport.ts';
 
 const EFFORT_LABELS: Record<string, string> = {
   minimal: '极低',
@@ -35,8 +36,36 @@ export function CodexModelPicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const presence = usePresence(open);
+  const presence = usePresence(open, 170);
+  const mobile = useIsMobile(760);
+
+  useLayoutEffect(() => {
+    const node = popoverRef.current;
+    if (!open || !node || mobile) {
+      if (node) node.style.translate = '';
+      return;
+    }
+    const align = () => {
+      node.style.translate = '';
+      const rect = node.getBoundingClientRect?.();
+      if (!rect || !rect.width) return;
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      let dx = 0;
+      if (rect.left < 10) dx = 10 - rect.left;
+      else if (rect.right > vw - 10) dx = vw - 10 - rect.right;
+      if (dx) node.style.translate = `${Math.round(dx)}px 0`;
+    };
+    align();
+    window.addEventListener('resize', align);
+    window.addEventListener('orientationchange', align);
+    return () => {
+      window.removeEventListener('resize', align);
+      window.removeEventListener('orientationchange', align);
+      node.style.translate = '';
+    };
+  }, [open, view, mobile]);
 
   const currentModel = models.find(m => m.model === selectedModel || m.id === selectedModel) || models[0];
   const efforts = currentModel?.supportedReasoningEfforts || [];
@@ -65,8 +94,8 @@ export function CodexModelPicker({
     };
   }, [open]);
 
-  if (!models.length) {
-    return <span className="cx-model-static">Codex</span>;
+  if (!models.length || !selectedModel) {
+    return <span className="cx-model-static">{selectedModel ? selectedModel : models.length ? '…' : 'Codex'}</span>;
   }
 
   const displayName = currentModel?.displayName || selectedModel || 'Codex';
@@ -104,14 +133,18 @@ export function CodexModelPicker({
       </button>
 
       {presence.mounted && (
+        <>
+        <div className="cx-model-backdrop" data-state={presence.state} aria-hidden="true" onPointerDown={() => setOpen(false)} />
         <div
+          ref={popoverRef}
           id={menuId}
           className={`cx-model-popover ${view === 'effort' ? 'cx-effort-popover' : 'cx-models-popover'}`}
           data-state={presence.state}
           inert={!open}
-          role="dialog"
+          role={open ? 'dialog' : undefined}
           aria-label="模型与思考强度"
         >
+          <span className="ld-sheet-handle" aria-hidden="true" />
           {view === 'effort' && hasMultipleEfforts ? (
             <div className="cx-effort-panel">
               <div className="cx-effort-badge">
@@ -141,7 +174,7 @@ export function CodexModelPicker({
                   pickByPointer(event.clientX);
                 }}
                 onPointerMove={event => {
-                  if (event.buttons === 1) pickByPointer(event.clientX);
+                  if (event.buttons === 1 || event.pointerType === 'touch') pickByPointer(event.clientX);
                 }}
                 onKeyDown={event => {
                   if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
@@ -161,7 +194,7 @@ export function CodexModelPicker({
                     <span key={opt.reasoningEffort} className={`cx-effort-dot${idx === effortIndex ? ' current' : ''}`} title={effortLabel(opt.reasoningEffort)} />
                   ))}
                 </div>
-                <div className="cx-effort-thumb" style={{ left: `calc(${fillPercent}% - ${effortIndex === maxIndex ? 26 : effortIndex === 0 ? 0 : 13}px)` }} />
+                <div className="cx-effort-thumb" style={{ left: effortIndex === 0 ? '1px' : effortIndex === maxIndex ? 'calc(100% - var(--cx-thumb, 26px) - 1px)' : `calc(${fillPercent}% - var(--cx-thumb, 26px) / 2)` }} />
               </div>
             </div>
           ) : (
@@ -190,6 +223,7 @@ export function CodexModelPicker({
             </div>
           )}
         </div>
+        </>
       )}
     </div>
   );

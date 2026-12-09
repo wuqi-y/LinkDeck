@@ -126,8 +126,39 @@ test('Mac routes hosted shells and iTerm2 simultaneously, then keeps the hosted 
   assert.equal((await error).status, 'ready');
   assert.deepEqual(connection.state.sessions.map(s => s.id), [native]);
   assert.equal(pty.killed, false);
+  assert.match(connection.state.iterm2.detail, /自动重连/);
+  const recovered = await next(socket, 'sessions', m => m.sessions.some(s => s.id === 'pane'));
+  assert.deepEqual(recovered.sessions.map(s => s.id), [native, 'pane']);
+  assert.equal(connection.state.iterm2.status, 'ready');
   const close = next(socket, 'terminal-close-result');
   socket.send(JSON.stringify({ type: 'terminal-close', requestId: 'close', sessionId: native }));
   assert.equal((await close).error, null);
   assert.equal(pty.killed, true);
+});
+
+test('an open relay that never registers times out, reconnects, and honors manual disconnect', { timeout: 18_000 }, async t => {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(server, 'listening');
+  const connection = new Connection({ root: '.', identity, agents: [], enableITerm2: false });
+  t.after(() => { connection.stop(); server.close(); });
+  const accepted = once(server, 'connection');
+  connection.start({ serverUrl: `http://127.0.0.1:${server.address().port}/`, token: 't'.repeat(32), name: 'PC' });
+  const [first] = await accepted;
+  await next(first, 'hello');
+  const waitingForRetry = new Promise(resolve => {
+    function changed(state) {
+      if (state.relay === 'offline' && state.reconnecting) { connection.off('state', changed); resolve(state); }
+    }
+    connection.on('state', changed);
+  });
+  assert.match((await waitingForRetry).detail, /注册超时/);
+  const reconnected = once(server, 'connection');
+  const [second] = await reconnected;
+  await next(second, 'hello');
+  const online = once(connection, 'state');
+  second.send(JSON.stringify({ type: 'registered' }));
+  assert.equal((await online)[0].relay, 'online');
+  connection.stop();
+  assert.equal(connection.state.relay, 'offline');
+  assert.equal(connection.state.reconnecting, false);
 });

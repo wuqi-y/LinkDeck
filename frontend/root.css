@@ -10,6 +10,60 @@ html[data-theme="light"] { background: #eef2f6; color-scheme: light; }
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.ld-loading-status.stage {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+}
+.ld-loading-logo {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.25em;
+  block-size: 1.25em;
+  margin-block-start: 0.14em;
+  flex: none;
+}
+.ld-loading-logo svg {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  animation: ld-logo-pulse 1.9s ease-in-out infinite;
+}
+.ld-loading-status.stage .ld-loading-logo {
+  inline-size: 46px;
+  block-size: 46px;
+  margin-block-start: 0;
+}
+.ld-loading-status.stage .ld-loading-logo::before {
+  content: "";
+  position: absolute;
+  inset: -12px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(52, 211, 153, 0.24) 0%, rgba(56, 189, 248, 0.12) 48%, transparent 72%);
+  pointer-events: none;
+  animation: ld-logo-halo 1.9s ease-in-out infinite;
+}
+html[data-theme="light"] .ld-loading-status.stage .ld-loading-logo::before {
+  background: radial-gradient(circle, rgba(13, 148, 136, 0.2) 0%, rgba(2, 132, 199, 0.1) 48%, transparent 72%);
+}
+.ld-loading-status.stage .ld-loading-text {
+  animation: ld-logo-text-pulse 1.9s ease-in-out infinite;
+}
+.ld-logo-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ld-logo-twinkle 1.9s ease-in-out infinite;
+}
+.ld-logo-node {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ld-logo-twinkle 1.9s ease-in-out -0.55s infinite;
+}
 .ld-loading-spinner {
   display: inline-block;
   inline-size: 1em;
@@ -23,4 +77,35 @@ html[data-theme="light"] { background: #eef2f6; color-scheme: light; }
 }
 .ld-loading-slow { display: block; font-size: 0.9em; opacity: 0.8; }
 @keyframes ld-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .ld-loading-spinner { animation: none; } }
+@keyframes ld-logo-pulse {
+  0%, 100% {
+    opacity: 0.56;
+    transform: scale(0.96);
+    filter: drop-shadow(0 0 4px rgba(52, 211, 153, 0.14));
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.02);
+    filter: drop-shadow(0 0 14px rgba(52, 211, 153, 0.34));
+  }
+}
+@keyframes ld-logo-halo {
+  0%, 100% { opacity: 0.35; transform: scale(0.88); }
+  50% { opacity: 0.95; transform: scale(1.06); }
+}
+@keyframes ld-logo-twinkle {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  45%, 55% { opacity: 1; transform: scale(1.08); }
+}
+@keyframes ld-logo-text-pulse {
+  0%, 100% { opacity: 0.66; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ld-loading-spinner,
+  .ld-loading-logo svg,
+  .ld-loading-status.stage .ld-loading-logo::before,
+  .ld-loading-status.stage .ld-loading-text,
+  .ld-logo-spark,
+  .ld-logo-node { animation: none; }
+}

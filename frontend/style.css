@@ -131,7 +131,7 @@ h1, h2, h3 { font-weight: 600; }
 .new-conversation h2 { color: var(--accent); font-size: 28px; margin: 18px 0 8px; overflow-wrap: anywhere; }
 .new-conversation p { margin: 0; }
 .load-older { display: flex; align-items: center; justify-content: center; min-height: 28px; margin: 0 0 16px; color: var(--muted); font-size: 12px; }
-.load-older button { border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+.load-older button { border: 0; color: inherit; background: transparent; font: inherit; white-space: nowrap; cursor: pointer; }
 .transcript { width: 100%; }
 .message { font-size: 16px; line-height: 1.85; overflow-wrap: anywhere; position: relative; }
 .assistant-message { padding: 10px 0 26px; }
@@ -149,7 +149,7 @@ h1, h2, h3 { font-weight: 600; }
 .markdown-message pre { background: var(--sidebar); padding: 16px; border-radius: 10px; overflow: auto; white-space: pre; }
 .code-block { margin: 18px 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--sidebar); }
 .code-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 14px; color: var(--muted); font-size: 12px; }
-.code-heading button { padding: 4px 7px; font-size: 11px; border: 0; background: transparent; }
+.code-heading button { padding: 4px 7px; font-size: 11px; border: 0; background: transparent; white-space: nowrap; flex-shrink: 0; }
 .code-block pre { margin: 0; border-radius: 0; }
 .markdown-message code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
 .markdown-message :not(pre) > code { background: var(--composer); border-radius: 6px; padding: 2px 6px; }
@@ -220,7 +220,7 @@ h1, h2, h3 { font-weight: 600; }
 .file-access { margin: 16px 0; font-size: 12px; }
 .file-access form > div { display: flex; gap: 8px; margin-top: 10px; }
 .file-access input { font-size: 12px; padding: 9px; }
-.file-access button { flex-shrink: 0; padding: 7px 10px; }
+.file-access button { flex-shrink: 0; padding: 7px 10px; white-space: nowrap; }
 @media (min-width: 1600px) {
   :root { --directory-width: 346px; }
   .conversation-details { width: 361px; margin-right: 9px; }

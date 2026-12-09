@@ -1,6 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { CodexFileChangeSummary, CodexGitSummary } from '../../shared/codex.ts';
 import { Icon } from '../components/Icon.tsx';
+import { usePresence } from '../ui/presence.ts';
+import { useSwipeDismiss } from '../ui/gesture.ts';
+import { useIsMobile } from '../ui/viewport.ts';
+import { useMedia } from '../ui/preferences.ts';
 
 export interface CodexInspectorData {
   git?: CodexGitSummary | null;
@@ -37,8 +41,19 @@ export function CodexInspector({
 }) {
   const [showAllSources, setShowAllSources] = useState(false);
   const [manualPath, setManualPath] = useState('');
+  const presence = usePresence(open, 200);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const mobile = useIsMobile(760);
+  const portraitSheet = useMedia('(max-width: 760px)');
 
-  if (!open) return null;
+  useSwipeDismiss({
+    target: cardRef,
+    enabled: open && mobile,
+    direction: portraitSheet ? 'down' : 'right',
+    onDismiss: onClose,
+  });
+
+  if (!presence.mounted) return null;
 
   const git = data.git;
   const branch = git?.branch || data.gitBranch || '';
@@ -50,8 +65,11 @@ export function CodexInspector({
   const visibleSources = showAllSources ? data.sources : data.sources.slice(0, 5);
 
   return (
-    <aside id="codex-inspector" className="cx-inspector" aria-label="更改与来源">
-      <div className="cx-inspector-card">
+    <>
+      <div className="cx-inspector-backdrop" data-state={presence.state} aria-hidden="true" onPointerDown={onClose} />
+      <aside id="codex-inspector" className="cx-inspector" data-state={presence.state} inert={!open} aria-label="更改与来源">
+        <div ref={cardRef} className="cx-inspector-card">
+          <span className="ld-sheet-handle" aria-hidden="true" />
         <header className="cx-inspector-head">
           <span>更改</span>
           <button type="button" className="icon-button" aria-label="关闭右侧面板" onClick={onClose}>
@@ -175,5 +193,6 @@ export function CodexInspector({
         </details>
       </div>
     </aside>
+    </>
   );
 }

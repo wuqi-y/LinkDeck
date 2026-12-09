@@ -34,3 +34,32 @@ test('disconnect clears previously discovered capabilities', () => {
   connection.stopAgents();
   assert.deepEqual(connection.state.pluginReports, []);
 });
+
+test('Antigravity retries rejected catalogs, periodically resends unchanged items and stops on close', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const statuses = [], attempts = [];
+  const host = new AgyHost({ projectIds: ['shared'] }, event => {
+    attempts.push(event);
+    if (attempts.length === 1) throw new Error('校验失败');
+    return attempts.length !== 2;
+  }, (detail, _reports, health) => statuses.push({ detail, health }));
+  t.after(() => host.close());
+  host.refreshChats = async () => {
+    host.chats.set('chat', { id: 'chat', kind: 'chat', title: '共享会话', writable: false });
+  };
+  const advance = async ms => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  await host.poll(false);
+  assert.match(statuses.at(-1).detail, /校验失败/);
+  await advance(4000);
+  assert.equal(statuses.at(-1).health, 'recovering');
+  await advance(4000);
+  assert.equal(attempts.length, 3);
+  assert.equal(statuses.at(-1).health, 'readable');
+  for (let i = 0; i < 7; i++) await advance(4000);
+  assert.equal(attempts.length, 3);
+  await advance(4000);
+  assert.deepEqual(attempts[3], attempts[2]);
+  host.close();
+  await advance(60_000);
+  assert.equal(attempts.length, 4);
+});

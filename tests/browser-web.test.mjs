@@ -102,41 +102,17 @@ test('one-click setup can be cancelled before the first host update and ignores 
   assert.equal(dom.document.querySelector('[role="alert"]'), null);
 });
 
-test('home browser entry follows host status and returning to the panel preserves setup and errors', async t => {
+test('the retired desktop browser route shows the overview without a Chrome shortcut', async t => {
   const dom = await reactDom(t), ok = value => Promise.resolve({ ok: true, value });
-  let connects = 0, notify;
-  let host = { relay: 'online', bridge: 'offline', agents: {}, sessions: [], pluginReports: [],
-    config: { name: 'Mac', serverUrl: 'https://relay.test', projectIds: [], pluginIds: [], codexProjectIds: [] } };
   const client = createDesktop({
-    getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]), codexProjects: () => ok([]), sessionsEnabled: () => ok(false),
-    codexSharedMode: () => ok({ status: 'stopped', detail: '' }), onState: listener => { notify = listener; return () => {}; },
-    chromeDiscovery: () => ok({ installed: true, detail: 'Chrome found' }),
-    connectChrome: () => { connects++; return ok(host); },
+    getState: () => ok({ relay: 'online', bridge: 'offline', agents: {}, sessions: [], pluginReports: [], chrome,
+      config: { name: 'Mac', serverUrl: 'https://relay.test', projectIds: [], pluginIds: [], codexProjectIds: [] } }),
+    projects: () => ok([]), plugins: () => ok([]), codexProjects: () => ok([]), sessionsEnabled: () => ok(false),
+    codexSharedMode: () => ok({ status: 'stopped', detail: '' }), onState: () => () => {},
   });
-  const update = async (chrome, relay = 'online') => dom.act(async () => { host = { ...host, chrome, relay }; notify(host); });
-  await dom.render(createElement(MemoryRouter, null, createElement(DesktopPage, { client })));
-  assert.equal(dom.document.querySelector('#overview-browser-pill').textContent, '未开启');
-  await dom.click('#jump-browser');
-  assert.equal(dom.document.querySelector('#panel-browser').hidden, false);
-  assert.equal(dom.document.querySelector('#tab-browser').getAttribute('aria-selected'), 'true');
-  assert.equal(connects, 0, 'opening the panel does not authorize Chrome');
-  await update({ status: 'connecting', epoch: null, tabs: [], detail: '请开启远程调试，随后自动继续' });
-  await dom.click('#tab-overview');
-  assert.equal(dom.document.querySelector('#overview-browser-pill').textContent, '开启中');
-  assert.match(dom.document.querySelector('#overview-browser-detail').textContent, /自动继续/);
-  await dom.click('#jump-browser');
-  assert.match(dom.document.querySelector('#panel-browser button.btn-danger-subtle').textContent, /取消连接/);
-  await update({ status: 'error', epoch: null, tabs: [], detail: 'Chrome 拒绝了授权' });
-  assert.match(dom.document.querySelector('#panel-browser [role="alert"]').textContent, /拒绝了授权/);
-  await dom.click('#tab-overview');
-  assert.equal(dom.document.querySelector('#overview-browser-pill').textContent, '连接异常');
-  const ready = { ...chrome, tabs: [{ ...chrome.tabs[0], supported: true }, { id: 'settings', title: 'Settings', url: 'chrome://settings', supported: false }] };
-  await update(ready, 'offline');
-  assert.equal(dom.document.querySelector('#overview-browser-pill').textContent, '已连接');
-  assert.equal(dom.document.querySelector('#overview-browser-meta').textContent, '2 个标签页 · 1 个可操作');
-  assert.match(dom.document.querySelector('#overview-browser-detail').textContent, /连接中转服务/);
-  await update(ready);
-  assert.match(dom.document.querySelector('#overview-browser-detail').textContent, /远程 Web/);
+  await dom.render(createElement(MemoryRouter, { initialEntries: ['/browser'] }, createElement(DesktopPage, { client })));
+  assert.equal(dom.document.querySelector('#panel-overview').hidden, false);
+  assert.equal(dom.document.querySelector('#tab-browser, #panel-browser, #jump-browser'), null);
 });
 
 test('new tabs attach exactly once with either catalog/creation response order', async t => {

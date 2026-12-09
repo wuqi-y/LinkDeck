@@ -49,7 +49,7 @@ export interface DevelopmentFrontend {
 
 /** Pages the React router owns; `/` is the device list, the rest need a chosen device. */
 export function isPagePath(path: string) {
-  return path === '/' || path === '/browser' || path === '/terminal' || path === '/agy' || path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
+  return path === '/' || path === '/terminal' || path === '/agy' || path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
 }
 
 export function createHandler({ files, publicOrigin = '', frontend, sites }: { files: Map<string, Asset> | null; publicOrigin?: string; frontend?: DevelopmentFrontend; sites?: BrowserSites }) {

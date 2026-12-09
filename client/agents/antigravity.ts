@@ -13,9 +13,10 @@ export const antigravity: AgentDefinition<AgentConfig> = {
   enabled: config => Boolean(config.projectIds?.length || config.pluginIds?.length),
   create(config, publish, status) {
     const host = new AgyHost(config, (event: Record<string, unknown>) => {
-      if (event.type === 'agy-catalog') publish({ type: 'agent-catalog',
+      if (event.type === 'agy-catalog') return publish({ type: 'agent-catalog',
         items: (event.items as AgentItem[]).map(item => ({ ...item, operations: legacyCapabilities(item) })), detail: String(event.chatDetail || '') });
-      else if (event.type === 'agy-result') publish({ type: 'agent-result', requestId: String(event.requestId), value: event.value, ...(event.error ? { error: String(event.error) } : {}) });
+      if (event.type === 'agy-result') return publish({ type: 'agent-result', requestId: String(event.requestId), value: event.value, ...(event.error ? { error: String(event.error) } : {}) });
+      throw new Error('未知的 Antigravity 事件');
     }, status);
     return { start: () => host.start(), handle: (call: AgentCall) => host.handle(call), close: () => host.close() };
   },

@@ -30,3 +30,16 @@ test('unsaved selections and disconnected clients never masquerade as supported 
   client.store.setState(s => ({ host: { ...s.host, relay: 'online', pluginReports: [] } }));
   assert.match(draw().querySelector('input[value="tools"]').closest('label').textContent, /检测中/);
 });
+
+test('Antigravity reports a missing sidecar even with a healthy terminal and write access enabled', () => {
+  const { client, draw } = page();
+  client.store.setState(s => ({ sessions: true, selected: { ...s.selected, project: ['project'] },
+    host: { ...s.host, bridge: 'ready', agents: { agy: { health: 'recovering', detail: '等待本机 Antigravity 连接扩展' } } } }));
+  let doc = draw();
+  assert.equal(doc.getElementById('overall-pill').textContent, 'Antigravity 正在恢复');
+  assert.match(doc.getElementById('detail').textContent, /等待本机/);
+  client.store.setState(s => ({ host: { ...s.host, agents: { agy: { health: 'writable', detail: '可新建和继续会话' } } } }));
+  doc = draw();
+  assert.equal(doc.getElementById('overall-pill').textContent, '桥接在线');
+  assert.equal(doc.getElementById('overview-agent-pill').textContent, '读写就绪');
+});

@@ -97,10 +97,9 @@ test('site Hosts route ahead of control assets and control CSP permits only the 
 test('control and native documents preserve POST Origin without exposing paths in Referer', async t => {
   const f = await fixture(t);
   const files = new Map([['/workspace/index.html', { type: 'text/html', body: 'CONTROL' }]]);
-  // Every SPA entry can reach /browser without loading a new document.
   for (const frontend of [undefined, { renderIndex: async () => 'DEV' }]) {
     const handle = createHandler({ files, frontend, publicOrigin: 'https://remote.test', sites: f.sites });
-    for (const path of ['/', '/browser', '/codex', '/workspace/index.html']) {
+    for (const path of ['/', '/codex', '/workspace/index.html']) {
       const control = new Response(); await handle(request('remote.test', path), control);
       assert.equal(control.headers['referrer-policy'], 'strict-origin');
     }

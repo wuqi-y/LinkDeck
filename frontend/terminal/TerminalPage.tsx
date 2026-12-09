@@ -10,7 +10,11 @@ import { ScreenLines, ScrollbackLines } from './Screen.tsx';
 import { useTerminalDisplay } from './render-scheduler.ts';
 import { terminalKey, ctrlSequence, QUICK_SEQUENCES } from './keyboard.ts';
 import { useChannel } from '../ui/lifecycle.ts';
-import { readPreference, replayAnimation, useMedia, useTheme, writePreference } from '../ui/preferences.ts';
+import { readPreference, replayAnimation, useTheme, writePreference } from '../ui/preferences.ts';
+import { useIsMobile } from '../ui/viewport.ts';
+import { usePresence } from '../ui/presence.ts';
+import { useLeftEdgeSwipe, useSwipeDismiss } from '../ui/gesture.ts';
+import { ConfirmModal } from '../components/Modal.tsx';
 import { errorMessage } from '../../shared/errors.ts';
 import { vault } from '../state/devices.ts';
 import { DeviceSwitcher } from '../devices/DeviceSwitcher.tsx';
@@ -39,7 +43,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     error: s.error, feedback: s.feedback, inputStatus: s.inputStatus,
   })));
   const connection = useStore(terminal.channel.store, useShallow(s => ({ connection: s.connection, auth: s.auth, authenticated: s.authenticated })));
-  const mobile = useMedia('(max-width: 820px)');
+  const mobile = useIsMobile(820);
   const active = useStore(vault.store, s => s.active), device = useStore(vault.store, s => s.devices.find(d => d.id === s.active));
   const [params, setParams] = useSearchParams();
   const requestedITerm2 = params.get('source') === 'iterm2';
@@ -51,8 +55,11 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const [enter, setEnter] = useState(() => readPreference('remote-ssh-enter-mode') === 'enter');
   const [more, setMore] = useState(() => readPreference('remote-ssh-more-keys') === '1'), [sticky, setSticky] = useState(false);
   const [font, setFont] = useState(() => clamp(Number(readPreference('remote-ssh-font-size')) || (mobile ? 11.5 : 13.5)));
-  const shortcutsClose = useRef<HTMLButtonElement>(null);
-  const [shortcuts, setShortcuts] = useState(false), [copied, setCopied] = useState(false);
+  const shortcutsClose = useRef<HTMLButtonElement>(null), shortcutsOpenBtn = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const [shortcuts, setShortcuts] = useState(false), [confirmClose, setConfirmClose] = useState(false), [copied, setCopied] = useState(false);
+  const shortcutsPresence = usePresence(shortcuts, 175);
+  const backdropPresence = usePresence(mobile && drawer, 200);
   const [toast, updateToast] = useState({ message: '', tone: 'info' }), [leaving, setLeaving] = useState(false);
   const setToast = (message: string, tone = 'info') => { setLeaving(false); updateToast({ message, tone }); };
   const screen = useRef<HTMLElement>(null), composer = useRef<HTMLTextAreaElement>(null), search = useRef<HTMLInputElement>(null);
@@ -109,7 +116,12 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     if (!allowed) { stopRepeat(); setSticky(false); return; }
     composer.current?.focus();
   }, [allowed]);
-  useEffect(() => { if (shortcuts) shortcutsClose.current?.focus(); }, [shortcuts]);
+  useEffect(() => {
+    if (shortcuts) { shortcutsClose.current?.focus(); return; }
+    if (shortcutsOpenBtn.current && document.activeElement?.closest('#shortcuts-modal')) shortcutsOpenBtn.current.focus();
+  }, [shortcuts]);
+  useLeftEdgeSwipe({ enabled: mobile && !drawer && !shortcuts && !confirmClose, onSwipe: () => setDrawer(true) });
+  useSwipeDismiss({ target: sidebarRef, enabled: mobile && drawer, direction: 'left', onDismiss: () => setDrawer(false) });
   useEffect(() => {
     if (!toast.message) return;
     const fade = setTimeout(() => setLeaving(true), 2400), remove = setTimeout(() => updateToast({ message: '', tone: 'info' }), 2580);
@@ -279,8 +291,10 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   useEffect(() => { document.addEventListener('keydown', keyHandler); return () => document.removeEventListener('keydown', keyHandler); });
   const bindings: TerminalViewBindings = {
     workspace: { hidden: false, className: `workspace${mobile && drawer ? ' drawer-open' : ''}${!mobile && collapsed ? ' sidebar-collapsed' : ''}` },
+    sidebar: { ref: sidebarRef },
     'drawer-toggle': { onClick: () => openDrawer(mobile ? !drawer : collapsed), 'aria-expanded': mobile ? drawer : !collapsed },
-    'drawer-close': { onClick: () => openDrawer(false) }, 'drawer-backdrop': { hidden: !mobile || !drawer, onClick: () => openDrawer(false) },
+    'drawer-close': { onClick: () => openDrawer(false) },
+    'drawer-backdrop': { hidden: !backdropPresence.mounted, 'data-state': backdropPresence.state, onClick: () => openDrawer(false) } as TerminalViewBindings['drawer-backdrop'],
     'mobile-session-trigger': { onClick: () => openDrawer(true), className: `mobile-session-trigger${state.attached ? ' attached' : ''}` },
     'create-session': { onClick: () => { if (createDevice) stableCreate(createDevice); } },
     'browse-sessions': { onClick: () => openDrawer(true), hidden: !!activeSession || !count },
@@ -290,7 +304,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'connection-status': { className: `status-pill ${connection.connection === 'online' ? 'online' : connection.connection === 'connecting' ? 'connecting' : 'error'}` },
     'theme-toggle': { onClick: event => { replayAnimation(event.currentTarget, 'theme-spin'); toggleTheme(); setToast(theme === 'dark' ? '已切换为浅色主题' : '已切换为深色主题'); }, title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式' },
     'close-session': { hidden: !hosted || !activeSession, disabled: !allowed, title: allowed ? '结束这个会话' : '接管输入后可关闭会话',
-      onClick: () => { if (window.confirm('确定关闭这个终端会话？其中正在运行的命令会被终止。')) void terminal.closeSession().then(ok => { if (ok) setToast('会话已关闭'); }); } },
+      onClick: () => setConfirmClose(true) },
     control: { disabled: connection.connection !== 'online' || !state.attached || state.busy, className: `primary${state.owned ? ' owned' : ''}`, onClick: () => terminal.toggleControl() },
     'quick-takeover': { onClick: () => terminal.toggleControl() },
     notice: { hidden: !state.error && !reconnecting, role: reconnecting ? undefined : 'alert', className: `notice terminal-notice${reconnecting ? ' terminal-wait' : ''}` },
@@ -333,8 +347,8 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'composer-clear': { hidden: !state.draft || !allowed, onClick: () => { terminal.store.setState({ draft: '' }); composer.current?.focus(); } },
     'history-prev': { disabled: !allowed || !state.commands.length || state.historyIndex === 0, onClick: () => { terminal.navigateHistory(-1); composer.current?.focus(); } },
     'history-next': { disabled: !allowed || state.historyIndex === -1, onClick: () => { terminal.navigateHistory(1); composer.current?.focus(); } },
-    'shortcuts-open': { onClick: () => setShortcuts(true) }, 'shortcuts-close': { ref: shortcutsClose, onClick: () => setShortcuts(false) },
-    'shortcuts-modal': { hidden: !shortcuts, onClick: event => { if (event.target === event.currentTarget) setShortcuts(false); } },
+    'shortcuts-open': { ref: shortcutsOpenBtn, onClick: () => setShortcuts(true) }, 'shortcuts-close': { ref: shortcutsClose, onClick: () => setShortcuts(false) },
+    'shortcuts-modal': { hidden: !shortcutsPresence.mounted, 'data-state': shortcutsPresence.state, inert: !shortcuts, onClick: event => { if (event.target === event.currentTarget) setShortcuts(false); } } as TerminalViewBindings['shortcuts-modal'],
   };
   const content: TerminalViewContent = {
     'terminal-sources': hasSeparateITerm2 ? <>
@@ -347,7 +361,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'session-title': activeSession?.title || '选择终端', 'mobile-session-label': activeSession?.title || '选择终端', 'session-path': activeSession ? activeSession.cwd || '目录未上报' : '',
     'session-location': activeSession ? hosted ? `${activeDevice!.name} / ${activeSession.tabTitle || terminalName(activeDevice, activeSession)}`
       : `${activeDevice!.name} / 窗口 ${activeSession.window} / ${activeSession.tabTitle || `标签 ${activeSession.tab}`} / 分屏 ${activeDevice!.sessions.filter(s => s.source === activeSession.source && s.window === activeSession.window && s.tab === activeSession.tab).indexOf(activeSession) + 1}` : '终端',
-    'empty-title': screenWait ? <LoadingStatus key={screenWait} message={screenWait} />
+    'empty-title': screenWait ? <LoadingStatus message={screenWait} />
       : authStatus === 'offline' ? '客户端当前离线' : connection.connection === 'offline' ? '中转服务未连接'
         : activeSession ? '终端屏幕暂不可用' : count ? '请选择一个终端会话' : `暂无可用的 ${terminalName(visibleDevice)} 会话`,
     'empty-subtitle': activeSession ? `${activeDevice!.name} / ${activeSession.title}` : count ? '从会话列表中点击任意终端会话即可实时查看屏幕输出。'
@@ -357,10 +371,10 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
         : visibleDevice?.detail || '请在客户端授权 iTerm2，并保持至少一个终端会话打开。') : '正在验证设备密码并读取会话列表。',
     'device-switcher': <DeviceSwitcher channel={terminal.channel} onSwitch={() => switchSource(false)} />,
     'connection-status': connection.connection === 'online' ? '已连接' : connection.connection === 'connecting' ? '连接中' : '已断开',
-    'notice-text': reconnecting && screenWait ? <LoadingStatus key={screenWait} message={screenWait} /> : state.error,
+    'notice-text': reconnecting && screenWait ? <LoadingStatus message={screenWait} /> : state.error,
     control: state.owned ? '释放输入' : state.busy ? '他人控制中' : '接管输入',
     'control-state': !state.attached ? '尚未连接会话' : state.owned ? '键盘已接管' : state.busy ? '只读 · 其他页面正在输入' : '只读模式',
-    'terminal-loading': loading ? <LoadingStatus key={loading} message={loading === 'history' ? '正在加载更早的记录…' : '正在同步屏幕…'} />
+    'terminal-loading': loading ? <LoadingStatus message={loading === 'history' ? '正在加载更早的记录…' : '正在同步屏幕…'} />
       : scrollEdge ? <span role="status">画面未更新，可能已到{scrollEdge === 'top' ? '顶部' : '底部'}</span> : null,
     screen: <ScreenLines frame={frame} />, scrollback: !fullscreen && history ? <ScrollbackLines key={display.revision} history={history} revision={display.revision} viewport={viewport} renderWhileScrolling={hosted} /> : null,
     'screen-meta': frame ? `${cols} × ${rows}` : '', 'input-feedback': state.feedback, 'input-status': state.inputStatus,
@@ -368,5 +382,16 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     'toast-region': toast.message ? <div className={`toast ${toast.tone}${leaving ? ' leaving' : ''}`}>{toast.message}</div> : null,
     'theme-toggle': <svg className="icon" viewBox="0 0 24 24">{theme === 'light' ? <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /> : <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></>}</svg>,
   };
-  return <TerminalView bindings={bindings} content={content} />;
+  return <TerminalView
+    bindings={bindings}
+    content={content}
+    extra={<ConfirmModal
+      open={confirmClose}
+      title="关闭终端会话？"
+      body={`确定结束「${activeSession?.title || '当前终端'}」？其中正在运行的命令会被终止。`}
+      confirmLabel="关闭会话"
+      onConfirm={() => { void terminal.closeSession().then(ok => { if (ok) setToast('会话已关闭'); }); }}
+      onClose={() => setConfirmClose(false)}
+    />}
+  />;
 }

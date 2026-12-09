@@ -170,7 +170,7 @@ export async function openAppRenderer(receive: (frame: string) => void, failed: 
   const targets: unknown = await response.json();
   if (!Array.isArray(targets)) throw new Error('App 调试窗口列表无效');
   const pages = targets.map(object).filter(t => t.type === 'page' && typeof t.url === 'string' && t.url.startsWith('app://-/') && !new URL(t.url).searchParams.has('window'));
-  if (pages.length !== 1) throw new Error('请仅保留一个 Codex App 主窗口，再保存并重连');
+  if (pages.length !== 1) throw new Error('请仅保留一个 Codex App 主窗口');
   const url = new URL(String(pages[0].webSocketDebuggerUrl));
   if (url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' || Number(url.port) !== port || url.username || url.password || url.search || url.hash || !/^\/devtools\/page\/[\w-]+$/.test(url.pathname)) throw new Error('App 窗口调试地址无效');
   const socket = makeSocket(url);
@@ -198,7 +198,7 @@ export async function openAppRenderer(receive: (frame: string) => void, failed: 
       if (typeof message.method === 'string') {
         const params = object(message.params ?? {});
         if (message.method === 'Runtime.bindingCalled' && params.name === binding && typeof params.payload === 'string') receive(params.payload);
-        if (['Inspector.detached', 'Runtime.executionContextsCleared'].includes(message.method)) close(new Error('App 窗口已重新加载，执行结果未知；请保存并重连'));
+        if (['Inspector.detached', 'Runtime.executionContextsCleared'].includes(message.method)) close(new Error('App 窗口已重新加载，未确认的操作结果未知'));
         return;
       }
       const request = pending.get(Number(message.id));

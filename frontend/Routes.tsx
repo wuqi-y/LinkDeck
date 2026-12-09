@@ -9,7 +9,8 @@ import { browserEnvironment } from './state/channel.ts';
 import { HomePage } from './devices/HomePage.tsx';
 import { RequireDevice } from './devices/access.tsx';
 import { setWorkspaceStartup } from './startup.ts';
-import { BrowserPage } from './browser/BrowserPage.tsx';
+import { useViewportShell } from './ui/viewport.ts';
+import { RouteTransition } from './components/RouteTransition.tsx';
 
 function AgentsLegacyRedirect() {
   const { deviceId, provider, sessionId } = useParams();
@@ -24,7 +25,7 @@ function AgentsLegacyRedirect() {
 
 /** Pages served by this router; other paths (API, files, plugin frames) still load normally. */
 export function isWorkspacePath(path: string) {
-  return path === '/' || path === '/browser' || path === '/terminal' || path === '/agy' || /^\/(codex|agents)(\/|$)/.test(path);
+  return path === '/' || path === '/terminal' || path === '/agy' || /^\/(codex|agents)(\/|$)/.test(path);
 }
 
 /**
@@ -57,32 +58,13 @@ function useInPlaceLinks() {
 
 export function WorkspaceRoutes() {
   useInPlaceLinks();
+  useViewportShell();
   const [workspace] = useState(() => createWorkspace(browserEnvironment));
   const path = useLocation().pathname;
   const isCodex = path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
-  const styleGroup = path === '/browser' ? 'browser' : path === '/agy' ? 'agy' : isCodex ? 'codex' : 'console';
+  const styleGroup = path === '/agy' ? 'agy' : isCodex ? 'codex' : 'console';
   useLayoutEffect(() => {
-    const viewport = window.visualViewport;
-    const style = document.documentElement.style;
-    // Mobile keyboards shrink the visual viewport while layout viewport units can stay unchanged.
-    const update = () => {
-      style.setProperty('--vvh', `${Math.round(viewport?.height ?? window.innerHeight)}px`);
-      style.setProperty('--vvo', `${Math.round(viewport?.offsetTop ?? 0)}px`);
-    };
-    update();
-    window.addEventListener('resize', update);
-    viewport?.addEventListener('resize', update);
-    viewport?.addEventListener('scroll', update);
-    return () => {
-      window.removeEventListener('resize', update);
-      viewport?.removeEventListener('resize', update);
-      viewport?.removeEventListener('scroll', update);
-      style.removeProperty('--vvh');
-      style.removeProperty('--vvo');
-    };
-  }, []);
-  useLayoutEffect(() => {
-    const files = styleGroup === 'browser' ? ['/browser.css'] : styleGroup === 'console' ? ['/console.css', '/style.css'] : [`/${styleGroup}.css`, '/file-viewer.css'];
+    const files = styleGroup === 'console' ? ['/console.css', '/style.css'] : [`/${styleGroup}.css`, '/file-viewer.css'];
     let active = true, waiting = files.length;
     // The HTML loading screen is visible even before JS or the route CSS arrives.
     const loaded = () => {
@@ -105,17 +87,16 @@ export function WorkspaceRoutes() {
     };
   }, [styleGroup]);
   useLayoutEffect(() => {
-    document.title = path === '/browser' ? 'LinkDeck · Chrome' : path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
+    document.title = path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
   }, [isCodex, path]);
   // `/` lists the saved devices. The workspaces show the one picked there and
   // send a fresh page load back to the list.
-  return <Routes><Route path="/" element={<HomePage />} />
-    <Route path="/browser" element={<RequireDevice><BrowserPage /></RequireDevice>} />
+  return <RouteTransition><Routes><Route path="/" element={<HomePage />} />
     <Route path="/terminal" element={<RequireDevice><TerminalPage /></RequireDevice>} />
     <Route path="/agy" element={<RequireDevice><AntigravityPage /></RequireDevice>} />
     <Route path="/codex/*" element={<RequireDevice><WorkspaceContext.Provider value={workspace}><CodexPage /></WorkspaceContext.Provider></RequireDevice>} />
     <Route path="/agents" element={<Navigate to="/codex" replace />} />
     <Route path="/agents/:deviceId/:provider/:sessionId" element={<AgentsLegacyRedirect />} />
     <Route path="/agents/*" element={<Navigate to="/codex" replace />} />
-    <Route path="*" element={<p>页面不存在。<a href="/">返回设备列表</a></p>} /></Routes>;
+    <Route path="*" element={<p>页面不存在。<a href="/">返回设备列表</a></p>} /></Routes></RouteTransition>;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
 import { emptyHistory, mergeHistory } from '../state/history.ts';
@@ -9,6 +9,8 @@ import { LoadOlder } from '../components/LoadOlder.tsx';
 import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { useConversationScroll } from '../ui/conversation-scroll.ts';
 import { useMedia } from '../ui/preferences.ts';
+import { useIsMobile } from '../ui/viewport.ts';
+import { usePresence } from '../ui/presence.ts';
 import { useClipboard } from '../ui/clipboard.ts';
 import { Icon } from '../components/Icon.tsx';
 import { Popover } from '../components/Popover.tsx';
@@ -17,6 +19,27 @@ import { CodexTranscript } from './CodexTimeline.tsx';
 import type { CodexFileChangeSummary, CodexMessage } from '../../shared/codex.ts';
 import { CodexSession } from './CodexSession.tsx';
 import { CodexInspector, type CodexInspectorData } from './CodexInspector.tsx';
+
+function MobileHeaderTitle({ title }: { title: string }) {
+  const tipId = useId();
+  const tip = useRef<HTMLDivElement>(null);
+  return <>
+    <h1>
+      <button type="button" className="cx-header-title-trigger" popoverTarget={tipId} onClick={event => {
+        const button = event.currentTarget;
+        if (button.scrollWidth <= button.clientWidth) {
+          event.preventDefault();
+          return;
+        }
+        // The native popover lives in the top layer, so position it in viewport coordinates.
+        if (tip.current) tip.current.style.top = `${button.getBoundingClientRect().bottom + 6}px`;
+      }}>{title}</button>
+    </h1>
+    <div key={title} ref={tip} id={tipId} popover="auto" role="tooltip" className="cx-header-title-tip">{title}</div>
+  </>;
+}
+
+const emptyInspectorData: CodexInspectorData = { sources: [], turnChanges: [] };
 
 interface Viewer {
   open(reference: { path: string; view?: string }, view?: string): Promise<void>;
@@ -31,11 +54,26 @@ export function CodexConversation() {
   const { preserveScroll, awayFromBottom, scrollToBottom } = useConversationScroll(content, `${deviceId}/codex/${sessionId}`);
   const [composerTarget, setComposerTarget] = useState<HTMLDivElement | null>(null);
   const wide = useMedia('(min-width: 1200px)');
+  const mobile = useIsMobile(760);
   const [inspectorOpen, setInspectorOpen] = useState(wide);
   const inspectorBtn = useRef<HTMLButtonElement>(null);
   const { copy, copied, error: copyError } = useClipboard();
-  const [inspectorData, setInspectorData] = useState<CodexInspectorData>({ sources: [], turnChanges: [] });
+  const sessionKey = `${deviceId ?? ''}/${sessionId ?? ''}`;
+  const [scopedInspector, setScopedInspector] = useState<{ key: string; data: CodexInspectorData }>(() => ({
+    key: sessionKey,
+    data: emptyInspectorData,
+  }));
+  const inspectorData = scopedInspector.key === sessionKey ? scopedInspector.data : emptyInspectorData;
+  const handleInspectorData = useCallback((data: CodexInspectorData) => {
+    setScopedInspector({ key: sessionKey, data });
+  }, [sessionKey]);
   const [fileError, setFileError] = useState('');
+  const toastMessage = copyError || copied || fileError;
+  const toastError = Boolean(copyError);
+  const lastToast = useRef({ message: '', error: false });
+  if (toastMessage) lastToast.current = { message: toastMessage, error: toastError };
+  const toastPresence = usePresence(Boolean(toastMessage), 170);
+  const fabPresence = usePresence(awayFromBottom, 160);
 
   const fileDialogRef = useRef<HTMLDialogElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -149,7 +187,6 @@ export function CodexConversation() {
   useEffect(() => {
     snapshot.current = emptyHistory;
     setHistory(emptyHistory);
-    setInspectorData({ sources: [], turnChanges: [] });
     requestRevision.current++;
     setError('');
     setReading(false);
@@ -201,6 +238,7 @@ export function CodexConversation() {
 
   const title = item?.kind === 'project' ? '新聊天' : item?.title || '等待共享会话';
   const opening = !attached && !connectionError && (Boolean(item) || connection === 'connecting');
+  const hasActivity = Boolean(item?.operations.includes('activity'));
   const loadingHistory = attached && item?.operations.includes('history') && history === emptyHistory && !error;
   const totalAdd = effectiveInspectorData.git
     ? effectiveInspectorData.git.additions
@@ -215,7 +253,7 @@ export function CodexConversation() {
       <header className="cx-header">
         <div className="cx-header-title">
           <Icon name="folder" size={16} />
-          <h1 title={title}>{title}</h1>
+          {mobile ? <MobileHeaderTitle key={`${deviceId}/${sessionId}`} title={title} /> : <h1 title={title}>{title}</h1>}
           {item?.project && <span className="cx-header-project">{item.project}</span>}
         </div>
         <div className="cx-header-actions">
@@ -269,9 +307,13 @@ export function CodexConversation() {
         </div>
       </header>
 
-      {(copied || copyError || fileError) && (
-        <p className={`cx-toast${copyError ? ' error' : ''}`} role={copyError ? 'alert' : 'status'}>
-          {copyError || copied || fileError}
+      {toastPresence.mounted && (
+        <p
+          className={`cx-toast${(toastMessage ? toastError : lastToast.current.error) ? ' error' : ''}`}
+          data-state={toastPresence.state}
+          role={(toastMessage ? toastError : lastToast.current.error) ? 'alert' : 'status'}
+        >
+          {toastMessage || lastToast.current.message}
         </p>
       )}
 
@@ -279,7 +321,11 @@ export function CodexConversation() {
         <div className="cx-stage">
           <div className="cx-scroll" tabIndex={0} aria-label="聊天消息">
             <div ref={content} className="cx-content">
-              {opening && <div className="cx-empty"><LoadingStatus message="正在打开 Codex 会话…" /></div>}
+              {!hasActivity && (opening || loadingHistory) && (
+                <div className="cx-empty">
+                  <LoadingStatus variant="stage" message={opening ? '正在打开 Codex 会话…' : '正在读取历史记录…'} />
+                </div>
+              )}
               {!opening && !item && <p className="cx-empty">会话尚未共享或设备已离线。可以返回目录选择其他会话。</p>}
               {item && !item.writable && !item.operations.includes('takeover') && item.kind !== 'project' && (
                 <p className="cx-capability-banner">已保存的会话记录（只读）· 在 Client 开启「ChatGPT App 直连」与「允许远程操作」后可继续对话。</p>
@@ -289,7 +335,6 @@ export function CodexConversation() {
               {attached && item?.operations.includes('history') && (
                 <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={openFile} call={workspace.call} />
               )}
-              {loadingHistory && <div className="cx-empty"><LoadingStatus message="正在读取历史记录…" /></div>}
               {attached && item?.operations.includes('history') && !loadingHistory && !messages.length && !error && (
                 <p className="cx-empty">此会话暂无可展示的记录。</p>
               )}
@@ -305,6 +350,7 @@ export function CodexConversation() {
                   key={`${deviceId}/${sessionId}`}
                   item={item}
                   attached={attached}
+                  opening={opening}
                   deviceId={deviceId}
                   sessionId={sessionId}
                   preserveScroll={preserveScroll}
@@ -312,17 +358,19 @@ export function CodexConversation() {
                   composerTarget={composerTarget}
                   onOpenFile={openFile}
                   onPreviewLocal={previewLocal}
-                  onInspectorData={setInspectorData}
+                  onInspectorData={handleInspectorData}
                 />
               )}
             </div>
           </div>
 
           <div className="cx-composer-dock">
-            {awayFromBottom && (
+            {fabPresence.mounted && (
               <button
                 type="button"
                 className="cx-scroll-bottom icon-button"
+                data-state={fabPresence.state}
+                inert={!awayFromBottom}
                 aria-label="回到最新消息"
                 title="回到最新消息"
                 onClick={scrollToBottom}

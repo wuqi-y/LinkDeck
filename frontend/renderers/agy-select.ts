@@ -7,8 +7,14 @@ export function popupMenu(anchor: HTMLButtonElement, menu: HTMLElement, { draw, 
       && row.closest('[role="' + role + '"]') === panel
       && (role === 'listbox' ? row.getAttribute('role') === 'option' : row.getAttribute('role')?.startsWith('menuitem')));
   };
+  let backdrop: HTMLDivElement | null = null;
+  function removeBackdrop() {
+    backdrop?.remove();
+    backdrop = null;
+  }
   function focus(row: HTMLElement | null | undefined) { row?.focus(); row?.scrollIntoView({ block: 'nearest' }); }
   function close(restore = false) {
+    removeBackdrop();
     if (menu.hidden) return;
     menu.hidden = true;
     anchor.setAttribute('aria-expanded', 'false');
@@ -18,6 +24,13 @@ export function popupMenu(anchor: HTMLButtonElement, menu: HTMLElement, { draw, 
   function open() {
     if (!canOpen() || anchor.disabled) return;
     draw();
+    if (typeof menu.parentElement?.insertBefore === 'function' && !backdrop) {
+      backdrop = document.createElement('div');
+      backdrop.className = 'agy-menu-backdrop';
+      backdrop.setAttribute('aria-hidden', 'true');
+      backdrop.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation(); close(true); });
+      menu.parentElement.insertBefore(backdrop, menu);
+    }
     menu.hidden = false;
     anchor.setAttribute('aria-expanded', 'true');
     const items = rows();

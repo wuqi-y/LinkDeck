@@ -2,7 +2,11 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="format-detection" content="telephone=no">
   <meta name="theme-color" content="#0b0e13">
   <title>LinkDeck · 远程终端</title>
   <link rel="icon" href="/logo.svg">
@@ -11,7 +15,34 @@
 </head>
 <body>
   <div id="web-startup">
-    <p id="startup-progress" role="status"><span class="startup-spinner" aria-hidden="true"></span>正在加载工作区…</p>
+    <div id="startup-progress" role="status">
+      <span class="startup-logo" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="56" height="56" focusable="false">
+          <defs>
+            <linearGradient id="ld-boot-tile" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stop-color="#132e35"/>
+              <stop offset="1" stop-color="#0b1622"/>
+            </linearGradient>
+            <linearGradient id="ld-boot-bridge" x1="18" y1="32" x2="46" y2="32" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stop-color="#34d399"/>
+              <stop offset="0.5" stop-color="#e6fff8"/>
+              <stop offset="1" stop-color="#38bdf8"/>
+            </linearGradient>
+            <linearGradient id="ld-boot-spark" x1="36" y1="23" x2="54" y2="41" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stop-color="#7dd3fc"/>
+              <stop offset="1" stop-color="#38bdf8"/>
+            </linearGradient>
+          </defs>
+          <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#ld-boot-tile)" stroke="#2f6c68" stroke-width="2"/>
+          <path class="ld-logo-bridge" d="M19 26C24 14 40 14 45 25" fill="none" stroke="url(#ld-boot-bridge)" stroke-width="3.2" stroke-linecap="round"/>
+          <circle class="ld-logo-node" cx="32" cy="17.5" r="2.7" fill="#e6fff8"/>
+          <path class="ld-logo-prompt" d="M12.5 27.5l8 6.5-8 6.5" fill="none" stroke="#34d399" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="20" y="45" width="24" height="3.2" rx="1.6" fill="url(#ld-boot-bridge)" opacity="0.9"/>
+          <path class="ld-logo-spark" d="M45.5 24l2.4 6.6L54.5 33l-6.6 2.4-2.4 6.6-2.4-6.6-6.6-2.4 6.6-2.4z" fill="url(#ld-boot-spark)"/>
+        </svg>
+      </span>
+      <span class="startup-label">正在加载工作区…</span>
+    </div>
     <p id="startup-error" role="alert" hidden>工作区样式加载失败。</p>
     <p class="startup-help"><a href="" data-reload>重新加载页面</a></p>
   </div>
