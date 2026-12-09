@@ -2,7 +2,7 @@ import type { Duplex } from 'node:stream';
 import type WebSocket from 'ws';
 const alive = new WeakMap<WebSocket, boolean>();
 import { errorMessage } from '../shared/errors.ts';
-import { createServer } from 'node:http';
+import { createTransport } from './transport.ts';
 import { WebSocketServer } from 'ws';
 import path from 'node:path';
 import { AttemptGuard, ClientAuth } from './auth.ts';
@@ -11,14 +11,14 @@ import { Relay } from './relay.ts';
 import { DeviceConflictError, DeviceRegistry } from './registry.ts';
 import { authorizeUpgrade, createHandler, loadAssets } from './http.ts';
 import { MAX_FRAME_BYTES, parseMessage, requireId } from '../shared/protocol.ts';
+import { SITE_WIRE_LIMIT } from '../shared/browser-site.ts';
+import { serverOrigin } from './origin.ts';
 
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 8787);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT 必须是 1–65535');
 const publicOrigin = process.env.PUBLIC_ORIGIN || '';
-if (publicOrigin && (new URL(publicOrigin).origin !== publicOrigin || !publicOrigin.startsWith('https://'))) {
-  throw new Error('PUBLIC_ORIGIN 必须是 HTTPS origin，不能含路径或末尾斜杠');
-}
+if (publicOrigin) serverOrigin(publicOrigin, 'PUBLIC_ORIGIN');
 const auth = new ClientAuth(process.env.CLIENT_TOKEN);
 if (process.env.WEB_TOKEN) console.warn('WEB_TOKEN 已不再使用：Web 端改用各设备的设备 ID 和访问密码，可从 .env 删除。');
 // Device ID ownership survives restarts so a reconnecting Client keeps its ID
@@ -27,13 +27,13 @@ const registry = await DeviceRegistry.open(path.resolve(process.env.SERVER_DATA_
 const guard = new AttemptGuard();
 const trustProxy = parseTrustProxy(process.env.TRUST_PROXY, publicOrigin);
 const ipLocator = new IpLocator();
-const relay = new Relay({ registry, guard, locateIp: ip => ipLocator.lookup(ip) });
+const relay = new Relay({ registry, guard, locateIp: ip => ipLocator.lookup(ip), siteOrigin: process.env.BROWSER_PROXY_ORIGIN || '', publicOrigin });
 const dev = typeof __SERVER_BUILD__ === 'undefined' && process.argv.includes('--dev');
-const server = createServer();
+const server = await createTransport();
 // Guard the import directly: the bundler must remove Vite's side effects,
 // rather than merely setting the runtime dev flag to false.
 const frontend = typeof __SERVER_BUILD__ === 'undefined' && dev ? await (await import('../scripts/dev-web.ts')).createWebDevelopment(server, publicOrigin) : undefined;
-server.on('request', createHandler({ files: dev ? null : await loadAssets(), publicOrigin, frontend }));
+server.on('request', createHandler({ files: dev ? null : await loadAssets(), publicOrigin, frontend, sites: relay.sites }));
 server.requestTimeout = 10_000;
 server.headersTimeout = 10_000;
 const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false });
@@ -43,6 +43,9 @@ function reject(socket: Duplex, status: number, message: string) {
 }
 
 server.on('upgrade', (request, socket, head) => {
+  // A mirror never opens the source website's WebSockets. Those connections
+  // belong to the original Chrome document, not the remote display origin.
+  if (relay.sites.matches(request)) return reject(socket, 404, 'Not Found');
   // Vite owns only its explicit HMR endpoint; relay authentication remains intact.
   if (frontend?.acceptsUpgrade(request)) return;
   if (sockets.clients.size >= 128) return reject(socket, 503, 'Unavailable');
@@ -54,6 +57,41 @@ server.on('upgrade', (request, socket, head) => {
     alive.set(ws, true);
     ws.on('pong', () => { alive.set(ws, true); });
     ws.on('error', error => console.warn('WebSocket error:', errorMessage(error)));
+    if (role === 'site-client') {
+      let tunnel: ReturnType<typeof relay.sites.tunnel.bind> | undefined;
+      const timer = setTimeout(() => ws.close(1008, '需要网站授权'), 5000);
+      ws.on('message', (raw, binary) => {
+        try {
+          if (binary || Buffer.byteLength(raw.toString()) > SITE_WIRE_LIMIT) throw new Error('网站协议无效');
+          const message = parseMessage(raw.toString());
+          if (tunnel) tunnel.receive(message);
+          else {
+            const device = relay.devices.get(requireId(message.deviceId));
+            if (message.type !== 'site-auth' || !device || typeof message.token !== 'string') throw new Error('需要网站授权');
+            tunnel = relay.sites.tunnel.bind(device, message.token, ws); clearTimeout(timer);
+          }
+        } catch (error) { ws.close(1008, errorMessage(error).slice(0, 30)); }
+      });
+      ws.on('close', () => { clearTimeout(timer); tunnel?.close(); }); return;
+    }
+    if (role === 'browser-client' || role === 'browser-web') {
+      let media: ReturnType<typeof relay.browserMedia.bind> | undefined;
+      const timer = setTimeout(() => ws.close(1008, '需要画面授权'), 5000);
+      ws.on('message', (raw, binary) => {
+        try {
+          if (binary) throw new Error('画面协议需要 JSON');
+          if (media) media.receive(raw.toString());
+          else {
+            const message = parseMessage(raw.toString());
+            if (message.type !== 'browser-media-auth') throw new Error('需要画面授权');
+            media = relay.browserMedia.bind(ws, role, message.token);
+            clearTimeout(timer);
+          }
+        } catch (error) { ws.close(1008, errorMessage(error).slice(0, 35)); }
+      });
+      ws.on('close', () => { clearTimeout(timer); media?.close(); });
+      return;
+    }
     let device: ReturnType<Relay['addDevice']> | null = null, viewer: ReturnType<Relay['addViewer']> | null = null;
     const helloTimer = setTimeout(() => { if (role === 'client' && !device) ws.close(1008, '需要设备信息'); }, 5000);
     try {
@@ -65,7 +103,7 @@ server.on('upgrade', (request, socket, head) => {
       let requestId = null, responseType = 'input-result';
       try {
         const message = parseMessage(raw);
-        const responses: Record<string, string> = { input: 'input-result', scrollback: 'scrollback-result', scroll: 'scroll-result', 'agy-call': 'agy-result', 'agent-call': 'agent-result' };
+        const responses: Record<string, string> = { input: 'input-result', scrollback: 'scrollback-result', scroll: 'scroll-result', 'agy-call': 'agy-result', 'agent-call': 'agent-result', 'browser-call': 'browser-result', 'browser-site-open': 'browser-site-result' };
         if (Object.hasOwn(responses, message.type)) {
           requestId = requireId(message.requestId);
           responseType = responses[message.type];
@@ -114,7 +152,7 @@ const heartbeat = setInterval(() => {
 
 server.on('error', error => { console.error(errorMessage(error)); process.exit(1); });
 server.listen(port, host, () => {
-  console.log(`LinkDeck Server: http://${host}:${port}`);
+  console.log(`LinkDeck Server: ${process.env.TLS_CERT_FILE ? 'https' : 'http'}://${host}:${port}`);
   process.send?.('ready');
 });
 let stopping = false;

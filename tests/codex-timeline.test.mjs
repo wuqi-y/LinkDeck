@@ -361,4 +361,15 @@ test('CodexTranscript strips citation tokens, pairs userInput Q&A, and renders P
   }));
   assert.match(dom.document.querySelector('.cx-qa-pending').textContent, /正在提问（1 个问题）/);
   assert.match(dom.document.querySelector('.cx-qa-pending').textContent, /正在等待你的回答/);
+
+  // Inactive/finished turns settle skipped or interrupted questions as completed summaries, not pending spinners.
+  await dom.render(createElement(CodexTranscript, {
+    rows: [
+      user('t3', 'u'),
+      { id: 't3:q1', turnId: 't3', role: '提问', kind: 'userInput', status: 'inProgress', text: 'q', callId: 'call_3', qa: [{ id: 'x', question: '跳过的问题？' }] },
+    ],
+    activeTurnId: null,
+  }));
+  assert.equal(dom.document.querySelector('.cx-qa-pending'), null);
+  assert.match(dom.document.querySelector('.cx-qa-summary').textContent, /已询问 1 个问题/);
 });

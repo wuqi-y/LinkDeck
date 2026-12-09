@@ -9,6 +9,9 @@ export async function buildClient() {
   await build(preloadOptions('dist/desktop/preload.cjs'));
   await rm('dist/client', { recursive: true, force: true });
   const renderer = await transform(await readFile('client/agy/usage-renderer.ts', 'utf8'), { loader: 'ts', target: 'es2022' });
+  // Packaged clients do not ship node_modules. Embed the same pinned recorder
+  // used in development rather than relying on a checkout-relative asset path.
+  const browserRecorder = await readFile(new URL('../umd/record.min.js', import.meta.resolve('@rrweb/record')), 'utf8');
   await build({
     entryPoints: { main: 'client/main.ts', 'agy-sidecar': 'client/agy/sidecar/main.ts' },
     outdir: 'dist/client', outExtension: { '.js': '.mjs' }, bundle: true,
@@ -18,6 +21,7 @@ export async function buildClient() {
     banner: { js: "import { createRequire as createBundleRequire } from 'node:module'; const require = createBundleRequire(import.meta.url);" },
     define: {
       __CLIENT_BUILD__: 'true',
+      __BROWSER_RECORDER_SOURCE__: JSON.stringify(browserRecorder),
       __AGY_RENDERER_SOURCE__: JSON.stringify(renderer.code.replace('export async function rendererUsage', 'async function rendererUsage').trim()),
     },
   });

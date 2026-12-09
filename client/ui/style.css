@@ -1226,6 +1226,10 @@ textarea,
   gap: 13px;
 }
 
+.channel-card.is-browser {
+  grid-column: 1 / -1;
+}
+
 .channel-card-head {
   display: flex;
   align-items: flex-start;
@@ -1273,6 +1277,11 @@ textarea,
 .channel-icon.is-terminal {
   background: linear-gradient(135deg, #34d399 0%, #059669 100%);
   box-shadow: 0 6px 16px rgba(16, 185, 129, 0.30);
+}
+
+.channel-icon.is-browser {
+  background: linear-gradient(135deg, #60a5fa 0%, #2563eb 100%);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.30);
 }
 
 /* Overview per-Agent interactive summary rows */

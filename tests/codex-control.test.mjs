@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, realpath, rm, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CodexControl, publicItem } from '../client/codex/control.ts';
+import { CodexControl, mergeUserInputRows, publicItem } from '../client/codex/control.ts';
 import { codexProjectId } from '../client/codex/store.ts';
 const a = '12345678-1234-1234-1234-123456789abc', b = '22345678-1234-1234-1234-123456789abc';
 
@@ -49,6 +49,189 @@ const eventually = async action => {
   for (let i = 0; i < 100; i++) { if (await action()) return; await new Promise(resolve => setTimeout(resolve, 2)); }
   assert.fail('expected asynchronous request was not delivered');
 };
+
+test('async questions attached to assistant messages appear as answerable requests while the turn keeps running', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, '开始做吧');
+  const question = '能否配置一个站点访问域名？';
+  const options = ['可以配置，稍后提供域名', '目前只有现有域名，需要先做本地验证'];
+  const item = { id: 'async-question', type: 'agentMessage', phase: 'commentary', delivery: 'async', text: question,
+    questions: [{ title: question, options }] };
+  f.events.notification('item/started', { threadId: a, turnId: 'turn-one', item });
+  f.items.set(a, [{ turnId: 'turn-one', item }]);
+
+  const activity = await f.control.activity(a);
+  assert.equal(activity.runStatus, 'active');
+  assert.equal(activity.requests.length, 1, 'structured async questions must open the existing question panel');
+  const request = activity.requests[0];
+  const questionId = JSON.stringify(['request_user_input_async', item.id, 0]);
+  assert.equal(request.kind, 'input');
+  assert.deepEqual(request.questions, [{ id: questionId, question, options: options.map(label => ({ label, description: '' })), secret: false }]);
+  assert.equal((await f.control.activity(a)).requests[0].id, request.id, 'polling must preserve the panel and its draft');
+
+  await f.control.respond(a, { id: request.id, answers: { [questionId]: options[1] } });
+  const reply = f.calls.find(call => call.method === 'turn/steer');
+  assert.equal(reply.params.expectedTurnId, 'turn-one');
+  assert.equal(reply.params.input[0].text, `<send_user_message_question_reply>\n${JSON.stringify([{ questionItemId: questionId, question, answer: options[1] }])}\n</send_user_message_question_reply>`);
+  assert.equal(f.responses.length, 0, 'async replies are user messages, not server-request acknowledgements');
+  assert.deepEqual((await f.control.activity(a)).requests, [], 'a stale history snapshot must not resurrect a submitted question');
+});
+
+test('joining a long-running turn restores async questions older than the first history page', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, '开始做吧');
+  const recent = Array.from({ length: 40 }, (_, i) => ({ turnId: 'turn-one', item: { id: `command-${i}`, type: 'commandExecution', command: 'pwd', status: 'completed' } }));
+  const question = { turnId: 'turn-one', item: { id: 'early-question', type: 'agentMessage', text: '配置域名？', questions: [{ title: '配置域名？', options: ['稍后提供', '本地验证'] }] } };
+  f.hook((method, params) => {
+    if (method === 'thread/items/list') return params.cursor === 'older-items'
+      ? { data: [question], nextCursor: null }
+      : { data: recent, nextCursor: 'older-items' };
+  });
+  const activity = await f.control.activity(a);
+  assert.equal(activity.requests.length, 1);
+  assert.equal(activity.requests[0].questions[0].question, '配置域名？');
+  assert.equal(activity.messages.length, 40, 'question recovery must not change visible history pagination');
+  assert.equal(activity.cursor, 'older-items');
+  await f.control.activity(a);
+  assert.equal(f.calls.filter(c => c.method === 'thread/items/list' && c.params.cursor === 'older-items').length, 1, 'already recovered history should not be rescanned on every poll');
+});
+
+test('async questions stay open after completion and answer by starting a new turn', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  const item = { id: 'question', type: 'agentMessage', text: '域名？', questions: [{ title: '域名？' }] };
+  f.events.notification('item/started', { threadId: a, turnId: 'turn-one', item });
+  f.events.notification('turn/completed', { threadId: a, turn: { id: 'turn-one', status: 'completed' } });
+  f.turns.set(a, { id: 'turn-one', status: 'completed' });
+  f.thread.status = { type: 'idle' };
+  f.items.set(a, [{ turnId: 'turn-one', item }]);
+  const request = (await f.control.activity(a)).requests[0];
+  assert.ok(request, 'async questions are not approvals that expire at turn completion');
+  await f.control.respond(a, { id: request.id, answers: { [request.questions[0].id]: 'apps.example.com' } });
+  assert.equal(f.calls.filter(c => c.method === 'turn/start').length, 2);
+  assert.match(f.calls.filter(c => c.method === 'turn/start').at(-1).params.input[0].text, /apps\.example\.com/);
+  assert.equal(f.calls.some(c => c.method === 'turn/steer'), false);
+});
+
+test('desktop answers clear async questions across live events and history replay', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  const item = { id: 'question', type: 'agentMessage', text: '确认？', questions: [{ title: '域名？' }, { title: '环境？', options: ['本地'] }] };
+  f.items.set(a, [{ turnId: 'turn-one', item }]);
+  const request = (await f.control.activity(a)).requests[0];
+  const answer = question => `<send_user_message_question_reply>\n${JSON.stringify({ questionItemId: question.id, question: question.question, answer: '本地' })}\n</send_user_message_question_reply>`;
+  const reply = { id: 'desktop-answer', type: 'steeringUserMessage', status: 'pending', input: [{ type: 'text', text: answer(request.questions[0]) }] };
+  f.events.notification('item/started', { threadId: a, turnId: 'turn-one', item: reply });
+  assert.equal((await f.control.activity(a)).requests[0].questions.length, 2, 'pending steering is not an acknowledged answer');
+  f.events.notification('item/completed', { threadId: a, turnId: 'turn-one', item: { ...reply, status: 'accepted' } });
+  assert.equal((await f.control.activity(a)).requests[0].questions.length, 1);
+  f.items.set(a, [{ turnId: 'turn-one', item: { id: 'answer', type: 'userMessage', content: [{ type: 'text', text: answer(request.questions[1]) }] } }, { turnId: 'turn-one', item }]);
+  assert.deepEqual((await f.control.activity(a)).requests, []);
+  await assert.rejects(f.control.respond(a, { id: request.id, answers: { [request.questions[1].id]: 'duplicate' } }), /过期/);
+  assert.equal(f.calls.some(c => c.method === 'turn/steer'), false);
+});
+
+test('async answers validate every question and failed sends remain available for explicit retry', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  const item = { id: 'question', type: 'agentMessage', text: '确认？', questions: [{ title: '域名？' }, { title: '环境？' }] };
+  f.items.set(a, [{ turnId: 'turn-one', item }]);
+  const request = (await f.control.activity(a)).requests[0];
+  await assert.rejects(f.control.respond(a, { id: request.id, answers: { unknown: 'yes' } }), /未知问题/);
+  await assert.rejects(f.control.respond(a, { id: request.id, answers: { [request.questions[0].id]: 'yes' } }), /所有问题/);
+  assert.equal(f.calls.some(c => c.method === 'turn/steer'), false);
+  const answers = Object.fromEntries(request.questions.map(q => [q.id, 'yes']));
+  f.hook(method => { if (method === 'turn/steer') throw new Error('not accepted'); });
+  await assert.rejects(f.control.respond(a, { id: request.id, answers }), /not accepted/);
+  assert.equal((await f.control.activity(a)).requests[0].id, request.id);
+  assert.equal(f.calls.filter(c => c.method === 'turn/steer').length, 1);
+  await f.control.respond(a, { id: request.id, skip: true });
+  assert.deepEqual((await f.control.activity(a)).requests, []);
+  assert.equal(f.calls.filter(c => c.method === 'turn/steer').length, 1, 'skip must not send a synthetic answer');
+});
+
+test('new turns invalidate async questions and reading old history cannot reopen them', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  const item = { id: 'question', type: 'agentMessage', text: '域名？', questions: [{ title: '域名？' }] };
+  f.items.set(a, [{ turnId: 'turn-one', item }]);
+  const request = (await f.control.activity(a)).requests[0];
+  f.turns.set(a, { id: 'turn-two', status: 'inProgress' });
+  f.events.notification('turn/started', { threadId: a, turn: { id: 'turn-two' } });
+  assert.deepEqual((await f.control.activity(a, 'old-page')).requests, []);
+  await assert.rejects(f.control.respond(a, { id: request.id, answers: { [request.questions[0].id]: 'yes' } }), /过期/);
+  f.events.notification('item/completed', { threadId: a, turnId: 'turn-one', item });
+  assert.deepEqual((await f.control.activity(a)).requests, []);
+  assert.equal(f.calls.some(c => c.method === 'turn/steer'), false);
+});
+
+test('a delayed activity snapshot cannot replace questions from a newer live turn', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  const oldItem = { id: 'old-question', type: 'agentMessage', text: '旧问题', questions: [{ title: '旧问题' }] };
+  f.items.set(a, [{ turnId: 'turn-one', item: oldItem }]);
+  await f.control.activity(a);
+  let finish;
+  f.hook(method => {
+    if (method === 'thread/turns/list') return new Promise(resolve => { finish = resolve; });
+  });
+  const pending = f.control.activity(a);
+  await eventually(() => Boolean(finish));
+  f.events.notification('turn/started', { threadId: a, turn: { id: 'turn-two' } });
+  f.events.notification('item/started', { threadId: a, turnId: 'turn-two', item: { ...oldItem, id: 'new-question', questions: [{ title: '新问题' }] } });
+  finish({ data: [{ id: 'turn-one', status: 'inProgress' }], nextCursor: null });
+  assert.deepEqual((await pending).requests.map(request => request.questions[0].question), ['新问题']);
+});
+
+test('an async question answered on the desktop during send validation cannot be submitted again', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  const item = { id: 'question', type: 'agentMessage', text: '域名？', questions: [{ title: '域名？' }] };
+  f.items.set(a, [{ turnId: 'turn-one', item }]);
+  const request = (await f.control.activity(a)).requests[0], question = request.questions[0];
+  let reads = 0;
+  f.hook(method => {
+    if (method === 'thread/turns/list' && ++reads === 3) {
+      const text = `<send_user_message_question_reply>\n${JSON.stringify([{ questionItemId: question.id, question: question.question, answer: 'desktop answer' }])}\n</send_user_message_question_reply>`;
+      f.events.notification('item/completed', { threadId: a, turnId: 'turn-one', item: { id: 'desktop-answer', type: 'userMessage', content: [{ type: 'text', text }] } });
+    }
+  });
+  await assert.rejects(f.control.respond(a, { id: request.id, answers: { [question.id]: 'duplicate' } }), /过期|变化/);
+  assert.equal(f.calls.some(c => c.method === 'turn/steer'), false);
+});
+
+test('async answer history displays the question and answer without its desktop protocol envelope', () => {
+  const replies = [{ questionItemId: '["request_user_input_async","question",0]', question: '域名？', answer: '稍后提供' }];
+  const text = `<send_user_message_question_reply>\n${JSON.stringify(replies)}\n</send_user_message_question_reply>`;
+  const item = { id: 'reply', type: 'userMessage', content: [{ type: 'text', text }] };
+  assert.equal(publicItem(item, 'turn-one').text, '域名？\n稍后提供');
+  const plain = '请解释 <send_user_message_question_reply> 的含义';
+  assert.equal(publicItem({ ...item, content: [{ type: 'text', text: plain }] }, 'turn-one').text, plain);
+});
+
+test('live async questions survive transcript eviction before history persistence', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  f.events.notification('item/started', { threadId: a, turnId: 'turn-one', item: { id: 'question', type: 'agentMessage', text: '域名？', questions: [{ title: '域名？' }] } });
+  for (let i = 0; i < 45; i++) f.events.notification('item/completed', { threadId: a, turnId: 'turn-one', item: { id: `command-${i}`, type: 'commandExecution', command: 'pwd', status: 'completed' } });
+  const activity = await f.control.activity(a);
+  assert.equal(activity.messages.some(message => message.id.endsWith(':question')), false);
+  assert.equal(activity.requests[0].questions[0].question, '域名？');
+});
+
+test('async question history rejects broken pagination and malformed options explicitly', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'work');
+  f.hook(method => {
+    if (method === 'thread/items/list') return { data: [{ turnId: 'turn-one', item: { id: 'message', type: 'agentMessage', text: 'working' } }], nextCursor: 'loop' };
+  });
+  await assert.rejects(f.control.activity(a), /分页异常/);
+  assert.equal(f.calls.filter(call => call.method === 'thread/items/list').length, 2);
+  f.hook(undefined);
+  f.items.set(a, [{ turnId: 'turn-one', item: { id: 'question', type: 'agentMessage', text: '确认？', questions: [{ title: '确认？', options: ['有效', {}] }] } }]);
+  await assert.rejects(f.control.activity(a), /选项/);
+  assert.equal(f.responses.length, 0);
+});
 
 test('creates in the authorized root, retains partial creation and never restores an unloaded desktop thread', async t => {
   const f = await fixture(t);
@@ -437,4 +620,73 @@ test('plan mode collaborationMode, skip/header on requestUserInput, deduplicated
   f.turns.set(a, { id: 'turn-one', status: 'completed', error: null });
   await f.control.archive(a);
   assert.equal(f.calls.some(c => c.method === 'thread/archive'), true);
+});
+
+test('empty-diff live fileChange notifications never overwrite persisted diffs from thread/items/list', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, 'edit file');
+  const persisted = { id: 'fc-1', type: 'fileChange', status: 'completed', changes: [{ path: `${f.root}/a.ts`, kind: 'update', diff: '@@ -1 +1 @@\n-old\n+new' }] };
+  const stripped = { id: 'fc-1', type: 'fileChange', status: 'completed', changes: [{ path: `${f.root}/a.ts`, kind: 'update', diff: '' }] };
+  f.items.set(a, [{ turnId: 'turn-one', item: persisted }]);
+  f.events.notification('item/completed', { threadId: a, turnId: 'turn-one', item: stripped });
+  const activity = await f.control.activity(a);
+  const row = activity.messages.find(m => m.id === 'turn-one:fc-1');
+  assert.equal(row?.changes?.[0].diff, '@@ -1 +1 @@\n-old\n+new');
+  assert.equal(row?.changes?.[0].additions, 1);
+});
+
+test('live requestUserInput appears as an expandable timeline row and merges answered rollout rows before final_answer', async t => {
+  const f = await fixture(t);
+  await f.control.message(a, '在问一次');
+  const t1 = 1796786007518;
+  f.items.set(a, [
+    { turnId: 'turn-one', item: { id: 'c1', type: 'agentMessage', phase: 'commentary', text: '我再用交互面板发一次刚才的问题。', startedAtMs: t1 + 5000, completedAtMs: t1 + 5100 } },
+    { turnId: 'turn-one', item: { id: 'u1', type: 'userMessage', content: [{ type: 'text', text: '在问一次' }], startedAtMs: t1, completedAtMs: t1 } },
+  ]);
+  f.events.request(0, 'item/tool/requestUserInput', {
+    threadId: a,
+    turnId: 'turn-one',
+    itemId: 'call_qa_1',
+    questions: [{ id: 'preferred_skill', header: '技能偏好', question: '你最想选哪一项？', options: [{ label: '外语会话 (Recommended)', description: '聊天' }] }],
+  });
+
+  let activity;
+  await eventually(async () => { activity = await f.control.activity(a); return activity.requests.length === 1; });
+  const pendingRow = activity.messages.find(m => m.kind === 'userInput');
+  assert.equal(pendingRow?.id, 'turn-one:userInput:call_qa_1');
+  assert.equal(pendingRow?.status, 'inProgress');
+  assert.equal(pendingRow?.qa?.[0].question, '你最想选哪一项？');
+
+  await f.control.respond(a, { id: activity.requests[0].id, answers: { preferred_skill: '外语会话 (Recommended)' } });
+  // Simulate final answer arriving after user answered (thread/items/list returns desc order).
+  f.items.set(a, [
+    { turnId: 'turn-one', item: { id: 'f1', type: 'agentMessage', phase: 'final_answer', text: '收到了。', startedAtMs: Date.now() + 5000, completedAtMs: Date.now() + 5100 } },
+    ...f.items.get(a),
+  ]);
+  f.turns.set(a, { id: 'turn-one', status: 'completed', error: null });
+  f.thread.status = { type: 'idle' };
+
+  const after = await f.control.activity(a);
+  const doneIdx = after.messages.findIndex(m => m.id === 'turn-one:userInput:call_qa_1');
+  const finalIdx = after.messages.findIndex(m => m.id === 'turn-one:f1');
+  assert.ok(doneIdx > 0 && doneIdx < finalIdx, 'Q&A row must stay before final_answer');
+  assert.equal(after.messages[doneIdx].status, 'completed');
+  assert.equal(after.messages[doneIdx].qa?.[0].answer, '外语会话 (Recommended)');
+
+  // Persisted rollout Q&A overrides an answer-less live resolved row without duplication.
+  const withoutAnswer = after.messages.map(m => (m.kind === 'userInput' ? { ...m, qa: [{ id: 'preferred_skill', question: '你最想选哪一项？' }] } : m));
+  const merged = mergeUserInputRows(withoutAnswer, [{
+    id: 'turn-one:userInput:call_qa_1',
+    role: '提问',
+    kind: 'userInput',
+    status: 'completed',
+    text: '你最想选哪一项？',
+    qa: [{ id: 'preferred_skill', question: '你最想选哪一项？', answer: '外语会话 (Recommended)' }],
+    callId: 'call_qa_1',
+    turnId: 'turn-one',
+    startedAt: t1 + 5500,
+    completedAt: t1 + 10000,
+  }]);
+  assert.equal(merged.filter(m => m.kind === 'userInput').length, 1);
+  assert.equal(merged.find(m => m.kind === 'userInput')?.qa?.[0].answer, '外语会话 (Recommended)');
 });

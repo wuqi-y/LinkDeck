@@ -93,8 +93,8 @@ function pairUserInputs(rows: CodexMessage[]): CodexMessage[] {
       const answer = vals?.filter(Boolean).join('、') || item.answer;
       return answer ? { ...item, answer } : item;
     });
-    const answered = Boolean(answers) || qa.some(item => Boolean(item.answer));
-    return { ...row, qa, status: answered ? 'completed' : 'inProgress' };
+    const done = row.status === 'completed' || Boolean(answers) || qa.some(item => Boolean(item.answer));
+    return { ...row, qa, status: done ? 'completed' : 'inProgress' };
   });
 }
 function segment(rows: CodexMessage[]) {
@@ -209,7 +209,10 @@ export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, la
     const latest = allRows.at(-1);
     const thinking = active && latest && rowKind(latest) === 'reasoning' ? reasoningHeading(latest.text) : null;
     // The streaming thought is shown as the live status rather than a row.
-    const turnRows = allRows.filter(row => rowKind(row) !== 'reasoning' || !(active && running(row)));
+    // Finished/interrupted turns never keep a question in the pending spinner state.
+    const turnRows = allRows
+      .filter(row => rowKind(row) !== 'reasoning' || !(active && running(row)))
+      .map(row => (!active && rowKind(row) === 'userInput' && row.status === 'inProgress' ? { ...row, status: 'completed' } : row));
     let lead = 0;
     while (lead < turnRows.length && rowKind(turnRows[lead]) === 'user') lead++;
     const rest = turnRows.slice(lead);

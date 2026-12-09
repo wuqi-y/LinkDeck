@@ -10,6 +10,7 @@ import { UUID } from '../../shared/agy.ts';
 import { readJsonlPage, samePath } from '../storage/jsonl.ts';
 import { codexRow } from './transcript.ts';
 import { object } from '../../shared/agents.ts';
+import type { CodexMessage, CodexQuestionAnswer } from '../../shared/codex.ts';
 import { codexThreadTitle } from '../../shared/codex.ts';
 import { codexPathKey, sameCodexPath } from './paths.ts';
 
@@ -312,6 +313,155 @@ export async function codexRolloutActive(
     }
   } catch {
     return false;
+  }
+}
+
+export interface RolloutUserInputCacheEntry {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  offset: number;
+  carry: Buffer;
+  calls: Map<string, { turnId: string; callId: string; qa: CodexQuestionAnswer[]; startedAt?: number }>;
+  answers: Map<string, { answers: Record<string, string[]>; completedAt?: number }>;
+  rows: CodexMessage[];
+}
+
+const MAX_USER_INPUT_SCAN_BYTES = 64 * 1024 * 1024;
+const USER_INPUT_CHUNK_BYTES = 256 * 1024;
+const MAX_USER_INPUT_ITEMS = 100;
+
+function buildRolloutUserInputRows(entry: RolloutUserInputCacheEntry): CodexMessage[] {
+  const rows: CodexMessage[] = [];
+  for (const call of entry.calls.values()) {
+    const answerEntry = entry.answers.get(call.callId);
+    const qa = call.qa.map((item, idx) => {
+      const vals = item.id && answerEntry?.answers[item.id]
+        ? answerEntry.answers[item.id]
+        : answerEntry ? Object.values(answerEntry.answers)[idx] : undefined;
+      const answer = vals?.filter(Boolean).join('、') || item.answer;
+      return answer ? { ...item, answer } : { ...item };
+    });
+    const completed = Boolean(answerEntry) || qa.some(item => Boolean(item.answer));
+    rows.push({
+      id: `${call.turnId}:userInput:${call.callId}`,
+      role: '提问',
+      kind: 'userInput',
+      status: completed ? 'completed' : 'inProgress',
+      text: qa.map(q => q.question).join('\n').slice(0, 4000),
+      qa,
+      callId: call.callId,
+      turnId: call.turnId,
+      ...(call.startedAt !== undefined && { startedAt: call.startedAt }),
+      ...(answerEntry?.completedAt !== undefined && { completedAt: answerEntry.completedAt }),
+    });
+  }
+  return rows;
+}
+
+function consumeUserInputLine(line: string, entry: RolloutUserInputCacheEntry) {
+  // function_call_output encodes `output` as a JSON string, so quotes around `answers` are backslash-escaped on disk.
+  if (!line || (!line.includes('request_user_input') && !line.includes('answers'))) return;
+  let parsed: unknown;
+  try { parsed = JSON.parse(line); } catch { return; }
+  const row = codexRow(parsed, 0, 'paginated');
+  if (!row) return;
+  if (row.kind === 'userInput' && row.turnId && row.callId && row.qa?.length) {
+    if (entry.calls.size >= MAX_USER_INPUT_ITEMS && !entry.calls.has(row.callId)) {
+      const oldest = entry.calls.keys().next().value;
+      if (oldest !== undefined) entry.calls.delete(oldest);
+    }
+    entry.calls.set(row.callId, {
+      turnId: row.turnId,
+      callId: row.callId,
+      qa: row.qa,
+      ...(typeof row.at === 'number' && Number.isFinite(row.at) && { startedAt: row.at }),
+    });
+  } else if (row.kind === 'userInputAnswer' && row.callId && row.answers) {
+    entry.answers.set(row.callId, {
+      answers: row.answers,
+      ...(typeof row.at === 'number' && Number.isFinite(row.at) && { completedAt: row.at }),
+    });
+  }
+}
+
+/**
+ * Reads persisted `request_user_input` Q&A rows from a thread's rollout JSONL.
+ * `thread/items/list` omits these tool calls, so live `activity()` supplements
+ * turns with this incrementally cached reader under the same sessions boundary.
+ */
+export async function codexRolloutUserInputs(
+  home: string,
+  thread: Pick<CodexThread, 'id' | 'cwd' | 'rollout' | 'historyMode'>,
+  cache?: Map<string, RolloutUserInputCacheEntry>,
+): Promise<CodexMessage[]> {
+  if (thread.historyMode !== 'paginated') return [];
+  try {
+    if (!UUID.test(thread.id) || !basename(thread.rollout).endsWith(thread.id + '.jsonl')) return [];
+    const file = toNamespacedPath(resolve(thread.rollout));
+    const info = await lstat(file);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0) return [];
+    const cached = cache?.get(thread.id);
+    if (cached && cached.ino === info.ino && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+      return cached.rows;
+    }
+    const sessions = toNamespacedPath(join(home, 'sessions'));
+    const base = await realpath(sessions);
+    const target = await realpath(file);
+    const rel = relative(resolve(sessions), file);
+    const rootPrefix = base.endsWith(sep) ? base : base + sep;
+    if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)
+      || !samePath(target, resolve(base, rel)) || !samePath(target.slice(0, rootPrefix.length), rootPrefix)) {
+      return [];
+    }
+    const fd = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const stat = await fd.stat();
+      if (!stat.isFile() || stat.size === 0 || !samePath(await realpath(file), target)) return [];
+      const incremental = Boolean(cached && cached.ino === stat.ino && stat.size >= cached.offset);
+      const entry: RolloutUserInputCacheEntry = incremental && cached
+        ? { ...cached, size: stat.size, mtimeMs: stat.mtimeMs }
+        : { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, offset: 0, carry: Buffer.alloc(0), calls: new Map(), answers: new Map(), rows: [] };
+      let pos = entry.offset;
+      let checkedMeta = incremental;
+      const limit = Math.min(stat.size, pos + MAX_USER_INPUT_SCAN_BYTES);
+      while (pos < limit) {
+        const len = Math.min(USER_INPUT_CHUNK_BYTES, limit - pos);
+        const buf = Buffer.alloc(len);
+        const { bytesRead } = await fd.read(buf, 0, len, pos);
+        if (bytesRead <= 0) break;
+        pos += bytesRead;
+        const combined = entry.carry.length ? Buffer.concat([entry.carry, buf.subarray(0, bytesRead)]) : buf.subarray(0, bytesRead);
+        let start = 0;
+        for (let nl = combined.indexOf(10, start); nl >= 0; nl = combined.indexOf(10, start)) {
+          const line = combined.subarray(start, nl).toString('utf8').trim();
+          start = nl + 1;
+          if (!checkedMeta) {
+            checkedMeta = true;
+            if (!line) return [];
+            let meta: unknown;
+            try { meta = JSON.parse(line); } catch { return []; }
+            const record = meta as { type?: string; payload?: { id?: string; cwd?: string } } | null;
+            if (record?.type !== 'session_meta' || record.payload?.id !== thread.id
+              || typeof record.payload.cwd !== 'string' || !sameCodexPath(record.payload.cwd, thread.cwd)) {
+              return [];
+            }
+            continue;
+          }
+          consumeUserInputLine(line, entry);
+        }
+        const rem = combined.subarray(start);
+        entry.carry = rem.length > MAX_CARRY_BYTES ? Buffer.alloc(0) : Buffer.from(rem);
+      }
+      entry.offset = pos;
+      entry.rows = buildRolloutUserInputRows(entry);
+      cache?.set(thread.id, entry);
+      return entry.rows;
+    } finally {
+      await fd.close();
+    }
+  } catch {
+    return [];
   }
 }
 

@@ -168,17 +168,17 @@ function parseRequestUserInputOutput(payload: Record<string, unknown>, offset: n
       answers[key.slice(0, 200)] = val.filter((a): a is string => typeof a === 'string').map(a => a.slice(0, 8000));
     }
   }
-  if (!Object.keys(answers).length) return null;
+  const callId = typeof payload.call_id === 'string' ? payload.call_id.slice(0, 200) : '';
+  if (!callId) return null;
   const meta = record(payload.internal_chat_message_metadata_passthrough);
   const turnId = typeof meta?.turn_id === 'string' && meta.turn_id ? meta.turn_id.slice(0, 200) : undefined;
-  const callId = typeof payload.call_id === 'string' ? payload.call_id.slice(0, 200) : '';
   return {
     offset,
     role: '回答',
     kind: 'userInputAnswer',
     text: '',
     answers,
-    ...(callId && { callId }),
+    callId,
     ...(turnId && { turnId }),
     ...(Number.isFinite(at) && { at }),
   };

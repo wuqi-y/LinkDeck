@@ -7,6 +7,7 @@ import { openAppRenderer, verifyAppRuntime } from './app-discovery.ts';
 
 export interface AppRenderer {
   evaluate(expression: string): Promise<unknown>;
+  attachManager?(key: string): Promise<boolean>;
   close(): void;
 }
 interface Options {
@@ -58,6 +59,10 @@ export class AppBridgeRpc extends JsonRpc {
     const pid = object(diagnostics.process).id;
     if (!Number.isSafeInteger(pid) || Number(pid) <= 0) throw new Error('App 未返回有效后台进程');
     await this.options.verify(Number(pid));
+    // Attach the Utility AppServerManager stub after app-server readiness is
+    // verified so server requests (requestUserInput/approvals) and live events
+    // flow even when Codex Desktop stops broadcasting them to window messages.
+    await this.renderer?.attachManager?.(this.key);
     return { codexHome: [...homes][0] };
   }
   private evaluate(call: string) {

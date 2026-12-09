@@ -11,6 +11,7 @@ import { environment, Socket } from './helpers/transport.mjs';
 import { reactDom } from './helpers/react-dom.mjs';
 import { ErrorNotice } from '../frontend/components/ErrorNotice.tsx';
 import { contextUsage } from '../frontend/codex/CodexComposer.tsx';
+import { CodexAsyncQuestions } from '../client/codex/async-questions.ts';
 
 const idle = { messages: [{ id: 'row', role: 'Codex', text: '<script>escaped</script>' }], cursor: null, runStatus: 'idle', turnId: null, requests: [], notice: '' };
 const chat = { id: 'chat', kind: 'chat', title: 'Chat', project: 'Project', writable: true, operations: ['activity', 'message', 'steer', 'stop', 'respond'] };
@@ -166,6 +167,23 @@ test('approval controls submit only an explicit decision under the selected requ
   const decline = [...f.dom.document.querySelectorAll('button')].find(b => b.textContent === '拒绝');
   await f.dom.act(async () => decline.click());
   assert.deepEqual(f.calls.find(c => c.op === 'respond').args, { id: 'approval', decision: 'decline' });
+});
+
+test('native async questions open a usable panel while Codex is still running', async t => {
+  const questions = new CodexAsyncQuestions('turn-one');
+  questions.observe({ id: 'question', type: 'agentMessage', delivery: 'async', text: '能否配置域名？',
+    questions: [{ title: '能否配置域名？', options: ['可以配置，稍后提供域名', '需要先做本地验证'] }] });
+  const requests = questions.requests;
+  const f = await fixture(t, { activity: { ...idle, runStatus: 'active', turnId: 'turn-one', requests }, draft: '保留草稿' });
+  assert.equal(f.dom.document.querySelector('.cx-question-panel .cx-q-title').textContent, '能否配置域名？');
+  assert.equal(f.dom.document.querySelectorAll('.cx-q-option').length, 2);
+  assert.equal(f.dom.document.querySelector('.cx-q-option').disabled, false);
+  assert.equal(f.calls.some(call => call.op === 'respond'), false, 'opening the panel must not submit a default answer');
+  await f.dom.act(async () => f.dom.document.querySelectorAll('.cx-q-option')[1].click());
+  assert.deepEqual(f.calls.find(call => call.op === 'respond').args, {
+    id: requests[0].id, answers: { [requests[0].questions[0].id]: '需要先做本地验证' },
+  });
+  assert.equal(f.dom.document.querySelector('.codex-composer textarea').value, '保留草稿');
 });
 
 test('saved conversations only take over or fork after explicit clicks and retain drafts on failure', async t => {

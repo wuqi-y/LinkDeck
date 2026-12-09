@@ -56,6 +56,7 @@
           <span class="nav-label">连接设置</span>
           <span id="connection-nav-dot" class="nav-status-dot" aria-hidden="true"></span>
         </button>
+        <button type="button" id="tab-browser" class="channel-tab" role="tab" data-tab="browser" aria-selected="false" aria-controls="panel-browser"><svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18"></path></svg><span class="nav-label">浏览器</span></button>
         <button type="button" id="tab-about" class="channel-tab" role="tab" data-tab="about" aria-selected="false" aria-controls="panel-about"><svg class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v6M12 7v1"></path></svg><span class="nav-label">关于</span></button>
       </nav>
       <div class="sidebar-footer">
@@ -204,6 +205,15 @@
               <div class="channel-card-foot">
                 <button type="button" id="jump-terminal" class="channel-link-btn">查看全部会话</button>
               </div>
+            </article>
+            <article class="channel-card is-browser">
+              <div class="channel-card-head"><div class="channel-card-title">
+                <span class="channel-icon is-browser" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18"></path></svg></span>
+                <div><h3>浏览器</h3><small>接入本机 Chrome，远程查看和操作现有标签页</small></div>
+              </div><span id="overview-browser-pill" class="status-pill">未开启</span></div>
+              <p id="overview-browser-meta" class="channel-metric">一键接入正在使用的 Chrome</p>
+              <p id="overview-browser-detail" class="channel-desc">自动检测并引导开启，在 Chrome 中允许后即可远程访问。</p>
+              <div class="channel-card-foot"><button type="button" id="jump-browser" class="channel-link-btn">打开浏览器面板</button></div>
             </article>
           </div>
           <section class="access-card">
@@ -494,6 +504,7 @@
           </details>
         </section>
         <section id="panel-about" class="workspace-panel" role="tabpanel" aria-labelledby="tab-about" hidden=""></section>
+        <section id="panel-browser" class="workspace-panel" role="tabpanel" aria-labelledby="tab-browser" hidden=""></section>
       </div>
     </section>
   </main>

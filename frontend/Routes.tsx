@@ -8,6 +8,7 @@ import { createWorkspace } from './state/workspace.ts';
 import { browserEnvironment } from './state/channel.ts';
 import { HomePage } from './devices/HomePage.tsx';
 import { RequireDevice } from './devices/access.tsx';
+import { BrowserPage } from './browser/BrowserPage.tsx';
 
 function AgentsLegacyRedirect() {
   const { deviceId, provider, sessionId } = useParams();
@@ -22,7 +23,7 @@ function AgentsLegacyRedirect() {
 
 /** Pages served by this router; other paths (API, files, plugin frames) still load normally. */
 export function isWorkspacePath(path: string) {
-  return path === '/' || path === '/terminal' || path === '/agy' || /^\/(codex|agents)(\/|$)/.test(path);
+  return path === '/' || path === '/browser' || path === '/terminal' || path === '/agy' || /^\/(codex|agents)(\/|$)/.test(path);
 }
 
 /**
@@ -58,7 +59,7 @@ export function WorkspaceRoutes() {
   const [workspace] = useState(() => createWorkspace(browserEnvironment));
   const path = useLocation().pathname;
   const isCodex = path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
-  const styleGroup = path === '/agy' ? 'agy' : isCodex ? 'codex' : 'console';
+  const styleGroup = path === '/browser' ? 'browser' : path === '/agy' ? 'agy' : isCodex ? 'codex' : 'console';
   useLayoutEffect(() => {
     const viewport = window.visualViewport;
     const style = document.documentElement.style;
@@ -80,7 +81,7 @@ export function WorkspaceRoutes() {
     };
   }, []);
   useLayoutEffect(() => {
-    const files = styleGroup === 'console' ? ['/console.css', '/style.css'] : [`/${styleGroup}.css`, '/file-viewer.css'];
+    const files = styleGroup === 'browser' ? ['/browser.css'] : styleGroup === 'console' ? ['/console.css', '/style.css'] : [`/${styleGroup}.css`, '/file-viewer.css'];
     const root = document.documentElement;
     const app = document.getElementById('root');
     let active = true, waiting = files.length;
@@ -108,11 +109,12 @@ export function WorkspaceRoutes() {
     };
   }, [styleGroup]);
   useLayoutEffect(() => {
-    document.title = path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
+    document.title = path === '/browser' ? 'LinkDeck · Chrome' : path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
   }, [isCodex, path]);
   // `/` lists the saved devices. The workspaces show the one picked there and
   // send a fresh page load back to the list.
   return <Routes><Route path="/" element={<HomePage />} />
+    <Route path="/browser" element={<RequireDevice><BrowserPage /></RequireDevice>} />
     <Route path="/terminal" element={<RequireDevice><TerminalPage /></RequireDevice>} />
     <Route path="/agy" element={<RequireDevice><AntigravityPage /></RequireDevice>} />
     <Route path="/codex/*" element={<RequireDevice><WorkspaceContext.Provider value={workspace}><CodexPage /></WorkspaceContext.Provider></RequireDevice>} />

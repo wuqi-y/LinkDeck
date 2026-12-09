@@ -1,0 +1,41 @@
+// Product upload bridge against an actual Chromium file input; no listening server.
+const { app, BrowserWindow, session } = require('electron');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { access } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const assert = require('node:assert/strict');
+require('../../node_modules/tsx/dist/cjs/index.cjs');
+const { MirrorFiles } = require('../../client/browser/mirror-files.ts');
+const folder = mkdtempSync(join(tmpdir(), 'linkdeck-file-engine-'));
+app.setPath('userData', folder);
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+let bridge, source, stage='start';
+const errors=[],calls=[],checks=[];
+const html=`<!doctype html><meta charset="utf-8"><input id="files" type="file" multiple accept=".txt,.png"><output id="out">idle</output><script>
+window.records=[];document.querySelector('#files').addEventListener('change',async event=>{const files=await Promise.all([...event.target.files].map(async file=>({name:file.name,size:file.size,type:file.type,contents:await file.text()})));window.records.push({trusted:event.isTrusted,files});document.querySelector('#out').textContent='selected';});</script>`;
+app.whenReady().then(async()=>{
+ stage='create source';
+ source=new BrowserWindow({show:false,width:800,height:600,webPreferences:{session:session.fromPartition('file-engine'),sandbox:true,backgroundThrottling:false}});
+ const cdp=source.webContents.debugger;cdp.attach('1.3');let documentId='document';
+ const rpc={async call(method,params){calls.push({method,params});return cdp.sendCommand(method,params)}};
+ bridge=new MirrorFiles(rpc,'session',()=>documentId);
+ cdp.on('message',(_event,method,params)=>{if(method==='Page.fileChooserOpened')void bridge.onChooser(params,documentId).catch(error=>errors.push(error.message));});
+ stage='load fixture';await source.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));stage='enable Page';await cdp.sendCommand('Page.enable');stage='enable intercept';await bridge.enable();
+ const evaluate=async expression=>{const result=await cdp.sendCommand('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw new Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);return result.result.value};
+ const openChooser=async()=>{const rect=await evaluate('(()=>{const r=document.querySelector("#files").getBoundingClientRect();return{x:r.x+5,y:r.y+5}})()');for(const type of ['mousePressed','mouseReleased'])await cdp.sendCommand('Input.dispatchMouseEvent',{type,...rect,button:'left',buttons:type==='mousePressed'?1:0,clickCount:1});for(let i=0;i<100&&!bridge.metadata();i++)await pause(10);const chooser=bridge.metadata();assert.ok(chooser,JSON.stringify(errors));return chooser;};
+ stage='native chooser';let chooser=await openChooser();assert.equal(chooser.multiple,true);assert.equal(chooser.accept,'.txt,.png');checks.push('native chooser intercepted without system dialog');
+ const text=Buffer.from('中文 uploaded through CDP'),pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9ioAAAAASUVORK5CYII=','base64');
+ const command=(op,values={})=>bridge.execute({op,documentId:chooser.documentId,chooserId:chooser.chooserId,...values});
+ const begun=await command('file-begin',{files:[{name:'验收文件.txt',size:text.length,type:'text/plain'},{name:'pixel.png',size:pixel.length,type:'image/png'}]});
+ for(const [index,bytes] of [text,pixel].entries())await command('file-chunk',{uploadId:begun.uploadId,index,sequence:index+1,offset:0,data:bytes.toString('base64')});
+ stage='trusted selection';await command('file-commit',{uploadId:begun.uploadId});for(let i=0;i<100&&await evaluate('window.records.length')!==1;i++)await pause(10);
+ const records=await evaluate('window.records');assert.equal(records.length,1);assert.equal(records[0].trusted,true);assert.deepEqual(records[0].files.map(f=>[f.name,f.size,f.type]),[['验收文件.txt',text.length,'text/plain'],['pixel.png',pixel.length,'image/png']]);assert.equal(records[0].files[0].contents,text.toString());checks.push('one trusted native change preserves File.name extension MIME and bytes');
+ await assert.rejects(command('file-commit',{uploadId:begun.uploadId}),/已完成|失效/);assert.equal(await evaluate('window.records.length'),1);checks.push('duplicate commit does not replay change');
+ stage='cancel';chooser=await openChooser();await command('file-cancel');assert.equal(await evaluate('document.querySelector("#files").files.length'),2);assert.equal(await evaluate('window.records.length'),1);checks.push('cancel preserves previous native FileList');
+ const paths=calls.find(c=>c.method==='DOM.setFileInputFiles').params.files;for(const path of paths)await access(path);assert.equal(await evaluate('document.querySelector("#files").files[0].text()'),text.toString());checks.push('selected files remain readable after commit');
+ stage='navigation cleanup';documentId='next';await bridge.reset();await source.loadURL('data:text/html,next');for(const path of paths)await assert.rejects(access(path));checks.push('navigation deletes only upload temporary files');
+ await bridge.close();assert.equal(calls.at(-1).method,'Page.setInterceptFileChooserDialog');assert.equal(calls.at(-1).params.enabled,false);assert.deepEqual(errors,[]);source.destroy();console.log(JSON.stringify({pass:true,engine:'Chromium',checks},null,2));
+}).then(()=>app.exit(0),async error=>{console.error(JSON.stringify({pass:false,stage,error:error.stack,errors},null,2));try{await bridge?.close();}catch(cleanup){console.error('cleanup:',cleanup.message)}source?.destroy();app.exit(1)});
+app.on('quit',()=>rmSync(folder,{recursive:true,force:true}));
+setTimeout(()=>{console.error('timeout',stage);app.exit(1)},30000).unref();

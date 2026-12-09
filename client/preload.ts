@@ -6,6 +6,10 @@ import type { UpdateState } from '../shared/updates.ts';
 // Expose only the client actions; renderer code never receives Node or the saved
 // Client token. The device password is returned only when the page asks to show or copy it.
 const api: DesktopApi = {
+  chromeDiscovery: () => ipcRenderer.invoke('client:chrome-discovery'),
+  openChromeSetup: () => ipcRenderer.invoke('client:chrome-setup'),
+  connectChrome: () => ipcRenderer.invoke('client:chrome-connect'),
+  disconnectChrome: () => ipcRenderer.invoke('client:chrome-disconnect'),
   about: () => ipcRenderer.invoke('client:about'),
   updateState: () => ipcRenderer.invoke('client:update-state'),
   releaseHistory: () => ipcRenderer.invoke('client:release-history'),

@@ -67,6 +67,21 @@ test('iTerm2 hosts refuse to open terminals from a page', () => {
   assert.throws(() => connection.createTerminal(), /iTerm2/);
   assert.equal(connection.terminalName, 'iTerm2');
 });
+test('a reconnected Client publishes its Chrome catalog before asking for a native site tunnel', { timeout: 5000 }, async t => {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' }); await once(server, 'listening');
+  const terminals = new PowerShellHost({ spawnPty: fakePty, shell: 'powershell.exe', home: 'C:\\Users\\me', env: {} });
+  const connection = new Connection({ root: '.', identity, agents: [], terminals });
+  t.after(() => { connection.stop(); terminals.dispose(); server.close(); });
+  connection.start({ serverUrl: `http://127.0.0.1:${server.address().port}/`, token: 't'.repeat(32), name: 'PC' });
+  const [socket] = await once(server, 'connection'); await next(socket, 'hello');
+  connection.browser.state = { status: 'ready', epoch: 'epoch', detail: '', tabs: [] };
+  const messages = []; socket.on('message', raw => messages.push(JSON.parse(raw)));
+  const native = next(socket, 'browser-site-tunnel');
+  socket.send(JSON.stringify({ type: 'registered', browser: true, browserSite: true }));
+  await native;
+  assert.ok(messages.findIndex(m => m.type === 'browser-catalog') < messages.findIndex(m => m.type === 'browser-site-tunnel'));
+  assert.equal(messages.some(m => m.type === 'browser-media'), false, 'native mode must not start an unused screenshot transport');
+});
 
 test('Mac routes hosted shells and iTerm2 simultaneously, then keeps the hosted shell if the bridge exits', { timeout: 5000 }, async t => {
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });

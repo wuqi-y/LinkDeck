@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm, symlink, rename, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, toNamespacedPath } from 'node:path';
-import { codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, CODEX_ROLLOUT_STALE_MS } from '../client/codex/store.ts';
+import { codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, codexRolloutUserInputs, CODEX_ROLLOUT_STALE_MS } from '../client/codex/store.ts';
 import { codexRow } from '../client/codex/transcript.ts';
 import { CodexHost } from '../client/codex/host.ts';
 const a = '12345678-1234-1234-1234-123456789abc', b = '22345678-1234-1234-1234-123456789abc';
@@ -661,4 +661,69 @@ test('codexRow parses response_item request_user_input calls and answers for his
   assert.equal(answerRow?.kind, 'userInputAnswer');
   assert.equal(answerRow?.callId, 'call_abc');
   assert.deepEqual(answerRow?.answers, { dist: ['公开安装包（推荐）'] });
+
+  const skippedRow = codexRow({
+    type: 'response_item',
+    timestamp: '2026-12-07T08:00:15Z',
+    payload: {
+      type: 'function_call_output',
+      call_id: 'call_skip',
+      output: JSON.stringify({ answers: {} }),
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-qa-2' },
+    },
+  }, 30);
+  assert.equal(skippedRow?.kind, 'userInputAnswer');
+  assert.equal(skippedRow?.callId, 'call_skip');
+  assert.deepEqual(skippedRow?.answers, {});
+});
+
+test('codexRolloutUserInputs reads persisted Q&A incrementally and updates as answers append', async t => {
+  const f = await fixture(t);
+  const id = '019d5a00-0000-7000-8000-000000000099';
+  const rollout = join(f.home, 'sessions', '2026', '12', '09', `rollout-${id}.jsonl`);
+  await mkdir(join(f.home, 'sessions', '2026', '12', '09'), { recursive: true });
+  const callLine = JSON.stringify({
+    type: 'response_item',
+    timestamp: '2026-12-09T03:13:33.488Z',
+    payload: {
+      type: 'function_call',
+      call_id: 'call_live_1',
+      name: 'request_user_input',
+      arguments: JSON.stringify({
+        questions: [{ id: 'skill', header: '技能偏好', question: '最想学哪项技能？', options: [{ label: '外语会话 (Recommended)', description: '聊天' }] }],
+      }),
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-live-1' },
+    },
+  });
+  await writeFile(rollout, [
+    JSON.stringify({ type: 'session_meta', payload: { id, cwd: f.root } }),
+    callLine,
+  ].join('\n') + '\n');
+
+  const cache = new Map();
+  const thread = { id, cwd: f.root, rollout, historyMode: 'paginated' };
+  const pendingRows = await codexRolloutUserInputs(f.home, thread, cache);
+  assert.equal(pendingRows.length, 1);
+  assert.equal(pendingRows[0].id, 'turn-live-1:userInput:call_live_1');
+  assert.equal(pendingRows[0].status, 'inProgress');
+  assert.equal(pendingRows[0].qa?.[0].answer, undefined);
+
+  // Append the answer in-place to exercise the incremental offset scan path.
+  const answerLine = JSON.stringify({
+    type: 'response_item',
+    timestamp: '2026-12-09T03:40:13.271Z',
+    payload: {
+      type: 'function_call_output',
+      call_id: 'call_live_1',
+      output: JSON.stringify({ answers: { skill: { answers: ['外语会话 (Recommended)'] } } }),
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-live-1' },
+    },
+  });
+  await appendFile(rollout, answerLine + '\n');
+
+  const answeredRows = await codexRolloutUserInputs(f.home, thread, cache);
+  assert.equal(answeredRows.length, 1);
+  assert.equal(answeredRows[0].status, 'completed');
+  assert.equal(answeredRows[0].qa?.[0].answer, '外语会话 (Recommended)');
+  assert.ok(answeredRows[0].startedAt && answeredRows[0].completedAt && answeredRows[0].completedAt > answeredRows[0].startedAt);
 });

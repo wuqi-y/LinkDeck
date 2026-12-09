@@ -5,6 +5,10 @@ import type { ConnectionAgents } from './agents/registry.ts';
 import type { AgentDefinition } from './agents/manager.ts';
 import type { AgentCall } from '../shared/agents.ts';
 import type { Verifier } from '../shared/device-auth.ts';
+import { BrowserHost } from './browser/host.ts';
+import { BrowserMediaSender } from './browser/media.ts';
+import { SiteChannel } from './browser/site-channel.ts';
+import { browserWatches, disconnectedBrowser, type BrowserCatalog } from '../shared/browser.ts';
 import { validateBrowserId, validateBrowserInfo, validateFingerprint, type BlockRule, type RemoteWeb } from '../shared/web-access.ts';
 /** What the Server needs to register this device; read at every (re)connect. */
 export interface HelloIdentity { deviceId: string; secret: string; verifier: Verifier }
@@ -17,6 +21,7 @@ export interface ConnectionState {
   reconnecting: boolean; agyDetail?: string;
   /** Browsers using this device right now, as reported by the Server. */
   webs: RemoteWeb[];
+  chrome: BrowserCatalog;
 }
 /** Checks the Server's list of remote Web pages before it reaches the UI. */
 export function remoteWebs(input: unknown): RemoteWeb[] {
@@ -66,6 +71,13 @@ export class Connection extends EventEmitter {
   private terminalsOnline = false;
   private bridgeCommand: BridgeCommand;
   private packagedBridge: boolean;
+  readonly browser: BrowserHost;
+  private browserSupported = false;
+  private browserMediaRequested = false;
+  private browserMedia: BrowserMediaSender;
+  private siteChannel: SiteChannel;
+  private siteRequested = false;
+  private siteSupported = false;
   constructor({ root, identity, blocklist = () => [], agents = agentDefinitions, terminals = null, enableITerm2 = !terminals, bridge }: { root: string; identity: () => HelloIdentity; blocklist?: () => BlockRule[]; agents?: AgentDefinition<ConnectionAgents>[]; terminals?: HostedTerminal | null; enableITerm2?: boolean; bridge?: BridgeCommand }) {
     super();
     this.root = root; this.identity = identity; this.blocklist = blocklist; this.agentDefinitions = agents;
@@ -73,7 +85,21 @@ export class Connection extends EventEmitter {
     this.enableITerm2 = enableITerm2;
     this.packagedBridge = Boolean(bridge);
     this.bridgeCommand = bridge ?? { command: path.join(root, '.venv/bin/python'), args: ['-u', path.join(root, 'client/bridge/iterm_bridge.py')], cwd: root };
-    this.state = { relay: 'offline', bridge: terminals ? 'ready' : 'offline', detail: '尚未连接', sessions: [], pluginReports: [], agents: {}, reconnecting: false, webs: [], ...(enableITerm2 && { iterm2: { status: 'offline', detail: '' } }) };
+    this.state = { relay: 'offline', bridge: terminals ? 'ready' : 'offline', detail: '尚未连接', sessions: [], pluginReports: [], agents: {}, reconnecting: false, webs: [], chrome: disconnectedBrowser(), ...(enableITerm2 && { iterm2: { status: 'offline', detail: '' } }) };
+    this.browserMedia = new BrowserMediaSender(() => this.requestBrowserMedia(), detail => this.update({ detail }));
+    this.browser = new BrowserHost({
+      catalog: chrome => {
+        this.update({ chrome });
+        if (this.browserSupported) this.send({ type: 'browser-catalog', chrome });
+        if (chrome.status === 'ready' && !this.siteRequested) this.requestSiteChannel();
+        if (chrome.status !== 'ready') { this.browserMedia.stop(); this.browserMediaRequested = false; }
+        if (chrome.status !== 'ready') { this.siteChannel?.stop(); this.siteRequested = false; }
+      },
+      frame: frame => this.browserMedia.send(frame),
+      streamError: (tabId, streamId, error) => { if (this.browserSupported) this.send({ type: 'browser-stream-error', tabId, streamId, error }); },
+      siteInvalidated: id => this.siteChannel?.invalidated(id),
+    });
+    this.siteChannel = new SiteChannel(this.browser.sites, detail => this.update({ detail }), () => { this.siteRequested = false; this.requestSiteChannel(); });
     terminals?.listen(message => this.fromTerminals(message));
     this.running = false;
     this.generation = 0;
@@ -106,6 +132,21 @@ export class Connection extends EventEmitter {
   }
 
   get deviceId() { return this.identity().deviceId; }
+
+  private requestBrowserMedia() {
+    if (!this.browserSupported || this.state.relay !== 'online' || this.browser.state.status !== 'ready') return false;
+    this.browserMediaRequested = this.send({ type: 'browser-media' });
+    return this.browserMediaRequested;
+  }
+
+  private stopBrowserRelay() {
+    this.siteSupported = false; this.siteRequested = false; this.siteChannel.stop();
+    this.browserSupported = false; this.browserMediaRequested = false; this.browserMedia.stop();
+    void this.browser.watch([]).catch(error => this.update({ detail: `停止浏览器订阅失败：${errorMessage(error)}` }));
+  }
+  private requestSiteChannel() {
+    if (this.siteSupported && this.state.relay === 'online' && this.browser.state.status === 'ready') this.siteRequested = this.send({ type: 'browser-site-tunnel' });
+  }
 
   get terminalName() { return this.terminals?.name ?? 'iTerm2'; }
 
@@ -198,6 +239,10 @@ export class Connection extends EventEmitter {
         if (message.type === 'registered') {
           this.retry = 0;
           this.update({ relay: 'online', reconnecting: false, detail: 'Server 已连接' });
+          this.browserSupported = message.browser === true;
+          this.siteSupported = message.browserSite === true;
+          if (this.browserSupported) this.send({ type: 'browser-catalog', chrome: this.browser.state });
+          this.requestSiteChannel();
           this.startBridge(message.macTerminal === true);
           const manager = new AgentManager(this.agentDefinitions, msg => this.send(msg), (id, detail, reports) => {
             if (this.agents !== manager || generation !== this.generation) return;
@@ -206,6 +251,23 @@ export class Connection extends EventEmitter {
           });
           this.agents = manager;
           void manager.start(this.config);
+        } else if (message.type === 'browser-site-ticket') {
+          if (!this.siteSupported || this.browser.state.status !== 'ready') return;
+          void this.siteChannel.connect(this.config.url, this.config.token, requireString(message.token, '网站授权', 64, 64), this.deviceId).catch(error => this.update({ detail: errorMessage(error) }));
+        } else if (message.type === 'browser-media-ticket') {
+          if (!this.browserSupported || this.browser.state.status !== 'ready') return;
+          this.browserMedia.connect(this.config.url, this.config.token, requireString(message.token, '画面授权', 64, 64));
+        } else if (message.type === 'browser-watch') {
+          if (message.epoch !== this.browser.state.epoch) return;
+          const watches = browserWatches(message.watches);
+          if (watches.length && !this.browserMediaRequested) this.requestBrowserMedia();
+          this.browserMedia.retain(new Set(watches.map(w => w.tabId)));
+          void this.browser.watch(watches).catch(error => this.update({ detail: errorMessage(error) }));
+        } else if (message.type === 'browser-call') {
+          const requestId = requireId(message.requestId);
+          void this.browser.command(message).then(value => {
+            if (generation === this.generation) this.send({ type: 'browser-result', requestId, value });
+          }, error => { if (generation === this.generation) this.send({ type: 'browser-result', requestId, error: errorMessage(error).slice(0, 800) }); });
         } else if (message.type === 'webs') {
           this.update({ webs: remoteWebs(message.webs) });
         } else if (message.type === 'agent-call') {
@@ -244,6 +306,7 @@ export class Connection extends EventEmitter {
     socket.on('close', (code, reason) => {
       clearInterval(heartbeat);
       if (generation !== this.generation) return;
+      this.stopBrowserRelay();
       this.stopAgents();
       this.stopBridge();
       this.update({ relay: 'offline', webs: [], ...(!this.terminals && { bridge: 'offline', sessions: [] }) });
@@ -400,6 +463,7 @@ export class Connection extends EventEmitter {
     this.running = false;
     ++this.generation;
     clearTimeout(this.timer);
+    this.stopBrowserRelay();
     this.stopAgents();
     this.stopBridge();
     if (this.socket) {

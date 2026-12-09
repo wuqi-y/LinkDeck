@@ -35,7 +35,7 @@ async function builtFixture(t) {
 test('only enumerated assets resolve and arbitrary host files are inaccessible', async t => {
   const files = await loadAssets(await builtFixture(t));
   const handler = createHandler({ files });
-  for (const url of ['/', '/terminal', '/agy', '/codex', '/agents', '/agy.css', '/style.css', '/console.css', '/workspace.css', '/codex.css', '/file-viewer.css']) {
+  for (const url of ['/', '/terminal', '/browser', '/agy', '/codex', '/agents', '/agy.css', '/style.css', '/console.css', '/workspace.css', '/codex.css', '/browser.css', '/file-viewer.css']) {
     const response = await request(handler, url);
     assert.equal(response.status, 200);
     assert.ok(response.body.length > 100);

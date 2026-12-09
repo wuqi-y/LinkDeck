@@ -44,7 +44,14 @@ const statuses: Record<string, string> = {
 const empty: CodexActivity = { messages: [], cursor: null, runStatus: '', turnId: null, requests: [], notice: '' };
 
 function mergeRows(previous: CodexMessage[], next: CodexMessage[], older: boolean) {
-  const rows = new Map((older ? [...next, ...previous] : [...previous, ...next]).map(row => [row.id, row]));
+  if (older) {
+    const rows = new Map([...next, ...previous].map(row => [row.id, row]));
+    return [...rows.values()];
+  }
+  // Keep older paginated rows before the latest page, while letting `next`
+  // define the authoritative order (e.g. Q&A rows inserted before final_answer).
+  const nextIds = new Set(next.map(row => row.id));
+  const rows = new Map([...previous.filter(row => !nextIds.has(row.id)), ...next].map(row => [row.id, row]));
   return [...rows.values()];
 }
 

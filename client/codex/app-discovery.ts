@@ -6,6 +6,7 @@ import { object } from '../../shared/agents.ts';
 import { appExecutable, desktopServerPids, parseProcessTable, processTable, runCommand, windowsTool, type Run } from './discovery.ts';
 import { MAX_RPC_BYTES } from './socket.ts';
 import type { AppRenderer } from './app-rpc.ts';
+import { attachManagerFunction } from './app-renderer.ts';
 import { errorCode } from '../../shared/errors.ts';
 
 export { appExecutable };
@@ -219,6 +220,34 @@ export async function openAppRenderer(receive: (frame: string) => void, failed: 
           throw new Error(String(details.exception ? object(details.exception).description : details.text));
         }
         return object(result.result).value;
+      },
+      async attachManager(key) {
+        // Refresh the renderer lease before Runtime.queryObjects walks the V8 heap.
+        await call('Runtime.evaluate', { expression: `window[${JSON.stringify(key)}]?.heartbeat?.()`, returnByValue: true });
+        const proto = await call('Runtime.evaluate', { expression: 'Map.prototype', returnByValue: false });
+        const protoId = typeof object(proto.result).objectId === 'string' ? String(object(proto.result).objectId) : '';
+        if (!protoId) return false;
+        let objectsId = '';
+        try {
+          const queried = await call('Runtime.queryObjects', { prototypeObjectId: protoId });
+          objectsId = typeof object(queried.objects).objectId === 'string' ? String(object(queried.objects).objectId) : '';
+          if (!objectsId) return false;
+          const attached = await call('Runtime.callFunctionOn', {
+            objectId: objectsId,
+            arguments: [{ value: key }],
+            returnByValue: true,
+            awaitPromise: true,
+            functionDeclaration: attachManagerFunction,
+          });
+          if (attached.exceptionDetails) {
+            const details = object(attached.exceptionDetails);
+            throw new Error(String(details.exception ? object(details.exception).description : details.text));
+          }
+          return object(attached.result).value === true;
+        } finally {
+          if (objectsId) void call('Runtime.releaseObject', { objectId: objectsId }).catch(() => {});
+          void call('Runtime.releaseObject', { objectId: protoId }).catch(() => {});
+        }
       },
       close: () => close(new Error('App 消息桥已关闭')),
     };

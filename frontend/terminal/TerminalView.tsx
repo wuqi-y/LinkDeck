@@ -84,6 +84,7 @@ return <><div id={"workspace"} className={"workspace"} hidden {...bindings["work
 </>}</button>
 </div>
 <div className={"top-actions"}><nav className={"mode-switcher"} aria-label={"切换工作区"}>{content["terminal-sources"] ?? <span className={"mode-tab active"} aria-current={"page"}>{"终端"}</span>}
+<a href="/browser" className="mode-tab mode-agent"><span>浏览器</span></a>
 <a href={"/agy"} className={"mode-tab mode-agent"}><span className={"mode-dot"} aria-hidden={"true"}></span>
 <span>{"Antigravity"}</span>
 </a>

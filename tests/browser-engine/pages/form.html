@@ -1,0 +1,11 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>收货信息</title>
+<form><label>城市 <input name="city" required></label><label><input name="pickup" type="checkbox">到店自取</label><button>保存草稿</button></form>
+<output></output><a href="/examples/layers">下一页</a>
+<script>
+document.querySelector('form').onsubmit = event => {
+  event.preventDefault();
+  const city = event.target.elements.city.value;
+  sessionStorage.setItem('city', city);
+  document.querySelector('output').textContent = city + (event.target.elements.pickup.checked ? ' 自取' : ' 快递');
+};
+</script></html>

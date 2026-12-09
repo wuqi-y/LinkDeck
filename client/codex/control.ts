@@ -15,6 +15,7 @@ import { codexProjectForCwd, type CodexProject, type CodexThread } from './store
 import { sameCodexPath as samePath } from './paths.ts';
 import { appPermissionOverrides } from './permissions.ts';
 import { codexInput } from './input.ts';
+import { CodexAsyncQuestions, asyncQuestionReply, parseAsyncQuestionReply } from './async-questions.ts';
 import type { StoredAttachment } from '../files/upload.ts';
 import { codexInputImages, countLines, diffStats, relativeToProject, syntheticDiff } from './transcript.ts';
 
@@ -27,7 +28,7 @@ type Metadata = {
   model: string | null; reasoningEffort: string | null; gitBranch: string | null;
   updatedAt?: number;
 };
-type PendingRequest = { wireId: RpcId; threadId: string; turnId: string; view: CodexRequest };
+type PendingRequest = { wireId: RpcId; threadId: string; turnId: string; view: CodexRequest; callId?: string };
 function id(value: unknown): string {
   if (typeof value !== 'string' || !UUID.test(value)) throw new Error('app-server 会话 ID 无效');
   return value;
@@ -45,6 +46,13 @@ function bounded(text: string) {
   // Bound JSON-encoded bytes, including escaping, so live items plus approvals fit one relay frame.
   while (Buffer.byteLength(JSON.stringify(visible)) > 8000) visible = visible.slice(0, Math.floor(visible.length * 0.75));
   return visible === text ? text : visible + '\n[显示已截断，请在本机查看完整内容]';
+}
+
+function inputAnswers(view: CodexRequest, value: unknown) {
+  const answers = object(value);
+  if (Object.keys(answers).some(key => !view.questions.some(q => q.id === key))) throw new Error('回答包含未知问题');
+  if (view.questions.some(q => answers[q.id] === undefined || !String(answers[q.id]).trim())) throw new Error('请回答所有问题，或点击跳过');
+  return Object.fromEntries(view.questions.map(q => [q.id, { answers: [requireString(answers[q.id], '回答', 16000)] }]));
 }
 
 function commandActions(value: unknown): CodexCommandAction[] | undefined {
@@ -85,7 +93,9 @@ function publicItemBody(value: unknown, turnId: string, cwd?: string): CodexMess
   const rowId = `${turnId}:${key}`;
   if (item.type === 'userMessage') {
     const text = extractInputText(item.content), images = codexInputImages(item.content);
-    return { id: rowId, role: '你', kind: 'user', text: bounded(text), ...(images.length && { images }) };
+    const replies = parseAsyncQuestionReply(text);
+    const visible = replies ? replies.map(reply => `${reply.question}\n${reply.answer}`).join('\n\n') : text;
+    return { id: rowId, role: '你', kind: 'user', text: bounded(visible), ...(images.length && { images }) };
   }
   if (item.type === 'agentMessage' && item.phase !== 'analysis') {
     const phase = item.phase === 'commentary' || item.phase === 'final_answer' ? item.phase : undefined;
@@ -154,6 +164,70 @@ function publicItemBody(value: unknown, turnId: string, cwd?: string): CodexMess
   return null;
 }
 
+function preferUserInputRow(existing: CodexMessage, incoming: CodexMessage): CodexMessage {
+  const existingAnswered = Boolean(existing.qa?.some(q => Boolean(q.answer)));
+  const incomingAnswered = Boolean(incoming.qa?.some(q => Boolean(q.answer)));
+  const primary = incomingAnswered && !existingAnswered ? incoming
+    : existingAnswered && !incomingAnswered ? existing
+    : incoming.status === 'completed' && existing.status !== 'completed' ? incoming
+    : existing;
+  const secondary = primary === incoming ? existing : incoming;
+  const startedAt = existing.startedAt !== undefined && incoming.startedAt !== undefined
+    ? Math.min(existing.startedAt, incoming.startedAt)
+    : existing.startedAt ?? incoming.startedAt;
+  const completedAt = existing.completedAt !== undefined && incoming.completedAt !== undefined
+    ? Math.max(existing.completedAt, incoming.completedAt)
+    : existing.completedAt ?? incoming.completedAt;
+  return {
+    ...secondary,
+    ...primary,
+    ...(startedAt !== undefined && { startedAt }),
+    ...(completedAt !== undefined && { completedAt }),
+  };
+}
+
+/**
+ * Merges `request_user_input` Q&A rows into their matching turns in
+ * chronological order so `final_answer` stays at the tail of its turn.
+ */
+export function mergeUserInputRows(messages: CodexMessage[], extra: CodexMessage[]): CodexMessage[] {
+  if (!messages.length || !extra.length) return messages;
+  const turnIds = new Set(messages.map(m => m.turnId).filter((t): t is string => Boolean(t)));
+  const result = [...messages];
+  for (const candidate of extra) {
+    if (candidate.kind !== 'userInput' || !candidate.qa?.length || !candidate.turnId || !turnIds.has(candidate.turnId)) continue;
+    const matchIndex = result.findIndex(row => row.id === candidate.id
+      || (row.kind === 'userInput' && row.turnId === candidate.turnId && Boolean(candidate.callId) && row.callId === candidate.callId));
+    if (matchIndex >= 0) {
+      result[matchIndex] = preferUserInputRow(result[matchIndex], candidate);
+      continue;
+    }
+    let turnStart = -1, turnEnd = -1;
+    for (let i = 0; i < result.length; i++) {
+      if (result[i].turnId === candidate.turnId) {
+        if (turnStart < 0) turnStart = i;
+        turnEnd = i;
+      }
+    }
+    if (turnStart < 0) continue;
+    let insertAt = turnStart;
+    while (insertAt <= turnEnd && result[insertAt].kind === 'user') insertAt++;
+    while (insertAt <= turnEnd) {
+      const row = result[insertAt];
+      const rowTime = row.startedAt ?? row.completedAt;
+      if (candidate.startedAt !== undefined && rowTime !== undefined) {
+        if (rowTime > candidate.startedAt) break;
+        if (row.phase === 'final_answer' && rowTime >= candidate.startedAt) break;
+      } else if (row.phase === 'final_answer') {
+        break;
+      }
+      insertAt++;
+    }
+    result.splice(insertAt, 0, candidate);
+  }
+  return result;
+}
+
 export class CodexControl {
   private rpc: CodexRpc;
   private available = false;
@@ -166,9 +240,11 @@ export class CodexControl {
   private initialRead = new Set<string>();
   private released = new Set<string>();
   private requests = new Map<string, PendingRequest>();
+  private asyncQuestions = new Map<string, CodexAsyncQuestions>();
   private incoming = new Map<RpcId, { threadId: string; token: symbol }>();
   private notices = new Map<string, string>();
   private live = new Map<string, Map<string, CodexMessage>>();
+  private userInputs = new Map<string, Map<string, CodexMessage>>();
   private reasoningParts = new Map<string, string[]>();
   private tokenUsage = new Map<string, CodexTokenUsage>();
   private turnDiffs = new Map<string, string>();
@@ -187,7 +263,7 @@ export class CodexControl {
       request: (wireId, method, params) => { void this.serverRequest(wireId, method, params); },
       disconnected: error => {
         this.failed = true;
-        this.available = false; this.requests.clear(); this.incoming.clear(); this.live.clear(); this.reasoningParts.clear();
+        this.available = false; this.requests.clear(); this.asyncQuestions.clear(); this.incoming.clear(); this.live.clear(); this.userInputs.clear(); this.reasoningParts.clear();
         this.tokenUsage.clear(); this.turnDiffs.clear(); this.modelsCache = undefined;
         this.collabCache = undefined; this.threadModes.clear();
         this.joined.clear(); this.joining.clear();
@@ -306,6 +382,8 @@ export class CodexControl {
     for (const threadId of this.released) next.delete(threadId);
     this.threads = next;
     for (const [key, request] of this.requests) if (!next.has(request.threadId)) this.requests.delete(key);
+    for (const key of this.asyncQuestions.keys()) if (!next.has(key)) this.asyncQuestions.delete(key);
+    for (const key of this.userInputs.keys()) if (!next.has(key)) this.userInputs.delete(key);
     return new Map(next);
   }
   private async authorize(threadId: string, write = false) {
@@ -347,6 +425,7 @@ export class CodexControl {
   async activity(threadId: string, before?: string): Promise<CodexActivity> {
     const thread = await this.authorize(threadId);
     if (thread.writable) await this.join(threadId);
+    const previousQuestions = this.asyncQuestions.get(threadId);
     const [result, turn] = await Promise.all([
       this.unstarted.has(threadId) ? Promise.resolve({ data: [], nextCursor: null }) : this.rpc.request('thread/items/list', { threadId, limit: 40, sortDirection: 'desc', ...(before && { cursor: before }) }),
       this.latestTurn(threadId),
@@ -354,10 +433,26 @@ export class CodexControl {
     const messages = list(result.data).reverse().flatMap(entry => {
       const row = publicItem(entry.item, requireString(entry.turnId, '轮次 ID', 200), thread.cwd); return row ? [row] : [];
     });
+    const currentQuestions = this.asyncQuestions.get(threadId);
+    // Live turn changes take precedence over an older in-flight history read.
+    if (!before && typeof turn?.id === 'string' && (currentQuestions === previousQuestions || currentQuestions?.turnId === turn.id)) {
+      await this.readAsyncQuestions(threadId, turn.id, result);
+    }
     if (!before) {
       const merged = new Map(messages.map(row => [row.id, row]));
-      for (const row of this.live.get(threadId)?.values() || []) merged.set(row.id, row);
+      for (const row of this.live.get(threadId)?.values() || []) {
+        const saved = merged.get(row.id);
+        // Utility AppServerManager notifications set omitFileDiffs; keep persisted diffs intact.
+        if (saved?.kind === 'fileChange' && row.kind === 'fileChange'
+          && saved.changes?.some(c => c.diff) && !row.changes?.some(c => c.diff)) continue;
+        merged.set(row.id, row);
+      }
       messages.splice(0, messages.length, ...merged.values());
+      const recordedInputs = [...(this.userInputs.get(threadId)?.values() || [])];
+      if (recordedInputs.length) {
+        const combined = mergeUserInputRows(messages, recordedInputs);
+        messages.splice(0, messages.length, ...combined);
+      }
     }
     const turnId = turn?.status === 'inProgress' ? requireString(turn.id, '轮次 ID', 200) : null;
     const lastTurn = turn && typeof turn.id === 'string' && turn.id ? {
@@ -369,7 +464,7 @@ export class CodexControl {
     this.setThreadStatus(threadId, runStatus);
     return {
       messages, cursor: cursor(result.nextCursor), runStatus, turnId, lastTurn,
-      requests: [...this.requests.values()].filter(r => r.threadId === threadId).map(r => r.view), notice,
+      requests: [...this.requests.values()].filter(r => r.threadId === threadId).map(r => r.view).concat(this.asyncQuestions.get(threadId)?.requests ?? []), notice,
       model: thread.model, reasoningEffort: thread.reasoningEffort, gitBranch: thread.gitBranch,
       tokenUsage: this.tokenUsage.get(threadId) ?? null,
       collaborationMode: this.threadModes.get(threadId) ?? 'default',
@@ -417,6 +512,7 @@ export class CodexControl {
     await this.rpc.request('thread/archive', { threadId });
     this.released.add(threadId);
     this.joined.delete(threadId); this.threads.delete(threadId); this.live.delete(threadId);
+    this.asyncQuestions.delete(threadId); this.userInputs.delete(threadId);
     this.tokenUsage.delete(threadId); this.turnDiffs.delete(threadId); this.threadModes.delete(threadId);
     for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
     for (const [key, request] of this.requests) if (request.threadId === threadId) this.requests.delete(key);
@@ -582,14 +678,16 @@ export class CodexControl {
     if (!['unsubscribed', 'notLoaded'].includes(String(result.status))) throw new Error('此连接没有持有会话订阅，未确认释放');
     this.released.add(threadId);
     this.joined.delete(threadId); this.threads.delete(threadId); this.live.delete(threadId);
+    this.asyncQuestions.delete(threadId); this.userInputs.delete(threadId);
     this.tokenUsage.delete(threadId); this.turnDiffs.delete(threadId); this.threadModes.delete(threadId);
     for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
     for (const [key, request] of this.requests) if (request.threadId === threadId) this.requests.delete(key);
     return { released: true };
   }
-  async message(threadId: string, text: string, expectedTurnId?: string, options?: SendOptions) {
+  async message(threadId: string, text: string, expectedTurnId?: string, options?: SendOptions, validateTurn?: (turn: Record<string, unknown> | undefined) => void) {
     await this.join(threadId);
     const thread = await this.authorize(threadId, true), turn = await this.latestTurn(threadId);
+    validateTurn?.(turn);
     const active = turn?.status === 'inProgress';
     if (expectedTurnId) {
       if (!active || turn.id !== expectedTurnId) throw new Error('运行轮次已变化，请刷新后再补充');
@@ -622,17 +720,50 @@ export class CodexControl {
     await this.rpc.request('turn/interrupt', { threadId, turnId: expectedTurnId });
     return { accepted: true };
   }
+  private questionsForTurn(threadId: string, turnId: string) {
+    let questions = this.asyncQuestions.get(threadId);
+    if (questions?.turnId !== turnId) {
+      questions = new CodexAsyncQuestions(turnId);
+      this.asyncQuestions.set(threadId, questions);
+    }
+    return questions;
+  }
+  private async readAsyncQuestions(threadId: string, turnId: string, firstPage: Record<string, unknown>) {
+    const questions = this.questionsForTurn(threadId, turnId);
+    const cursors = new Set<string>();
+    let page = firstPage;
+    // Recover an already-open native panel when joining midway through a long
+    // turn. Later polls and live events maintain it without rescanning history.
+    while (true) {
+      if (!this.ready || this.asyncQuestions.get(threadId) !== questions) return;
+      const entries = list(page.data);
+      for (const entry of entries) if (entry.turnId === turnId) questions.observe(entry.item);
+      if (questions.historyLoaded || page.nextCursor === null || entries.some(entry => entry.turnId !== turnId)) break;
+      const next = requireString(page.nextCursor, '问题历史游标', 4096);
+      if (cursors.has(next) || cursors.size >= 100) throw new Error('问题历史分页异常，请在本机处理');
+      cursors.add(next);
+      page = await this.rpc.request('thread/items/list', { threadId, limit: 100, sortDirection: 'desc', cursor: next });
+    }
+    questions.historyLoaded = true;
+  }
   private notification(method: string, params: Record<string, unknown>) {
     const threadId = display(params.threadId);
     if (method === 'serverRequest/resolved') this.incoming.delete(params.requestId as RpcId);
     if (!this.threads.has(threadId)) return;
-    if (method === 'turn/started') { this.notices.delete(threadId); this.unstarted.delete(threadId); this.turnDiffs.delete(threadId); this.setThreadStatus(threadId, 'active'); }
+    if (method === 'turn/started') {
+      this.notices.delete(threadId); this.unstarted.delete(threadId); this.turnDiffs.delete(threadId); this.setThreadStatus(threadId, 'active');
+      const turn = object(params.turn);
+      if (typeof turn.id === 'string') this.questionsForTurn(threadId, turn.id);
+    }
     if (method === 'thread/status/changed') {
       try { this.setThreadStatus(threadId, this.parseThreadStatus(params.status)); } catch { /* ignore unsupported status */ }
       return;
     }
     if (method === 'serverRequest/resolved') for (const [key, request] of this.requests) {
-      if (request.threadId === threadId && request.wireId === params.requestId) this.requests.delete(key);
+      if (request.threadId === threadId && request.wireId === params.requestId) {
+        this.completeUserInput(threadId, request);
+        this.requests.delete(key);
+      }
     }
     if (method === 'thread/tokenUsage/updated' && params.tokenUsage) {
       const usage = object(params.tokenUsage);
@@ -659,7 +790,10 @@ export class CodexControl {
     if (method === 'turn/completed') {
       const turn = object(params.turn);
       for (const [key, request] of this.incoming) if (request.threadId === threadId) this.incoming.delete(key);
-      for (const [key, request] of this.requests) if (request.threadId === threadId && request.turnId === turn.id) this.requests.delete(key);
+      for (const [key, request] of this.requests) if (request.threadId === threadId && request.turnId === turn.id) {
+        this.completeUserInput(threadId, request);
+        this.requests.delete(key);
+      }
       this.live.delete(threadId);
       for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
       this.setThreadStatus(threadId, 'idle');
@@ -667,6 +801,11 @@ export class CodexControl {
     const rows = this.live.get(threadId) || new Map<string, CodexMessage>();
     if (method === 'item/started' || method === 'item/completed') {
       const turnId = display(params.turnId), raw = object(params.item);
+      const questions = this.asyncQuestions.get(threadId);
+      if (turnId && (!questions || questions.turnId === turnId)) {
+        try { this.questionsForTurn(threadId, turnId).observe(raw); }
+        catch (error) { this.notices.set(threadId, errorMessage(error)); }
+      }
       let row = publicItem(params.item, turnId, this.threads.get(threadId)?.cwd);
       // A reasoning item without a public summary yet still shows that Codex is thinking.
       if (!row && raw.type === 'reasoning' && method === 'item/started' && typeof raw.id === 'string' && raw.id && raw.id.length <= 200) {
@@ -750,7 +889,13 @@ export class CodexControl {
       const turn = await this.latestTurn(threadId);
       if (turn?.status !== 'inProgress' || turn.id !== turnId) throw new Error('审批轮次已结束');
       if (!this.ready || this.incoming.get(wireId)?.token !== token) return;
-      this.requests.set(view.id, { wireId, threadId, turnId, view });
+      const callId = method === 'item/tool/requestUserInput'
+        ? (typeof params.itemId === 'string' && params.itemId ? params.itemId.slice(0, 200) : String(wireId))
+        : undefined;
+      this.requests.set(view.id, { wireId, threadId, turnId, view, ...(callId && { callId }) });
+      if (method === 'item/tool/requestUserInput' && callId) {
+        this.recordUserInput(threadId, turnId, callId, view);
+      }
     } catch (error) {
       if (this.threads.has(threadId)) this.notices.set(threadId, errorMessage(error));
       if (this.ready && this.incoming.get(wireId)?.token === token) this.rpc.reject(wireId, errorMessage(error));
@@ -759,7 +904,8 @@ export class CodexControl {
   async respond(threadId: string, args: Record<string, unknown>) {
     await this.authorize(threadId, true);
     const request = this.requests.get(String(args.id));
-    if (!request || request.threadId !== threadId) throw new Error('审批已过期或不属于此会话');
+    if (!request) return this.respondAsyncQuestion(threadId, args);
+    if (request.threadId !== threadId) throw new Error('审批已过期或不属于此会话');
     const turn = await this.latestTurn(threadId);
     if (this.requests.get(request.view.id) !== request || turn?.status !== 'inProgress' || turn.id !== request.turnId) throw new Error('审批轮次已结束');
     let result: unknown;
@@ -769,20 +915,82 @@ export class CodexControl {
     } else if (args.skip === true) {
       result = { answers: {} };
     } else {
-      const answers = object(args.answers);
-      if (Object.keys(answers).some(key => !request.view.questions.some(q => q.id === key))) throw new Error('回答包含未知问题');
-      if (request.view.questions.some(q => answers[q.id] === undefined || !String(answers[q.id]).trim())) {
-        throw new Error('请回答所有问题，或点击跳过');
-      }
-      result = { answers: Object.fromEntries(request.view.questions.map(q => [q.id, { answers: [requireString(answers[q.id], '回答', 16000)] }])) };
+      result = { answers: inputAnswers(request.view, args.answers) };
     }
     await this.rpc.respond(request.wireId, result); this.requests.delete(request.view.id);
+    if (request.view.kind === 'input') {
+      const answerMap = args.skip === true ? undefined : object(object(result).answers);
+      this.completeUserInput(threadId, request, answerMap);
+    }
     return { submitted: true };
+  }
+  private async respondAsyncQuestion(threadId: string, args: Record<string, unknown>) {
+    // Refresh authoritative items before writing: the desktop may have answered
+    // this question already, or a newer turn may have replaced it.
+    await this.activity(threadId);
+    const questions = this.asyncQuestions.get(threadId);
+    const request = questions?.requests.find(request => request.id === args.id);
+    if (!questions || !request) throw new Error('询问已过期或不属于此会话');
+    const validateTurn = (turn: Record<string, unknown> | undefined) => {
+      const current = questions.requests.find(view => view.id === request.id);
+      if (turn?.id !== questions.turnId || this.asyncQuestions.get(threadId) !== questions
+        || JSON.stringify(current?.questions) !== JSON.stringify(request.questions)) throw new Error('询问已过期或发生变化，请刷新后重试');
+    };
+    const turn = await this.latestTurn(threadId);
+    validateTurn(turn);
+    if (args.skip !== true) {
+      const text = asyncQuestionReply(request, inputAnswers(request, args.answers));
+      // Recheck after message() awaits authorization and current-turn metadata:
+      // a desktop answer arriving during those reads must win over this send.
+      await this.message(threadId, text, turn?.status === 'inProgress' ? questions.turnId : undefined, undefined, validateTurn);
+    }
+    // Skipping only dismisses the async panel; it must not interrupt the agent
+    // or invent a user answer. Failed sends leave the questions available.
+    questions.resolve(request);
+    return { submitted: true };
+  }
+  private recordUserInput(threadId: string, turnId: string, callId: string, view: CodexRequest) {
+    const rows = this.userInputs.get(threadId) || new Map<string, CodexMessage>();
+    const rowId = `${turnId}:userInput:${callId}`;
+    const existing = rows.get(rowId);
+    rows.set(rowId, {
+      id: rowId,
+      role: '提问',
+      kind: 'userInput',
+      status: 'inProgress',
+      text: bounded(view.questions.map(q => q.question).join('\n')),
+      qa: view.questions.map(q => ({
+        id: q.id,
+        ...(q.header && { header: q.header }),
+        question: q.question,
+        ...(q.options.length && { options: q.options }),
+      })),
+      callId,
+      turnId: turnId.slice(0, 200),
+      startedAt: existing?.startedAt ?? Date.now(),
+    });
+    while (rows.size > 40) rows.delete(rows.keys().next().value!);
+    this.userInputs.set(threadId, rows);
+  }
+  private completeUserInput(threadId: string, request: PendingRequest, answers?: Record<string, unknown>) {
+    if (request.view.kind !== 'input' || !request.callId) return;
+    const rows = this.userInputs.get(threadId);
+    const rowId = `${request.turnId}:userInput:${request.callId}`;
+    const row = rows?.get(rowId);
+    if (!row || !row.qa?.length) return;
+    const qa = row.qa.map(item => {
+      const raw = item.id && answers ? answers[item.id] : undefined;
+      const entry = raw && typeof raw === 'object' && !Array.isArray(raw) ? object(raw) : null;
+      const listVal = entry && Array.isArray(entry.answers) ? entry.answers.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+      const answer = listVal.join('、') || item.answer;
+      return answer ? { ...item, answer } : item;
+    });
+    rows!.set(rowId, { ...row, qa, status: 'completed', completedAt: Date.now() });
   }
   async fileRoot(threadId: string) { return (await this.authorize(threadId)).cwd; }
   close() {
-    this.closed = true; this.available = false; this.requests.clear(); this.incoming.clear();
-    this.live.clear(); this.reasoningParts.clear(); this.tokenUsage.clear(); this.turnDiffs.clear();
+    this.closed = true; this.available = false; this.requests.clear(); this.asyncQuestions.clear(); this.incoming.clear();
+    this.live.clear(); this.userInputs.clear(); this.reasoningParts.clear(); this.tokenUsage.clear(); this.turnDiffs.clear();
     this.modelsCache = undefined; this.collabCache = undefined; this.threadModes.clear(); this.rpc.close();
   }
 }

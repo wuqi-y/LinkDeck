@@ -11,6 +11,7 @@ const sources: [string, [string, string]][] = [
   ['/agy.css', ['agy.css', 'text/css; charset=utf-8']], ['/file-viewer.css', ['file-viewer.css', 'text/css; charset=utf-8']],
   ['/workspace.css', ['../frontend/style.css', 'text/css; charset=utf-8']],
   ['/codex.css', ['../frontend/codex/codex.css', 'text/css; charset=utf-8']],
+  ['/browser.css', ['../frontend/browser/browser.css', 'text/css; charset=utf-8']],
 ];
 
 // One whitelist drives both source serving and release packaging. PDF files

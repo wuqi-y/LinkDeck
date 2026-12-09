@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>鹈鹕的海边兜风</title>
+  <style>
+    :root { color-scheme: light; --ink: #234a50; --sky: #e5f3f5; --sea: #a3d5d9; --sand: #f4e8ce; --orange: #ed9a44; --bike: #348b86; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; background: var(--sky); color: var(--ink); font-family: "Avenir Next", "PingFang SC", sans-serif; }
+    main { width: min(100%, 1180px); padding: 42px 32px 24px; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 0 5%; }
+    h1 { font-size: clamp(25px, 4vw, 39px); font-weight: 600; letter-spacing: .07em; margin: 0; }
+    header p { font-size: 14px; margin: 0; }
+    .scene { position: relative; }
+    svg { display: block; width: 100%; height: auto; overflow: visible; }
+    footer { display: flex; align-items: center; justify-content: space-between; padding: 0 5%; gap: 16px; font-size: 13px; }
+    footer p { margin: 0; opacity: .8; }
+    .control { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 10px 0; white-space: nowrap; }
+    input { accent-color: var(--bike); width: 17px; height: 17px; margin: 0; }
+    input:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+    .spokes { animation: roll 2s linear infinite; }
+    .rear { transform-origin: 365px 520px; }
+    .front { transform-origin: 735px 520px; }
+    .crank { transform-origin: 525px 516px; animation: roll 2s linear infinite; }
+    .bird { animation: bob 2s ease-in-out infinite; }
+    .scarf { animation: flutter 1s ease-in-out infinite alternate; transform-origin: 555px 293px; }
+    .road-mark { animation: road 2s linear infinite; }
+    .leg-near { animation: pedal-near 2s linear infinite; }
+    .leg-far { animation: pedal-far 2s linear infinite; }
+    /* The leg poses share the crank's quarter-turn timing so the feet stay on the pedals. */
+    @keyframes pedal-near {
+      0%, 100% { d: path('M 488 399 Q 467 463 555 516'); }
+      25% { d: path('M 488 399 Q 459 465 525 546'); }
+      50% { d: path('M 488 399 Q 452 452 495 516'); }
+      75% { d: path('M 488 399 Q 490 448 525 486'); }
+    }
+    @keyframes pedal-far {
+      0%, 100% { d: path('M 510 398 Q 470 450 495 516'); }
+      25% { d: path('M 510 398 Q 493 445 525 486'); }
+      50% { d: path('M 510 398 Q 482 465 555 516'); }
+      75% { d: path('M 510 398 Q 475 469 525 546'); }
+    }
+    @keyframes roll { to { transform: rotate(360deg); } }
+    @keyframes bob { 0%, 50%, 100% { transform: translateY(0); } 25%, 75% { transform: translateY(3px); } }
+    @keyframes flutter { to { transform: rotate(-7deg); } }
+    @keyframes road { to { transform: translateX(-180px); } }
+    main:has(#pause:checked) .animated { animation-play-state: paused; }
+    /* Keep the full drawing visible without motion when the OS requests it. */
+    @media (prefers-reduced-motion: reduce) { .animated { animation: none !important; } .control { display: none; } }
+    @media (max-width: 600px) {
+      main { padding: 34px 12px 20px; }
+      header { display: block; }
+      header p { margin-top: 12px; font-size: 13px; }
+      .scene { margin: 28px -8px 18px; }
+      footer { font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>今天，骑慢一点。</h1><p>一只鹈鹕的海边兜风</p></header>
+    <div class="scene">
+      <svg viewBox="0 0 1100 700" role="img" aria-labelledby="scene-title scene-desc" xmlns="http://www.w3.org/2000/svg">
+        <title id="scene-title">鹈鹕骑自行车</title>
+        <desc id="scene-desc">一只长着橙色大嘴的白色鹈鹕，围着红色围巾，在海边踩着绿色自行车。阳光温暖，车轮缓缓转动。</desc>
+        <defs>
+          <g id="spokes" stroke="#71989b" stroke-width="2" opacity=".7">
+            <path d="M-85 0H85 M0-85V85 M-60-60L60 60 M-60 60L60-60 M-79-33L79 33 M-33-79L33 79 M-79 33L79-33 M-33 79L33-79"/>
+          </g>
+          <clipPath id="road-clip"><path d="M160 625H960V645H160z"/></clipPath>
+        </defs>
+        <!-- A quiet coastal backdrop keeps the silhouette and oversized bill readable. -->
+        <circle cx="852" cy="150" r="59" fill="#f6cd78"/>
+        <g fill="#fff" opacity=".8">
+          <path d="M135 183c0-16 13-29 29-29 5-24 44-25 53 0 19-9 40 6 40 23h25a7 7 0 010 14H142a7 7 0 01-7-8z"/>
+          <path d="M720 251c0-12 12-23 25-21 4-21 35-25 43-3 16-5 32 5 32 17h23a6 6 0 010 12H726a6 6 0 01-6-5z"/>
+        </g>
+        <g fill="none" stroke="#759fa6" stroke-width="3" stroke-linecap="round">
+          <path d="M321 139q12-12 23 0 12-12 23 0 M888 292q9-9 17 0 9-9 17 0"/>
+        </g>
+        <path d="M64 405Q206 389 350 405T640 407T1036 399V531H64z" fill="var(--sea)"/>
+        <path d="M64 477Q270 461 473 480T1036 473V540H64z" fill="#bedfe0"/>
+        <g stroke="#f4fcfc" stroke-width="3" stroke-linecap="round" opacity=".75">
+          <path d="M104 430h74m22 0h15m612-2h89m-58 27h119M254 455h67"/>
+        </g>
+        <path d="M64 507Q220 491 408 510T747 514T1036 503V647Q565 678 64 647z" fill="var(--sand)"/>
+        <ellipse cx="554" cy="613" rx="287" ry="15" fill="#d7ccb5" opacity=".6"/>
+        <g clip-path="url(#road-clip)" stroke="#d8c9ab" stroke-width="3" stroke-linecap="round">
+          <path class="road-mark animated" d="M160 635h65m115 0h65m115 0h65m115 0h65m115 0h65m115 0h65"/>
+        </g>
+        <g fill="none" stroke="#8caa8c" stroke-width="3" stroke-linecap="round">
+          <path d="M154 559q-2-21-12-29m12 29q6-30 17-37m-17 37v-38 M951 586q1-21 13-31m-13 31q-5-17-13-21"/>
+        </g>
+        <!-- Far leg sits behind the frame; near leg crosses in front. -->
+        <path class="leg-far animated" d="M510 398Q470 450 495 516" fill="none" stroke="#c77d32" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+        <g fill="none">
+          <g stroke="#264c51" stroke-width="13"><circle cx="365" cy="520" r="91"/><circle cx="735" cy="520" r="91"/></g>
+          <g stroke="#fff8e9" stroke-width="4"><circle cx="365" cy="520" r="83"/><circle cx="735" cy="520" r="83"/></g>
+          <g class="spokes rear animated"><use href="#spokes" x="365" y="520"/></g>
+          <g class="spokes front animated"><use href="#spokes" x="735" y="520"/></g>
+          <g stroke="var(--bike)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M365 520L457 410 525 516H365 M457 410H654L525 516 M642 377L735 520 M457 410L444 382"/>
+          </g>
+          <path d="M654 397l-17-48q-3-9 7-12l36-9" stroke="#294f54" stroke-width="8" stroke-linecap="round"/>
+          <path d="M675 329l14-4" stroke="#b06b43" stroke-width="12" stroke-linecap="round"/>
+          <path d="M660 346q44 28 49 82" stroke="#577779" stroke-width="2"/>
+          <path d="M410 379q25-9 62-2" stroke="#805d48" stroke-width="15" stroke-linecap="round"/>
+          <path d="M287 467a99 99 0 01151-14M661 451a99 99 0 01152 10" stroke="#77aaa3" stroke-width="6" stroke-linecap="round"/>
+        </g>
+        <g fill="#e4eeea" stroke="#31595a" stroke-width="3"><circle cx="365" cy="520" r="8"/><circle cx="735" cy="520" r="8"/><circle cx="525" cy="516" r="17"/></g>
+        <g class="crank animated" stroke="#31595a" stroke-width="6" stroke-linecap="round">
+          <path d="M495 516H555"/><path d="M489 516h12m48 0h12" stroke-width="10"/>
+        </g>
+        <path class="leg-near animated" d="M488 399Q467 463 555 516" fill="none" stroke="#eda34d" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+        <g class="bird animated" stroke="#31595a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M401 337l-62-30 20 41-34-5q33 39 82 31" fill="#f6faf3"/>
+          <path d="M386 326q33-30 93-21 38 3 51-20 12-21 6-54-11-58 22-84 30-24 58-4 29 21 14 50-16 29-15 57 1 36 10 61 8 26-10 51-29 45-105 47-82 0-116-44-15-21-8-39z" fill="#fffdf5"/>
+          <path d="M572 203q21 13 27 4-15 53 2 97 15 39-18 65-16 13-45 17 53-31 37-73-22-63-3-110z" fill="#dce9e3" stroke="none"/>
+          <path d="M391 330q48-28 105 18 36 18 73 0-13 44-65 45-66 0-113-63z" fill="#e9efdf"/>
+          <path d="M414 340q40 39 86 37m-66-39q31 25 62 26" fill="none" stroke="#b2c6ba" stroke-width="3"/>
+          <path d="M604 180q58 5 151 35-35 58-94 35-38-14-57-70z" fill="#f4bd6e"/>
+          <path d="M604 178q57-8 166 38l-160-9z" fill="#eda04a"/>
+          <path d="M615 207l140 9" fill="none" stroke="#b67537" stroke-width="2"/>
+          <path d="M555 144l-9-16m18 12-2-16m11 14 4-12" fill="none"/>
+          <circle cx="595" cy="170" r="7" fill="#234a50" stroke="none"/>
+          <circle cx="597" cy="168" r="2" fill="white" stroke="none"/>
+          <path d="M581 154q9-7 18-3" fill="none" stroke-width="2.5"/>
+          <ellipse cx="593" cy="195" rx="10" ry="6" fill="#edb2a0" stroke="none"/>
+          <g class="scarf animated" fill="#d96553" stroke="#aa5145" stroke-width="2.5">
+            <path d="M558 286q-44-5-79-36l-1 20-19 1q51 40 99 31z"/>
+            <path d="M552 290q-38 15-75 5l7 16-14 12q46 4 91-21z"/>
+          </g>
+          <path d="M536 278q28 15 66-1l5 17q-31 17-70-1z" fill="#df705d" stroke="#aa5145" stroke-width="2.5"/>
+          <!-- This forward wing rests on the handlebar like a rider's hand. -->
+          <path d="M554 315q22 22 48 24l72-8q13 0 12 10-1 9-17 10l-65 9q-37 1-64-20" fill="#f9fbf2"/>
+          <path d="M668 339l13-1m-15 8 12-1" fill="none" stroke="#9cb4a8" stroke-width="2"/>
+        </g>
+        <g fill="none" stroke="#81b2b9" stroke-width="3" stroke-linecap="round"><path d="M268 331h48m-67 22h32m-10 26h36"/></g>
+        <g fill="#c3b392"><ellipse cx="821" cy="577" rx="5" ry="2"/><ellipse cx="238" cy="599" rx="7" ry="2"/><ellipse cx="877" cy="552" rx="4" ry="2"/></g>
+      </svg>
+    </div>
+    <footer><p>海风刚好，鱼也可以晚点再找。</p><label class="control"><input id="pause" type="checkbox">暂停动画</label></footer>
+  </main>
+</body>
+</html>

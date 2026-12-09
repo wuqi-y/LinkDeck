@@ -1,10 +1,13 @@
 import { checkAgentCall, errorMessage } from '../../shared/agents.ts';
 import type { AgentHost, AgentItem, AgentEvent, AgentCall } from '../../shared/agents.ts';
-import { codexHome, codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, type RolloutProbeEntry } from './store.ts';
+import {
+  codexHome, codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, codexRolloutUserInputs,
+  type CodexThread, type RolloutProbeEntry, type RolloutUserInputCacheEntry,
+} from './store.ts';
 import { readLocalFile, readGitSummary } from '../files/read.ts';
 import { CODEX_IMAGE_PREFIX, codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
-import { CodexControl } from './control.ts';
+import { CodexControl, mergeUserInputRows } from './control.ts';
 import type { RpcFactory } from './rpc.ts';
 import { uploads, type UploadStore } from '../files/upload.ts';
 import { CodexClipboardImages } from './clipboard-images.ts';
@@ -18,6 +21,8 @@ export class CodexHost implements AgentHost {
   private refreshing?: Promise<void>;
   private gitCache = new Map<string, { at: number; value: CodexGitSummary | null }>();
   private rolloutCache = new Map<string, RolloutProbeEntry>();
+  private userInputCache = new Map<string, RolloutUserInputCacheEntry>();
+  private savedThreads = new Map<string, CodexThread>();
   private clipboardImages = new CodexClipboardImages();
   constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: (detail: string) => void,
     private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
@@ -64,7 +69,9 @@ export class CodexHost implements AgentHost {
       const saved = await codexThreads(this.home, this.ids);
       const live = await this.control?.refresh(projects, saved);
       const savedIds = new Set(saved.map(t => t.id));
+      this.savedThreads = new Map(saved.map(t => [t.id, t]));
       for (const id of this.rolloutCache.keys()) if (!savedIds.has(id)) this.rolloutCache.delete(id);
+      for (const id of this.userInputCache.keys()) if (!savedIds.has(id)) this.userInputCache.delete(id);
       const rolloutStatus = new Map<string, boolean>();
       const probeTargets = saved.filter(t => !this.control?.ready || !live?.has(t.id));
       for (let i = 0; i < probeTargets.length; i += 16) {
@@ -146,6 +153,11 @@ export class CodexHost implements AgentHost {
           if (call.op === 'archive') return control.archive(item.id);
           if (call.op === 'activity') {
             const activity = await control.activity(item.id, call.args.cursor as string | undefined);
+            const savedThread = this.savedThreads.get(item.id);
+            if (savedThread) {
+              const qaRows = await codexRolloutUserInputs(this.home, savedThread, this.userInputCache);
+              if (qaRows.length) activity.messages = mergeUserInputRows(activity.messages, qaRows);
+            }
             activity.messages = await this.clipboardImages.referenceRows(item.id, activity.messages);
             if (!call.args.cursor) {
               const root = await control.fileRoot(item.id).catch(() => '');
@@ -205,5 +217,5 @@ export class CodexHost implements AgentHost {
     if (Buffer.byteLength(JSON.stringify(value)) > MAX_FRAME_BYTES - 4096) throw new Error('Codex 返回内容超过传输上限，请在本机查看');
     if (!this.closed) this.publish({ type: 'agent-result', requestId, value });
   }
-  close() { this.closed = true; clearTimeout(this.timer); this.control?.close(); this.items.clear(); this.gitCache.clear(); this.rolloutCache.clear(); }
+  close() { this.closed = true; clearTimeout(this.timer); this.control?.close(); this.items.clear(); this.gitCache.clear(); this.rolloutCache.clear(); this.userInputCache.clear(); this.savedThreads.clear(); }
 }

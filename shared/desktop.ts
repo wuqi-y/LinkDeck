@@ -2,6 +2,7 @@ import type { CodexAccess } from './codex.ts';
 import type { ConnectionState } from '../client/connection.ts';
 import type { BlockEntry } from './web-access.ts';
 import type { AboutInfo, ReleaseEntry, UpdateState } from './updates.ts';
+import type { ChromeDiscovery } from './browser.ts';
 export interface ClientConfig extends CodexAccess { serverUrl: string; name: string; tokenConfigured: boolean; projectIds: string[] | null; pluginIds: string[] | null; codexProjectIds: string[] | null }
 export interface ClientState extends ConnectionState {
   config: ClientConfig; deviceId: string; identityNotice?: string;
@@ -16,6 +17,10 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 export interface CodexSharedMode { status: 'enabled' | 'disabled' | 'stopped' | 'unknown'; detail: string }
 export type WindowsWindowAction = 'close' | 'minimize' | 'toggle-maximize';
 export interface DesktopApi {
+  chromeDiscovery(): Promise<Result<ChromeDiscovery>>;
+  openChromeSetup(): Promise<Result<void>>;
+  connectChrome(): Promise<Result<ClientState>>;
+  disconnectChrome(): Promise<Result<ClientState>>;
   about(): Promise<Result<AboutInfo>>;
   updateState(): Promise<Result<UpdateState>>;
   releaseHistory(): Promise<Result<ReleaseEntry[]>>;

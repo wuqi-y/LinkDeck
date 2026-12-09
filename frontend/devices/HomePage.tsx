@@ -12,7 +12,7 @@ import { deviceStatus, type HomeState } from './access.tsx';
 import { verifyDevice } from './verify.ts';
 
 const ITERM2_PATH = '/terminal?source=iterm2';
-const WORKSPACES = [['/terminal', '终端'], [ITERM2_PATH, 'iTerm2'], ['/agy', 'Antigravity'], ['/codex', 'Codex']] as const;
+const WORKSPACES = [['/terminal', '终端'], [ITERM2_PATH, 'iTerm2'], ['/agy', 'Antigravity'], ['/codex', 'Codex'], ['/browser', '浏览器']] as const;
 const LAST_WORKSPACE = 'linkdeck-last-workspace';
 const icon = (path: ReactNode) => <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">{path}</svg>;
 const icons = {

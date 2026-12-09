@@ -1,0 +1,6 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>项目筛选</title>
+<style>@keyframes reveal{from{transform:translateX(-110%)}to{transform:translateX(0)}}dialog{margin:0;position:fixed;inset:auto auto 0 0}dialog[open]{animation:reveal .15s both}</style>
+<button id="filters" onclick="document.querySelector('dialog').showModal()">筛选</button>
+<dialog><form method="dialog"><label>条件 <input name="filter"></label><button>应用</button></form></dialog>
+<output></output><a href="/examples/nested">下一页</a>
+<script>document.querySelector('dialog').onclose=()=>document.querySelector('output').textContent=document.querySelector('[name=filter]').value;</script></html>

@@ -8,9 +8,10 @@
 | --- | --- | --- |
 | `/` 设备列表 | `frontend/devices/HomePage.tsx` | `frontend/state/devices.ts` |
 | `/terminal` | `frontend/terminal/TerminalPage.tsx` | `frontend/terminal/store.ts` |
+| `/browser` | `frontend/browser/BrowserPage.tsx` | `frontend/browser/store.ts` |
 | `/agy`，含 `device` / `session` 查询参数 | `frontend/antigravity/AntigravityPage.tsx` | `frontend/antigravity/store.ts` |
 | `/agents/*` | `frontend/App.tsx` | `frontend/state/workspace.ts` |
-| Electron `#/overview`、`#/agent`、`#/terminal` | `frontend/desktop/DesktopPage.tsx` | `frontend/desktop/store.ts` |
+| Electron `#/overview`、`#/agent`、`#/terminal`、`#/browser` | `frontend/desktop/DesktopPage.tsx` | `frontend/desktop/store.ts` |
 
 Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 HTML。工作区路由由 `RequireDevice` 包裹：未在设备列表选中设备时跳回 `/`；选中的设备只存于内存，刷新后回到设备列表。Electron 发布模式从本地文件加载，开发模式从启动脚本创建的 loopback Vite 服务加载，均使用 HashRouter 切换配置标签。页面沿用原有 CSS、元素顺序、类名、文案和快捷键；Web 样式按页面挂载和清理，避免跨页面污染。
 
@@ -32,6 +33,7 @@ Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 H
 
 ## 宿主与协议
 
+- `client/browser/` 通过 CDP 接入所选标签页。浏览器工作区通过设备授权的网站隧道传输 DOM 增量、显示资源、局部画面与输入。控制台切换、断开或撤权会终止会话。协议和限制见 [浏览器镜像](browser-dom-mirror.md)。
 - `shared/agents.ts` 定义目录、操作、能力及输入校验；`shared/terminal.ts`、`conversation.ts` 和 `desktop.ts` 定义终端、会话与 IPC 契约。类型不能替代外部输入校验。
 - `client/agents/manager.ts` 管理本次连接的适配器，各 Agent 独立启动、上报与清理。旧连接的异步结果不能进入新连接。
 - `client/agents/antigravity.ts` 复用 `client/agy/` 的会话、插件、文件、实时输出与 sidecar；`client/codex/` 提供只读本地记录适配，以及显式授权的共享 Unix socket / 回环 WS 控制；JSON-RPC 关联共用实现，Client 不启动独立 CLI，发现桌面仍使用其他进程时拒绝开放写入。

@@ -3,3 +3,11 @@ allowBuilds:
   electron-winstaller: true
   esbuild: true
   node-pty: true
+minimumReleaseAgeExclude:
+  - '@rrweb/record@2.4.0'
+  - '@rrweb/replay@2.4.0'
+  - '@rrweb/types@2.4.0'
+  - '@rrweb/utils@2.4.0'
+  - rrdom@2.4.0
+  - rrweb-snapshot@2.4.0
+  - rrweb@2.4.0

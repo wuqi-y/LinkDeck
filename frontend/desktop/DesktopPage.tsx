@@ -12,6 +12,8 @@ import { errorMessage } from '../../shared/errors.ts';
 import { formatDeviceId } from '../../shared/device-auth.ts';
 import { BlockList, WebList } from './AccessPanel.tsx';
 import { AboutPanel } from './AboutPanel.tsx';
+import { BrowserPanel } from './BrowserPanel.tsx';
+import { disconnectedBrowser } from '../../shared/browser.ts';
 const BUILTIN_AGENTS = ['antigravity', 'codex'] as const;
 type AgentProviderId = (typeof BUILTIN_AGENTS)[number];
 const names: Record<string, string> = { offline: '未连接', connecting: '连接中', online: '已连接', ready: '已连接', error: '连接失败' };
@@ -22,6 +24,7 @@ const workspaceMeta = (term: string, listedTerm: string, iterm: boolean): Record
   access: ['远程访问', '查看正在使用本机的浏览器，断开或禁止访问'],
   connection: ['连接设置', '配置中转服务地址、本机名称与客户端密钥'],
   about: ['关于 LinkDeck', '版本信息与软件更新'],
+  browser: ['Chrome 浏览器', '连接本机 Chrome，为远程网页提供本机账号与网络访问'],
 });
 const pill = (value: string) => ['ready', 'online'].includes(value) ? 'online' : ['connecting', 'error'].includes(value) ? value : '';
 function hostPlatform(reported?: string) {
@@ -53,7 +56,7 @@ const windowButtons = [
 export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const [client] = useState(() => supplied || createDesktop(window.remoteClient));
   const s = useStore(client.store), navigate = useNavigate(), location = useLocation();
-  const tab = ['agent', 'terminal', 'access', 'connection', 'about'].includes(location.pathname.slice(1)) ? location.pathname.slice(1) : 'overview';
+  const tab = ['agent', 'terminal', 'access', 'connection', 'about', 'browser'].includes(location.pathname.slice(1)) ? location.pathname.slice(1) : 'overview';
   const [activeAgent, setActiveAgent] = useState<AgentProviderId>('antigravity');
   const [theme, setTheme] = useState(() => readPreference('remote-ssh-client-theme', 'dark'));
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(() => readDesktopSidebarWidth());
@@ -122,6 +125,8 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const webs = host?.webs || [], blocks = host?.blocklist || [];
   const total = s.selected.project.length + s.selected.plugin.length + s.selected.codex.length;
   const online = relay === 'online', relayConnecting = relay === 'connecting' || Boolean(host?.reconnecting), shared = new Set(host?.config.pluginIds || []);
+  const chrome = host?.chrome ?? disconnectedBrowser();
+  const chromeStatus = { disconnected: '未开启', connecting: '开启中', ready: '已连接', error: '连接异常' }[chrome.status];
   const reports = host?.pluginReports || [], active = online ? reports.filter(r => shared.has(r.id)) : [];
   const panels = active.reduce((count, r) => count + r.panelCount, 0), failed = active.filter(r => ['error', 'partial'].includes(r.status)).length, pending = online ? shared.size - active.length : 0;
   const summary = online ? [`当前可共享 ${panels} 个面板`, ...(pending ? [`${pending} 个插件检测中`] : []), ...(failed ? [`${failed} 个插件检测失败`] : [])].join(' · ') : '连接后检测面板能力';
@@ -276,6 +281,8 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     connect: { disabled: !s.ready || configuring, 'aria-busy': s.connecting || relayConnecting }, 'apply-agent-changes': { disabled: !s.ready || configuring, onClick: () => void client.connect() },
     retry: { hidden: !mac && !win, disabled: !online, title: `${retryLabel} (${mod}⇧R)`, onClick: () => void client.action('retry') }, disconnect: { disabled: relay === 'offline' && !host?.reconnecting, onClick: () => void client.action('disconnect') }, error: { hidden: !s.error, className: 'error shake' },
     'jump-agent': { onClick: () => navigate('/agent') }, 'jump-terminal': { onClick: () => navigate('/terminal') }, 'agent-dirty-bar': { hidden: !isDirty(s) },
+    'jump-browser': { onClick: () => navigate('/browser') },
+    'overview-browser-pill': { className: 'status-pill ' + pill(chrome.status) },
     'select-agent-antigravity': { 'aria-selected': activeAgent === 'antigravity', onClick: () => setActiveAgent('antigravity') },
     'select-agent-codex': { 'aria-selected': activeAgent === 'codex', onClick: () => setActiveAgent('codex') },
     'agent-pane-antigravity': { hidden: activeAgent !== 'antigravity' },
@@ -332,10 +339,15 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     access: `远程访问 · ${webs.length} 个在线设备`,
     connection: `连接设置 (${mod}5)`,
     about: `关于 (${mod}6)`,
+    browser: 'Chrome 浏览器',
   };
-  for (const value of ['overview', 'agent', 'terminal', 'access', 'connection', 'about'] as const) { bindings[`tab-${value}`] = { 'aria-selected': tab === value, title: tabTitles[value], onClick: () => navigate('/' + value) }; bindings[`panel-${value}`] = { hidden: tab !== value }; }
+  for (const value of ['overview', 'agent', 'terminal', 'access', 'connection', 'about', 'browser'] as const) { bindings[`tab-${value}`] = { 'aria-selected': tab === value, title: tabTitles[value], onClick: () => navigate('/' + value) }; bindings[`panel-${value}`] = { hidden: tab !== value }; }
   for (const key of ['copy-url', 'overview-copy-url'] as const) bindings[key] = { className: (key === 'copy-url' ? 'input-trailing' : 'btn-ghost copy-url-btn') + (copied === key ? ' btn-copied' : ''), onClick: () => void copy(s.serverUrl.trim(), key, '已复制服务地址，可在手机浏览器打开') };
   const content: DesktopViewContent = {
+    'panel-browser': tab === 'browser' ? <BrowserPanel api={client.api} host={host} /> : null,
+    'overview-browser-pill': chromeStatus,
+    'overview-browser-meta': chrome.status === 'ready' ? `${chrome.tabs.length} 个标签页 · ${chrome.tabs.filter(tab => tab.supported).length} 个可操作` : chrome.status === 'connecting' ? '正在开启 Chrome 接入…' : chrome.status === 'error' ? 'Chrome 连接未完成' : '一键接入正在使用的 Chrome',
+    'overview-browser-detail': chrome.status === 'ready' ? online ? '远程 Web 进入「浏览器」即可打开原生网页；网站请求使用本机账号。' : 'Chrome 已连接；连接中转服务后，远程 Web 即可访问。' : chrome.status === 'disconnected' ? '自动检测并引导开启，在 Chrome 中允许后即可远程访问。' : chrome.detail,
     'panel-about': tab === 'about' ? <AboutPanel api={client.api} /> : null,
     'workspace-heading': heading,
     'workspace-subtitle': subtitle,
@@ -403,7 +415,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'overview-term-subtitle': mac ? '客户端托管的终端会话与 iTerm2 同步' : `客户端托管的 ${term} 会话`,
     'adapter-terminal': <><i className="adapter-dot" aria-hidden="true"></i>{term}<em>{mac ? '支持 iTerm2' : '已接入'}</em></>,
     'tip-terminal': <><strong>{term}会话</strong>可以在客户端或网页新建，退出客户端后结束。{mac && ' iTerm2 页签同步它自己的窗口和分屏。'}</>,
-    'overview-access-note': `在手机或任意浏览器打开下方地址，用本机设备 ID 和访问密码添加后，即可访问本机的${term}会话与已授权的 Agent。`,
+    'overview-access-note': `在手机或任意浏览器打开下方地址，用本机设备 ID 和访问密码添加后，即可访问本机的${term}会话、已授权的 Agent 与 Chrome 标签页。`,
     'overview-term-pill': names[bridge] || bridge,
     'overview-term-meta': hostedSessions.length ? `已打开 ${hostedSessions.length} 个会话` : '暂无打开的会话',
     'overview-term-preview': hostedSessions.length ? hostedSessions.slice(0, 3).map(session => <div className="preview-item" key={session.id} role="button" tabIndex={0} title={`查看全部${term}会话`} onClick={() => { switchTerminal(false); navigate('/terminal'); }} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTerminal(false); navigate('/terminal'); } }}><strong>{session.tabTitle || session.title}</strong><span>{shortCwd(session.cwd)}</span></div>)

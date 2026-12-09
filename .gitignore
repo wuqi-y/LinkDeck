@@ -1,6 +1,7 @@
 node_modules/
 .venv/
 .env
+.certs/
 .client-data/
 .server-data/
 __pycache__/

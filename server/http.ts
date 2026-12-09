@@ -4,6 +4,7 @@ interface Asset { body: Buffer | string; type: string }
 import { errorMessage } from '../shared/errors.ts';
 import { workspaceAssets } from './workspace-assets.ts';
 import { assets, readAsset, loadStaticAssets } from './assets.ts';
+import type { BrowserSites } from './sites.ts';
 
 export async function loadAssets(root?: URL) {
   const files = await loadStaticAssets();
@@ -23,11 +24,14 @@ export function sameOrigin(request: IncomingMessage, publicOrigin: string) {
  * Clients prove CLIENT_TOKEN. A Web socket only has to come from this origin:
  * it starts with access to no device and proves each device password in-band.
  */
-export function authorizeUpgrade(request: IncomingMessage, auth: ClientAuth, publicOrigin: string): { role: 'client' | 'web'; status?: never } | { status: number; role?: never } {
+export function authorizeUpgrade(request: IncomingMessage, auth: ClientAuth, publicOrigin: string): { role: 'client' | 'web' | 'browser-client' | 'browser-web' | 'site-client'; status?: never } | { status: number; role?: never } {
   let path;
   try { path = new URL(request.url || '/', 'http://localhost').pathname; }
   catch { return { status: 400 }; }
   if (path === '/connect/client') return auth.matches(request.headers.authorization) ? { role: 'client' } : { status: 401 };
+  if (path === '/connect/browser-client') return auth.matches(request.headers.authorization) ? { role: 'browser-client' } : { status: 401 };
+  if (path === '/connect/site-client') return auth.matches(request.headers.authorization) ? { role: 'site-client' } : { status: 401 };
+  if (path === '/connect/browser-web') return sameOrigin(request, publicOrigin) ? { role: 'browser-web' } : { status: 403 };
   if (path !== '/connect/web') return { status: 404 };
   return sameOrigin(request, publicOrigin) ? { role: 'web' } : { status: 403 };
 }
@@ -45,14 +49,17 @@ export interface DevelopmentFrontend {
 
 /** Pages the React router owns; `/` is the device list, the rest need a chosen device. */
 export function isPagePath(path: string) {
-  return path === '/' || path === '/terminal' || path === '/agy' || path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
+  return path === '/' || path === '/browser' || path === '/terminal' || path === '/agy' || path === '/codex' || path.startsWith('/codex/') || path === '/agents' || path.startsWith('/agents/');
 }
 
-export function createHandler({ files, publicOrigin = '', frontend }: { files: Map<string, Asset> | null; publicOrigin?: string; frontend?: DevelopmentFrontend }) {
+export function createHandler({ files, publicOrigin = '', frontend, sites }: { files: Map<string, Asset> | null; publicOrigin?: string; frontend?: DevelopmentFrontend; sites?: BrowserSites }) {
   return async (request: IncomingMessage, response: ServerResponse) => {
+    if (sites?.matches(request)) return sites.handle(request, response);
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Referrer-Policy', 'no-referrer');
+    // no-referrer also turns a cross-origin form POST's Origin into "null".
+    // Keep the control origin for the site-entry check, without disclosing paths or query strings.
+    response.setHeader('Referrer-Policy', sites?.frameOrigin ? 'strict-origin' : 'no-referrer');
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     try {
@@ -60,7 +67,8 @@ export function createHandler({ files, publicOrigin = '', frontend }: { files: M
       websocketOrigin.protocol = websocketOrigin.protocol === 'https:' ? 'wss:' : 'ws:';
       // Spell out the socket origin for browsers that do not map CSP 'self' to ws(s).
       const inline = frontend ? " 'unsafe-inline'" : '';
-      response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'${inline}; worker-src 'self'; style-src 'self'${inline}; connect-src 'self' ${websocketOrigin.origin}; img-src 'self' blob:; media-src blob:; font-src 'self' blob: data:; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
+      const siteOrigin = sites?.frameOrigin ? ' ' + sites.frameOrigin : '';
+      response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'${inline}; worker-src 'self'; style-src 'self'${inline}; connect-src 'self' ${websocketOrigin.origin}; img-src 'self' blob:; media-src blob:; font-src 'self' blob: data:; frame-src 'self'${siteOrigin}; base-uri 'none'; form-action 'self'${siteOrigin}; frame-ancestors 'none'`);
       const path = new URL(request.url || '/', 'http://localhost').pathname;
       if (path === '/plugin-frame') {
         response.setHeader('X-Frame-Options', 'SAMEORIGIN');

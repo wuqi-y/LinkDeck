@@ -1,5 +1,11 @@
 import type { ComponentProps, ReactNode } from 'react';
 export interface DesktopViewBindings {
+"tab-browser"?: ComponentProps<'button'>;
+"panel-browser"?: ComponentProps<'section'>;
+"overview-browser-pill"?: ComponentProps<'span'>;
+"overview-browser-meta"?: ComponentProps<'p'>;
+"overview-browser-detail"?: ComponentProps<'p'>;
+"jump-browser"?: ComponentProps<'button'>;
 "tab-about"?: ComponentProps<'button'>;
 "panel-about"?: ComponentProps<'section'>;
 "codex-write"?: ComponentProps<'input'>;
@@ -175,6 +181,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 <span className={"nav-label"}>{"连接设置"}</span>
 <span id={"connection-nav-dot"} className={"nav-status-dot"} aria-hidden={"true"} {...bindings["connection-nav-dot"]}>{content["connection-nav-dot"] ?? <></>}</span>
 </>}</button>
+<button type="button" id="tab-browser" className="channel-tab" role="tab" data-tab="browser" aria-selected="false" aria-controls="panel-browser" {...bindings["tab-browser"]}><svg className="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18" /></svg><span className="nav-label">浏览器</span></button>
 <button type="button" id="tab-about" className="channel-tab" role="tab" data-tab="about" aria-selected="false" aria-controls="panel-about" {...bindings["tab-about"]}><svg className="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7v1" /></svg><span className="nav-label">关于</span></button>
 </nav>
 <div className={"sidebar-footer"}><button type={"button"} id={"sidebar-status-btn"} className={"sidebar-status-card"} title={"管理中转服务连接"} {...bindings["sidebar-status-btn"]}>{content["sidebar-status-btn"] ?? <><span id={"overall-pill"} className={"status-pill"} role={"status"} {...bindings["overall-pill"]}>{content["overall-pill"] ?? <>{"等待连接"}</>}</span>
@@ -313,6 +320,15 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </>}</div>
 <div className={"channel-card-foot"}><button type={"button"} id={"jump-terminal"} className={"channel-link-btn"} {...bindings["jump-terminal"]}>{content["jump-terminal"] ?? <>{"查看全部会话"}</>}</button>
 </div>
+</article>
+<article className="channel-card is-browser">
+  <div className="channel-card-head"><div className="channel-card-title">
+    <span className="channel-icon is-browser" aria-hidden="true"><svg className="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18" /></svg></span>
+    <div><h3>浏览器</h3><small>接入本机 Chrome，远程查看和操作现有标签页</small></div>
+  </div><span id="overview-browser-pill" className="status-pill" {...bindings["overview-browser-pill"]}>{content["overview-browser-pill"] ?? '未开启'}</span></div>
+  <p id="overview-browser-meta" className="channel-metric" {...bindings["overview-browser-meta"]}>{content["overview-browser-meta"] ?? '一键接入正在使用的 Chrome'}</p>
+  <p id="overview-browser-detail" className="channel-desc" {...bindings["overview-browser-detail"]}>{content["overview-browser-detail"] ?? '自动检测并引导开启，在 Chrome 中允许后即可远程访问。'}</p>
+  <div className="channel-card-foot"><button type="button" id="jump-browser" className="channel-link-btn" {...bindings["jump-browser"]}>{content["jump-browser"] ?? '打开浏览器面板'}</button></div>
 </article>
 </div>
 <section className={"access-card"}><div className={"access-card-main"}><div><h3>{"远程工作台入口"}</h3>
@@ -531,6 +547,7 @@ return <><main className={"client-shell"} data-sidebar-collapsed={"true"} {...bi
 </details>
 </>}</section>
 <section id="panel-about" className="workspace-panel" role="tabpanel" aria-labelledby="tab-about" hidden {...bindings["panel-about"]}>{content["panel-about"]}</section>
+<section id="panel-browser" className="workspace-panel" role="tabpanel" aria-labelledby="tab-browser" hidden {...bindings["panel-browser"]}>{content["panel-browser"]}</section>
 </div>
 </section>
 </main>

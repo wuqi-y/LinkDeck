@@ -140,6 +140,7 @@ export function CodexPage() {
         <Link className="cx-rail-link active" to="/codex" aria-label="Codex" title="Codex" aria-current="page">
           <Icon name="codex" size={21} />
         </Link>
+        <a className="cx-rail-link" href="/browser" aria-label="浏览器" title="Chrome 浏览器"><Icon name="globe" size={21} /></a>
         <a className="cx-rail-link" href="/terminal" aria-label="终端" title="终端">
           <Icon name="terminal" size={21} />
         </a>

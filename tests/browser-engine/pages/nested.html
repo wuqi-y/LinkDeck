@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>嵌入编辑器</title>
+<p id="city"></p><iframe title="编辑器" style="margin:22px;border:8px solid gray" srcdoc="<label>摘要 <input id='summary'></label>"></iframe>
+<article id="component"></article><output></output>
+<script>
+document.querySelector('#city').textContent = sessionStorage.getItem('city');
+const shadow = document.querySelector('#component').attachShadow({mode:'open'});
+shadow.innerHTML = '<label>备注 <input id="memo"></label>';
+shadow.addEventListener('input',event=>document.querySelector('output').textContent=event.target.value);
+</script></html>

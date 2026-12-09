@@ -7,6 +7,7 @@ import type { DevelopmentFrontend } from '../server/http.ts';
 export async function createWebDevelopment(server: Server, publicOrigin: string, dependencies = { createServer }): Promise<DevelopmentFrontend & { close(): Promise<void> }> {
   const webRoot = resolve('web') + '/';
   const workspaceStyle = resolve('frontend/style.css');
+  const browserStyle = resolve('frontend/browser/browser.css');
   const vite = await dependencies.createServer({
     appType: 'custom',
     server: {
@@ -16,11 +17,11 @@ export async function createWebDevelopment(server: Server, publicOrigin: string,
     },
     plugins: [{
       name: 'standalone-assets-reload',
-      configureServer(server) { server.watcher.add([webRoot, workspaceStyle]); },
+      configureServer(server) { server.watcher.add([webRoot, workspaceStyle, browserStyle]); },
       handleHotUpdate({ file, modules, server }) {
         // These route-specific styles and sandbox entries bypass Vite's module
         // graph. Reload them too; imported React/CSS modules use native HMR.
-        if (!modules.length && (file.startsWith(webRoot) || file === workspaceStyle)) server.ws.send({ type: 'full-reload' });
+        if (!modules.length && (file.startsWith(webRoot) || file === workspaceStyle || file === browserStyle)) server.ws.send({ type: 'full-reload' });
       },
     }],
   });

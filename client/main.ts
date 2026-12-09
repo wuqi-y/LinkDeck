@@ -24,6 +24,7 @@ import { UpdateSettings } from './update/storage.ts';
 import { fetchIndex } from './update/network.ts';
 import { markMacReady, readInstallFailure } from './update/mac.ts';
 import { PROJECT_URL } from '../shared/updates.ts';
+import { discoverChrome, openChromeSetup } from './browser/discovery.ts';
 
 // Development loads the same .env as the publisher. Do not pass publishing
 // credentials to renderers, terminal sessions or plugin subprocesses.
@@ -330,6 +331,10 @@ async function bootstrap() {
     if (app.isPackaged && process.platform === 'darwin') await markMacReady(dataPath, app.getVersion());
   });
   handle('client:state', state);
+  handle('client:chrome-discovery', () => discoverChrome());
+  handle('client:chrome-setup', () => openChromeSetup());
+  handle('client:chrome-connect', async () => { await connection.browser.connect(); return state(); });
+  handle('client:chrome-disconnect', async () => { await connection.browser.disconnect(); return state(); });
   handle('client:sessions-enabled', () => sessionsEnabled(configDir));
   let changingSessions = false;
   handle<unknown>('client:set-sessions-enabled', async enabled => {
@@ -466,7 +471,7 @@ async function bootstrap() {
   app.on('second-instance', openWindow);
   app.on('activate', openWindow);
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { quitting = true; updater.stop(); connection.stop(); });
+  app.on('before-quit', () => { quitting = true; updater.stop(); connection.stop(); void connection.browser.disconnect(); });
   // The shells belong to this process; none is left running after it exits.
   app.on('will-quit', () => terminals?.dispose());
   powerMonitor.on('shutdown', () => { quitting = true; app.quit(); });

@@ -10,6 +10,9 @@ import { verifyPassword } from '../shared/device-crypto.ts';
 import { AttemptGuard } from './auth.ts';
 import { DeviceConflictError, type DeviceRegistry } from './registry.ts';
 import { validateBlockRules, validateBrowser, validateBrowserId, type BrowserIdentity, type RemoteWeb } from '../shared/web-access.ts';
+import { browserAction, browserCatalog, MAX_BROWSER_WATCHES, type BrowserCatalog, type BrowserWatch, type BrowserFrame } from '../shared/browser.ts';
+import { BrowserMedia } from './browser-media.ts';
+import { BrowserSites } from './sites.ts';
 
 interface Socket {
   readyState: number;
@@ -17,7 +20,7 @@ interface Socket {
   send(value: string): void;
   close(code: number, reason: string): void;
 }
-interface Device {
+export interface Device {
   id: string; name: string; socket: Socket; status: string; detail: string;
   /** Unknown until the host announces its terminal type. */
   terminal?: TerminalKind;
@@ -31,8 +34,11 @@ interface Device {
   blocks: { browserId: string; fingerprint: string | null; until: number | null }[];
   /** Last list of remote Web pages sent to the device, to skip unchanged reports. */
   reported: string;
+  chrome?: BrowserCatalog;
+  browserWatches: Map<string, BrowserWatch>;
+  browserFrames: Map<string, BrowserFrame>;
 }
-interface Viewer {
+export interface Viewer {
   socket: Socket; ip: string; ipLocation: string; deviceId: string | null; sessionId: string | null; provider: string | null;
   /** Passwords this page submitted, kept only for the socket's lifetime so an offline device can be verified when it returns. */
   credentials: Map<string, { password: string; proven: boolean }>;
@@ -45,6 +51,8 @@ interface Viewer {
   /** The device list only checks passwords: it gets no catalog and is not shown to owners as a remote session. */
   probe: boolean;
   since: number;
+  browserLease?: string;
+  siteAttempt?: object;
 }
 interface RelayOptions {
   /** Device ID ownership. Without it (unit tests) IDs are not bound to a secret. */
@@ -52,11 +60,13 @@ interface RelayOptions {
   guard?: AttemptGuard;
   verify?: (password: string, verifier: Verifier) => Promise<boolean>;
   locateIp?: (ip: string) => string;
+  siteOrigin?: string;
+  publicOrigin?: string;
 }
 interface Pending {
   viewer: Viewer; device: Device; requestId: string; sessionId: string;
   timer: ReturnType<typeof setTimeout>; provider: string;
-  responseType: 'input-result' | 'scrollback-result' | 'scroll-result' | 'terminal-create-result' | 'terminal-close-result' | 'agent-result' | 'agy-result';
+  responseType: 'input-result' | 'scrollback-result' | 'scroll-result' | 'terminal-create-result' | 'terminal-close-result' | 'agent-result' | 'agy-result' | 'browser-result';
   /** What the device answers with; a legacy `agy-call` is forwarded as `agent-call`, so it can differ from `responseType`. */
   deviceResponse: string;
 }
@@ -74,13 +84,16 @@ export class Relay {
   viewers = new Set<Viewer>();
   owners = new Map<string, Viewer>();
   pending = new Map<string, Pending>();
+  readonly browserMedia = new BrowserMedia();
+  readonly sites: BrowserSites;
   readonly registry: DeviceRegistry | null;
   readonly guard: AttemptGuard;
   private verify: (password: string, verifier: Verifier) => Promise<boolean>;
   private locateIp: (ip: string) => string;
 
-  constructor({ registry = null, guard = new AttemptGuard(), verify = verifyPassword, locateIp = () => '' }: RelayOptions = {}) {
+  constructor({ registry = null, guard = new AttemptGuard(), verify = verifyPassword, locateIp = () => '', siteOrigin = '', publicOrigin = '' }: RelayOptions = {}) {
     this.registry = registry; this.guard = guard; this.verify = verify; this.locateIp = locateIp;
+    this.sites = new BrowserSites(siteOrigin, publicOrigin, (viewer, reason, siteId) => this.send(viewer.socket, { type: 'browser-site-closed', reason, siteId }));
   }
 
   send(socket: Socket, message: unknown): boolean {
@@ -96,9 +109,9 @@ export class Relay {
 
   /** Every device; only for size checks. Viewers receive catalogFor(). */
   catalog(filter: (device: Device) => boolean = () => true) {
-    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, terminal, iterm2, sessions, agents }) => {
+    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, terminal, iterm2, sessions, agents, chrome }) => {
       const agy = agents.get('agy');
-      return { id, name, status, detail, terminal, ...(iterm2 && { iterm2 }), sessions, agents: [...agents.values()],
+      return { id, name, status, detail, terminal, ...(iterm2 && { iterm2 }), ...(chrome && { chrome }), sessions, agents: [...agents.values()],
         // Compatibility projection for existing /agy pages; not a second store.
         ...(agy && { agy: agy.items, chatDetail: agy.detail }) };
     }) };
@@ -156,7 +169,8 @@ export class Relay {
       if (viewer.deviceId === device.id && viewer.provider && viewer.sessionId && !web.sessions.some(s => s.provider === viewer.provider && s.sessionId === viewer.sessionId)) {
         const terminal = viewer.provider === 'terminal' ? device.sessions.find(s => s.id === viewer.sessionId) : undefined;
         const item = terminal ? undefined : device.agents.get(viewer.provider)?.items.find(s => s.id === viewer.sessionId);
-        web.sessions.push({ provider: viewer.provider, sessionId: viewer.sessionId, title: String(terminal?.tabTitle || terminal?.title || item?.title || viewer.sessionId).slice(0, 200) });
+        const tab = viewer.provider === 'browser' || viewer.provider === 'browser-site' ? device.chrome?.tabs.find(t => t.id === viewer.sessionId) : undefined;
+        web.sessions.push({ provider: viewer.provider, sessionId: viewer.sessionId, title: String(tab?.title || terminal?.tabTitle || terminal?.title || item?.title || viewer.sessionId).slice(0, 200) });
       }
       webs.set(id, { web, latest });
     }
@@ -192,9 +206,9 @@ export class Relay {
       previous.socket.close(4000, '设备已从新的连接重新接入');
     }
     if (this.devices.size >= 64) throw new Error('设备数已达上限');
-    const device: Device = { id, name, socket, status: 'connecting', detail: '', sessions: [], agents: new Map(), verifier, blocks, reported: '[]' };
+    const device: Device = { id, name, socket, status: 'connecting', detail: '', sessions: [], agents: new Map(), verifier, blocks, reported: '[]', browserWatches: new Map(), browserFrames: new Map() };
     this.devices.set(id, device);
-    this.send(socket, { type: 'registered', macTerminal: true });
+    this.send(socket, { type: 'registered', macTerminal: true, browser: true, browserSite: Boolean(this.sites.base) });
     // Pages that were waiting for this device prove their passwords again.
     this.recheck(id);
     return device;
@@ -282,6 +296,9 @@ export class Relay {
 
   removeDevice(device: Device) {
     if (this.devices.get(device.id) !== device) return;
+    this.sites.revokeDevice(device, '本机设备已断开'); this.sites.tunnel.revoke(device);
+    this.browserMedia.revoke(device);
+    device.browserFrames.clear();
     this.devices.delete(device.id);
     for (const viewer of this.viewers) if (viewer.deviceId === device.id) this.detach(viewer, '宿主已离线，等待重新连接');
     for (const [id, request] of this.pending) if (request.device === device) this.finish(id, '宿主断开，输入结果未知；请查看原会话后再决定是否重试');
@@ -320,6 +337,44 @@ export class Relay {
     if (!device) return;
     const ids = [...new Set([...this.viewers].filter(v => v.deviceId === deviceId && v.provider === 'terminal' && v.sessionId).map(v => v.sessionId))];
     this.send(device.socket, { type: 'watch', sessionIds: ids });
+    if (device.chrome) this.syncBrowserWatches(device);
+  }
+
+  private syncBrowserWatches(device: Device) {
+    const watching = [...this.viewers].filter(v => v.deviceId === device.id && v.provider === 'browser' && v.sessionId);
+    const ids = new Set(watching.map(v => v.sessionId!));
+    for (const id of device.browserWatches.keys()) if (!ids.has(id)) { device.browserWatches.delete(id); device.browserFrames.delete(id); }
+    for (const id of ids) {
+      const previous = device.browserWatches.get(id);
+      const owner = this.owners.get(JSON.stringify([device.id, 'browser', id]));
+      device.browserWatches.set(id, { tabId: id, streamId: previous?.streamId ?? randomUUID(), leaseId: owner?.browserLease ?? null });
+    }
+    this.send(device.socket, { type: 'browser-watch', epoch: device.chrome?.epoch, watches: [...device.browserWatches.values()] });
+  }
+
+  private browserTicket(viewer: Viewer, device: Device) {
+    const tabId = viewer.sessionId!, stream = device.browserWatches.get(tabId);
+    if (!stream) throw new Error('标签页订阅已失效');
+    const token = this.browserMedia.issue(viewer, 'browser-web', undefined, () => {
+      const frame = device.browserFrames.get(tabId);
+      if (frame?.streamId === stream.streamId) this.browserMedia.send(viewer, frame);
+    });
+    this.send(viewer.socket, { type: 'browser-media-ticket', token, deviceId: device.id, sessionId: tabId, streamId: stream.streamId });
+  }
+
+  private browserCommand(viewer: Viewer, message: Record<string, unknown>) {
+    const deviceId = requireId(message.deviceId), device = viewer.authorized.has(deviceId) ? this.devices.get(deviceId) : undefined;
+    if (!device || device.chrome?.status !== 'ready' || message.epoch !== device.chrome.epoch) throw new Error('Chrome 未连接或接入已改变');
+    const action = browserAction(message.action);
+    if (action.op === 'create') {
+      this.request(viewer, device, message.requestId, '', 'browser', { type: 'browser-call', epoch: device.chrome.epoch, action }, false);
+      return;
+    }
+    if (viewer.deviceId !== device.id || viewer.provider !== 'browser' || viewer.sessionId !== message.sessionId) throw new Error('标签页选择已改变');
+    if (this.owners.get(this.key(viewer)) !== viewer || !viewer.browserLease) throw new Error('请先获取标签页控制权');
+    const watch = device.browserWatches.get(viewer.sessionId!);
+    if (!watch || !device.chrome.tabs.some(t => t.id === viewer.sessionId && t.supported)) throw new Error('标签页不支持远程操作');
+    this.request(viewer, device, message.requestId, viewer.sessionId!, 'browser', { type: 'browser-call', epoch: device.chrome.epoch, streamId: watch.streamId, leaseId: viewer.browserLease, action }, false);
   }
 
   broadcastControl(key: string) {
@@ -331,8 +386,12 @@ export class Relay {
   }
 
   detach(viewer: Viewer, reason?: string) {
+    viewer.siteAttempt = undefined;
+    this.sites.revokeViewer(viewer, reason || '已停止网站访问');
     const key = this.key(viewer), deviceId = viewer.deviceId;
     if (this.owners.get(key) === viewer) this.owners.delete(key);
+    viewer.browserLease = undefined;
+    this.browserMedia.revoke(viewer);
     if (viewer.provider && viewer.provider !== 'terminal') {
       for (const [id, req] of this.pending) if (req.viewer === viewer && req.provider !== 'terminal') {
         this.finish(id, '共享入口已断开，执行结果未知；请在本机确认');
@@ -354,20 +413,27 @@ export class Relay {
     // Queued behind a pending password check; handlers run in arrival order.
     if (viewer.authenticating) return viewer.authenticating.catch(() => {}).then(() => this.handleViewer(viewer, raw));
     if (message.type === 'list') { this.send(viewer.socket, this.catalogFor(viewer)); return; }
+    if (message.type === 'browser-site-open') return this.openSite(viewer, message);
+    if (message.type === 'browser-site-close') { this.detach(viewer); return; }
+    if (message.type === 'browser-call') { this.browserCommand(viewer, message); return; }
     if (message.type === 'attach') {
       const requested = requireId(message.deviceId, '设备 ID');
       const device = viewer.authorized.has(requested) ? this.devices.get(requested) : undefined;
       const sessionId = requireId(message.sessionId, '会话 ID');
       const provider = message.provider == null || message.provider === 'terminal' ? 'terminal' : providerId(message.provider);
-      const available = provider === 'terminal'
+      if (provider === 'browser-site') throw new Error('原生网站请通过网站入口打开');
+      const available = provider === 'browser' ? device?.chrome?.status === 'ready' && device.chrome.tabs.some(t => t.id === sessionId && t.supported)
+        : provider === 'terminal'
         ? device?.status === 'ready' && device.sessions.some(s => s.id === sessionId)
         : device?.agents.get(provider)?.items.some(s => s.id === sessionId);
       if (!device || !available) throw new Error('会话不可用');
+      if (provider === 'browser' && !device.browserWatches.has(sessionId) && device.browserWatches.size >= MAX_BROWSER_WATCHES) throw new Error('同时查看的浏览器标签页过多，请先关闭一个远程页面');
       this.detach(viewer);
       Object.assign(viewer, { provider, deviceId: device.id, sessionId });
       this.send(viewer.socket, { type: 'attached', deviceId: device.id, provider, sessionId });
       this.broadcastControl(this.key(viewer));
       this.syncWatches(device.id);
+      if (provider === 'browser') this.browserTicket(viewer, device);
       this.reportWebs(device.id);
       return;
     }
@@ -385,14 +451,18 @@ export class Relay {
     const provider = viewer.provider;
     const agent = provider !== 'terminal';
     if (!device || !provider || (!agent && device.status !== 'ready') || !viewer.sessionId) throw new Error('请先连接一个可用会话');
+    if (message.type === 'browser-media' && provider === 'browser') { this.browserTicket(viewer, device); return; }
     const key = this.key(viewer);
     if (message.type === 'control') {
       if (agent && (message.deviceId !== viewer.deviceId || message.sessionId !== viewer.sessionId || (message.provider !== undefined && message.provider !== provider))) throw new Error('共享入口已改变');
       if (typeof message.acquire !== 'boolean') throw new Error('控制请求无效');
       if (message.acquire) {
+        if (provider === 'browser' && this.sites.controls(device, viewer.sessionId)) throw new Error('网页镜像正在控制此标签页，请先停止原会话');
         if (this.owners.has(key) && this.owners.get(key) !== viewer) throw new Error('另一个页面正在控制此会话');
         this.owners.set(key, viewer);
-      } else if (this.owners.get(key) === viewer) this.owners.delete(key);
+        if (provider === 'browser') viewer.browserLease ??= randomUUID();
+      } else if (this.owners.get(key) === viewer) { this.owners.delete(key); viewer.browserLease = undefined; }
+      if (provider === 'browser') this.syncBrowserWatches(device);
       this.broadcastControl(key);
       return;
     }
@@ -442,7 +512,7 @@ export class Relay {
     if (requests.length >= 32) throw new Error('输入过快，请等待前一条结果');
     if (requests.some(r => r.requestId === requestId)) throw new Error('重复的输入请求');
     const id = randomUUID();
-    const timer = setTimeout(() => this.finish(id, '确认超时，执行结果未知；请查看原会话'), provider !== 'terminal' ? 190_000 : 10_000);
+    const timer = setTimeout(() => this.finish(id, '确认超时，执行结果未知；请查看原会话'), provider === 'browser' ? 15_000 : provider !== 'terminal' ? 190_000 : 10_000);
     timer.unref?.();
     const deviceResponse = `${String(command.type).replace(/-call$/, '')}-result`;
     const responseType = legacy ? 'agy-result' : deviceResponse as Pending['responseType'];
@@ -458,10 +528,58 @@ export class Relay {
     this.send(request.viewer.socket, { type: request.responseType, provider: request.provider, requestId: request.requestId, error: error || null, value });
   }
 
+  private async openSite(viewer: Viewer, message: Record<string, unknown>) {
+    const requestId = requireId(message.requestId), deviceId = requireId(message.deviceId), tabId = requireId(message.tabId);
+    const device = viewer.authorized.has(deviceId) ? this.devices.get(deviceId) : undefined;
+    if (!device || viewer.probe || device.chrome?.status !== 'ready' || device.chrome.epoch !== message.epoch || !device.chrome.tabs.some(t => t.id === tabId && t.supported)) throw new Error('网站不可用或设备授权已失效');
+    const controller = this.owners.get(JSON.stringify([deviceId, 'browser', tabId]));
+    if (controller && controller !== viewer) throw new Error('另一个页面正在控制此标签页，请先停止原会话');
+    this.detach(viewer);
+    const attempt = {};
+    Object.assign(viewer, { siteAttempt: attempt, deviceId, sessionId: tabId, provider: 'browser-site' });
+    const valid = () => this.viewers.has(viewer) && viewer.siteAttempt === attempt && viewer.authorized.has(deviceId) && this.devices.get(deviceId) === device && device.chrome?.epoch === message.epoch;
+    try {
+      const value = await this.sites.open(viewer, device, tabId, valid);
+      if (!valid()) throw new Error('网站选择已改变');
+      this.send(viewer.socket, { type: 'browser-site-result', requestId, value }); this.reportWebs(deviceId);
+    } catch (error) {
+      if (viewer.siteAttempt === attempt) this.detach(viewer);
+      throw error;
+    }
+  }
+
   handleDevice(device: Device, raw: string) {
     if (this.devices.get(device.id) !== device) throw new Error('设备连接已过期');
     const message = parseMessage(raw);
-    if (message.type === 'verifier') {
+    if (message.type === 'browser-catalog') {
+      const chrome = browserCatalog(message.chrome), previous = device.chrome;
+      device.chrome = chrome;
+      if (Buffer.byteLength(JSON.stringify(this.catalog())) > MAX_FRAME_BYTES - 4096) { device.chrome = previous; throw new Error('浏览器目录过大，请减少标签页'); }
+      this.sites.catalog(device);
+      if (previous?.epoch !== chrome.epoch || chrome.status !== 'ready') {
+        // Revocation also applies to a ticket that has not finished its media handshake yet.
+        this.browserMedia.revoke(device);
+        if (chrome.status !== 'ready') this.sites.tunnel.revoke(device);
+        device.browserFrames.clear();
+      }
+      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'browser' && (previous?.epoch !== chrome.epoch || !chrome.tabs.some(t => t.id === viewer.sessionId && t.supported))) this.detach(viewer, 'Chrome 已断开或标签页已关闭／不可操作');
+      this.broadcastCatalog(device.id);
+    } else if (message.type === 'browser-site-tunnel') {
+      if (device.chrome?.status !== 'ready' || !this.sites.base) throw new Error('原生网站尚未启用');
+      this.send(device.socket, { type: 'browser-site-ticket', token: this.sites.tunnel.issue(device) });
+    } else if (message.type === 'browser-media') {
+      if (device.chrome?.status !== 'ready') throw new Error('Chrome 尚未连接');
+      const token = this.browserMedia.issue(device, 'browser-client', frame => {
+        if (this.devices.get(device.id) !== device || device.chrome?.status !== 'ready' || device.browserWatches.get(frame.tabId)?.streamId !== frame.streamId) return;
+        device.browserFrames.set(frame.tabId, frame);
+        for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'browser' && viewer.sessionId === frame.tabId && viewer.authorized.has(device.id)) this.browserMedia.send(viewer, frame);
+      });
+      this.send(device.socket, { type: 'browser-media-ticket', token });
+    } else if (message.type === 'browser-stream-error') {
+      const tabId = requireId(message.tabId), streamId = requireId(message.streamId), error = requireString(message.error, '浏览器错误', 800);
+      if (device.browserWatches.get(tabId)?.streamId !== streamId) return;
+      for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'browser' && viewer.sessionId === tabId) this.send(viewer.socket, { type: 'browser-stream-error', sessionId: tabId, streamId, error });
+    } else if (message.type === 'verifier') {
       // The password changed on the device: every page must prove the new one.
       device.verifier = validateVerifier(message);
       for (const viewer of this.viewers) if (viewer.authorized.has(device.id)) {
@@ -483,6 +601,7 @@ export class Relay {
     } else if (message.type === 'agent-catalog' || message.type === 'agy-catalog') {
       const legacy = message.type === 'agy-catalog';
       const provider = legacy ? 'agy' : providerId(message.provider);
+      if (provider === 'browser') throw new Error('browser 是保留的会话类型');
       if (!device.agents.has(provider) && device.agents.size >= 8) throw new Error('Agent 数已达上限');
       if (legacy && !Array.isArray(message.items)) throw new Error('Agent 目录格式无效');
       const items = agentCatalog(legacy ? message.items.map((item: Record<string, unknown>) => ({ ...item, operations: legacyCapabilities(item as never) })) : message.items);
@@ -522,11 +641,11 @@ export class Relay {
     } else if (message.type === 'screen') {
       const screen = validateScreen(message);
       for (const viewer of this.viewers) if (viewer.deviceId === device.id && viewer.provider === 'terminal' && viewer.sessionId === screen.sessionId) this.send(viewer.socket, { ...screen, deviceId: device.id });
-    } else if ([...TERMINAL_RESULTS, 'agy-result', 'agent-result'].includes(message.type)) {
+    } else if ([...TERMINAL_RESULTS, 'agy-result', 'agent-result', 'browser-result'].includes(message.type)) {
       const id = requireId(message.requestId, '请求 ID');
       const error = message.error == null ? null : requireString(message.error, '输入错误', 1000);
       const terminal = TERMINAL_RESULTS.includes(message.type);
-      const provider = terminal ? 'terminal' : message.type === 'agy-result' ? 'agy' : providerId(message.provider);
+      const provider = terminal ? 'terminal' : message.type === 'browser-result' ? 'browser' : message.type === 'agy-result' ? 'agy' : providerId(message.provider);
       const pending = this.pending.get(id);
       if (pending?.device !== device || pending.provider !== provider || pending.deviceResponse !== message.type) return;
       const value = error ? (terminal ? undefined : message.value)
@@ -544,6 +663,8 @@ export class Relay {
   }
 
   close() {
+    this.sites.close();
+    this.browserMedia.close();
     for (const request of this.pending.values()) clearTimeout(request.timer);
     this.pending.clear();
     for (const viewer of this.viewers) viewer.socket.close(1001, 'Server 正在关闭');
