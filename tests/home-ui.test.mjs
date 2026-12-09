@@ -44,15 +44,16 @@ test('the home card offers a direct iTerm2 shortcut only for the Mac device', as
     { id: '222222222', password: 'win-password', name: 'MacBook' },
   ]);
   const shortcuts = id => [...f.dom.document.querySelectorAll(`.device-card:nth-child(${id}) .device-shortcuts button`)].map(button => button.textContent);
-  assert.deepEqual(shortcuts(1), ['终端', 'Antigravity', 'Codex', '浏览器']);
+  // The browser workspace was retired; only supported workspaces appear here.
+  assert.deepEqual(shortcuts(1), ['终端', 'Antigravity', 'Codex']);
   const home = f.sockets[0];
   await f.dom.act(async () => {
     home.onopen();
     home.receive({ type: 'auth-result', deviceId: '111111111', status: 'ok', name: '办公室电脑', supportsITerm2: true });
     home.receive({ type: 'auth-result', deviceId: '222222222', status: 'ok', name: 'MacBook', supportsITerm2: false });
   });
-  assert.deepEqual(shortcuts(1), ['终端', 'iTerm2', 'Antigravity', 'Codex', '浏览器']);
-  assert.deepEqual(shortcuts(2), ['终端', 'Antigravity', 'Codex', '浏览器']);
+  assert.deepEqual(shortcuts(1), ['终端', 'iTerm2', 'Antigravity', 'Codex']);
+  assert.deepEqual(shortcuts(2), ['终端', 'Antigravity', 'Codex']);
   await f.dom.act(async () => f.vault.reload());
   assert.equal(f.vault.find('111111111').supportsITerm2, true);
   await f.dom.click('.device-card:first-child .device-shortcuts button:nth-child(2)');
