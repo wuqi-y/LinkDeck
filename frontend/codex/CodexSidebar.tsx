@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, NavLink } from 'react-router';
 import type { AgentItem } from '../../shared/agents.ts';
 import { useWorkspaceState } from '../state/context.tsx';
@@ -55,52 +55,18 @@ function sidebarProjects(items: AgentItem[]) {
     });
 }
 
-function SessionRow({ device, item, previewEnabled }: { device: string; item: AgentItem; previewEnabled: boolean }) {
-  const [preview, setPreview] = useState(false);
-  const row = useRef<HTMLLIElement>(null);
-  const title = useRef<HTMLSpanElement>(null);
-  const tip = useRef<HTMLDivElement>(null);
-  const tipId = useId();
+function SessionRow({ device, item }: { device: string; item: AgentItem }) {
   const active = isCodexRunning(item);
   const statusLabel = item.runStatus === 'waitingOnApproval' ? '等待审批' : item.runStatus === 'waitingOnUserInput' ? '等待回答' : '正在执行';
-  useEffect(() => {
-    if (!preview) return;
-    if (!previewEnabled) {
-      setPreview(false);
-      return;
-    }
-    tip.current?.scrollIntoView({ block: 'nearest' });
-    const outside = (event: PointerEvent) => {
-      if (!row.current?.contains(event.target as Node)) setPreview(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [preview, previewEnabled]);
 
   return (
-    <li ref={row} onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setPreview(false);
-    }} onKeyDown={event => {
-      if (preview && event.key === 'Escape') {
-        event.stopPropagation();
-        setPreview(false);
-      }
-    }}>
-      <NavLink to={codexPath(device, item.id)} title={item.title} aria-describedby={preview ? tipId : undefined}
+    <li>
+      <NavLink
+        to={codexPath(device, item.id)}
+        title={item.title}
         className={({ isActive }) => `cx-thread-link${isActive ? ' active' : ''}`}
-        onClick={event => {
-          if (!previewEnabled || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-          // A clipped title gets one preview tap before the link navigates and closes the drawer.
-          if (!preview && title.current && title.current.scrollWidth > title.current.clientWidth) {
-            event.preventDefault();
-            event.stopPropagation();
-            event.currentTarget.focus();
-            setPreview(true);
-          } else {
-            setPreview(false);
-          }
-        }}>
-        <span ref={title} className="cx-thread-title">{item.title}</span>
+      >
+        <span className="cx-thread-title">{item.title}</span>
         {active ? (
           <span className="cx-thread-spinner" aria-label={statusLabel} title={statusLabel}>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -114,18 +80,11 @@ function SessionRow({ device, item, previewEnabled }: { device: string; item: Ag
           </time>
         ) : null}
       </NavLink>
-      {preview && previewEnabled && (
-        <div ref={tip} id={tipId} role="tooltip" className="cx-thread-tip">
-          {item.title}
-          <small>再次点按标题进入会话</small>
-        </div>
-      )}
     </li>
   );
 }
 
 export function CodexSidebar({
-  mobile,
   sidebarRef,
   onNavigate,
   onClose,
@@ -137,7 +96,6 @@ export function CodexSidebar({
   device,
   workspaceNav,
 }: {
-  mobile: boolean;
   sidebarRef?: RefObject<HTMLElement | null>;
   /** The device switcher; the workspace shows one chosen device at a time. */
   device?: ReactNode;
@@ -325,7 +283,7 @@ export function CodexSidebar({
                           {shown.length > 0 && (
                             <ul className="cx-thread-list">
                               {shown.map(item => (
-                                <SessionRow key={item.id} device={device.id} item={item} previewEnabled={mobile && visible} />
+                                <SessionRow key={item.id} device={device.id} item={item} />
                               ))}
                             </ul>
                           )}

@@ -187,7 +187,6 @@ export function CodexPage() {
 
       {authenticated && (
         <CodexSidebar
-          mobile={mobile}
           sidebarRef={sidebarRef}
           device={switcher}
           workspaceNav={mobileWorkspaceNav}

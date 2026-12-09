@@ -1445,7 +1445,7 @@ button.cx-explore-line:hover:not(:disabled) { color: var(--cx-text-soft); backgr
   }
   .cx-drawer-close { display: inline-flex; }
   .cx-project-toggle > span { white-space: normal; overflow-wrap: anywhere; }
-  .cx-thread-tip, .cx-header-title-tip {
+  .cx-header-title-tip {
     padding: 8px 12px;
     border: 1px solid var(--cx-line-strong);
     border-radius: 10px;
@@ -1459,8 +1459,6 @@ button.cx-explore-line:hover:not(:disabled) { color: var(--cx-text-soft); backgr
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
     animation: ld-tip-in 160ms var(--cx-ease-enter) both;
   }
-  .cx-thread-tip { margin: 0 8px 6px 24px; }
-  .cx-thread-tip small { display: block; margin-top: 4px; color: var(--cx-muted); }
   .cx-sidebar-backdrop {
     display: block;
     position: fixed;
@@ -1677,7 +1675,7 @@ button.cx-explore-line:hover:not(:disabled) { color: var(--cx-text-soft); backgr
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cx-thread-spinner svg, .cx-pending-spinner, .cx-shimmer, .cx-msg, .cx-model-popover, .cx-queue-tray, .cx-live-status, .cx-command-card, .cx-thread-tip, .cx-header-title-tip {
+  .cx-thread-spinner svg, .cx-pending-spinner, .cx-shimmer, .cx-msg, .cx-model-popover, .cx-queue-tray, .cx-live-status, .cx-command-card, .cx-header-title-tip {
     animation: none;
   }
   .cx-shimmer { color: var(--cx-muted); background: none; }
