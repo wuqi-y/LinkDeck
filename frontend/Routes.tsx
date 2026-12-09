@@ -8,6 +8,7 @@ import { createWorkspace } from './state/workspace.ts';
 import { browserEnvironment } from './state/channel.ts';
 import { HomePage } from './devices/HomePage.tsx';
 import { RequireDevice } from './devices/access.tsx';
+import { setWorkspaceStartup } from './startup.ts';
 import { BrowserPage } from './browser/BrowserPage.tsx';
 
 function AgentsLegacyRedirect() {
@@ -82,18 +83,14 @@ export function WorkspaceRoutes() {
   }, []);
   useLayoutEffect(() => {
     const files = styleGroup === 'browser' ? ['/browser.css'] : styleGroup === 'console' ? ['/console.css', '/style.css'] : [`/${styleGroup}.css`, '/file-viewer.css'];
-    const root = document.documentElement;
-    const app = document.getElementById('root');
     let active = true, waiting = files.length;
     // The HTML loading screen is visible even before JS or the route CSS arrives.
     const loaded = () => {
       if (!active || --waiting !== 0) return;
-      delete root.dataset.styling;
-      if (app) app.inert = false;
+      setWorkspaceStartup('ready');
     };
-    const failed = () => { if (active) root.dataset.styling = 'failed'; };
-    root.dataset.styling = 'pending';
-    if (app) app.inert = true;
+    const failed = () => { if (active) setWorkspaceStartup('failed'); };
+    setWorkspaceStartup('pending');
     const links = files.map(href => {
       const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href;
       link.addEventListener('load', loaded, { once: true });
@@ -104,8 +101,7 @@ export function WorkspaceRoutes() {
       active = false;
       links.forEach(link => link.remove());
       // These document-wide flags must not hide or disable the next mounted view.
-      delete root.dataset.styling;
-      if (app) app.inert = false;
+      setWorkspaceStartup('ready');
     };
   }, [styleGroup]);
   useLayoutEffect(() => {

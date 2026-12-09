@@ -145,7 +145,7 @@ export class BrowserSites {
         const after = mirrorSequence(Number(url.searchParams.get('after') || 0), true);
         const documentId = url.searchParams.get('documentId') || undefined;
         const viewport = url.searchParams.has('width') ? {width: Number(url.searchParams.get('width')), height: Number(url.searchParams.get('height'))} : null;
-        const result = await this.call(site, { op: 'poll', after, ...(documentId && { documentId }), viewport });
+        const result = await this.call(site, { op: 'poll', after, ...(url.searchParams.get('batch') === '1' && { batch: true }), ...(documentId && { documentId }), viewport });
         if (typeof result.documentId !== 'string') throw new Error('本机镜像文档无效');
         site.documentId = result.documentId;
         jsonReply(response, result); return;

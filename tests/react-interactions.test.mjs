@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { createElement, StrictMode } from 'react';
 import { MemoryRouter } from 'react-router';
@@ -380,7 +381,17 @@ test('Windows Codex settings offer reconnect when the App port is ready after a 
 });
 
 test('React Router switches all Web surfaces and releases inactive connections and styles', async t => {
-  const dom = await reactDom(t); const originalSocket = globalThis.WebSocket;
+  const html = await readFile(new URL('../frontend/index.html', import.meta.url), 'utf8');
+  const dom = await reactDom(t, 1280, html); const originalSocket = globalThis.WebSocket;
+  const app = dom.document.getElementById('root'), startup = dom.document.getElementById('web-startup');
+  const progress = dom.document.getElementById('startup-progress'), error = dom.document.getElementById('startup-error');
+  function assertPending() {
+    assert.equal(app.hidden, true);
+    assert.equal(startup.hidden, false);
+    assert.equal(progress.hidden, false);
+    assert.equal(error.hidden, true);
+  }
+  assertPending(); // HTML alone, before any stylesheet or script has loaded.
   let opened = 0, closed = 0;
   globalThis.WebSocket = class extends Socket { constructor() { super(); opened++; } close() { super.close(); closed++; } };
   const { vault } = await import('../frontend/state/devices.ts');
@@ -402,18 +413,24 @@ test('React Router switches all Web surfaces and releases inactive connections a
   assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/style.css"]'));
   await dom.act(async () => go('/agy')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/agy.css"]')); assert.equal(dom.document.querySelector('link[href="/style.css"]'), null);
   // The page stays hidden until every stylesheet of the new route has loaded.
-  assert.equal(dom.document.documentElement.dataset.styling, 'pending');
-  dom.document.querySelector('link[href="/agy.css"]').dispatchEvent(new Event('load'));
-  assert.equal(dom.document.documentElement.dataset.styling, 'pending');
+  assertPending();
+  const agyStyle = dom.document.querySelector('link[href="/agy.css"]');
+  agyStyle.dispatchEvent(new Event('load'));
+  assertPending();
   dom.document.querySelector('link[href="/file-viewer.css"]').dispatchEvent(new Event('error'));
-  assert.equal(dom.document.documentElement.dataset.styling, 'failed');
-  assert.equal(dom.document.getElementById('root').inert, true);
+  assert.equal(app.hidden, true);
+  assert.equal(startup.hidden, false);
+  assert.equal(progress.hidden, true);
+  assert.equal(error.hidden, false);
   await dom.act(async () => go('/codex')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('[aria-label="工作区导航"]')); assert.ok(dom.document.querySelector('link[href="/codex.css"]')); assert.equal(dom.document.querySelector('link[href="/agy.css"]'), null);
-  assert.equal(dom.document.documentElement.dataset.styling, 'pending');
+  assertPending();
+  agyStyle.dispatchEvent(new Event('error')); // A stale request must not fail the new route.
+  assertPending();
   dom.document.querySelector('link[href="/codex.css"]').dispatchEvent(new Event('load'));
+  assertPending();
   dom.document.querySelector('link[href="/file-viewer.css"]').dispatchEvent(new Event('load'));
-  assert.equal(dom.document.documentElement.dataset.styling, undefined);
-  assert.equal(dom.document.getElementById('root').inert, false);
+  assert.equal(app.hidden, false);
+  assert.equal(startup.hidden, true);
   await dom.act(async () => go('/agents')); assert.equal(opened - closed, 1); assert.ok(dom.document.querySelector('link[href="/codex.css"]'));
   // The workspace switcher links change routes in place; the relay connection is reused.
   await dom.act(async () => go('/terminal'));
@@ -425,9 +442,9 @@ test('React Router switches all Web surfaces and releases inactive connections a
   let prevented = false; dom.document.addEventListener('click', event => { prevented = event.defaultPrevented; });
   await dom.act(async () => external.click()); assert.equal(prevented, false); assert.ok(dom.document.querySelector('link[href="/style.css"]'));
   external.remove();
-  await dom.act(async () => dom.root.render(null)); assert.equal(opened, closed); assert.equal(dom.document.querySelector('link[rel="stylesheet"]'), null);
-  assert.equal(dom.document.documentElement.dataset.styling, undefined);
-  assert.equal(dom.document.getElementById('root').inert, false);
+  await dom.act(async () => dom.root.render(null)); assert.equal(opened, closed); assert.deepEqual([...dom.document.querySelectorAll('link[rel="stylesheet"]')].map(link => link.getAttribute('href')), ['/startup.css']);
+  assert.equal(app.hidden, false);
+  assert.equal(startup.hidden, true);
 });
 
 test('overview surfaces Codex direct-connect notice, reflects accurate status, and jumps to enable or reconnect', async t => {

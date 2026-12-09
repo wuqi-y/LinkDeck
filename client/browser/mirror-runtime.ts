@@ -55,7 +55,7 @@ export const MIRROR_RUNTIME = String.raw`function(record) {
     return null;
   };
   stop = record({ emit, recordCanvas: false, recordCrossOriginIframes: false, collectFonts: true, inlineStylesheet: true,
-    maskAllInputs: false, slimDOMOptions: { script: true }, sampling: { mousemove: 50, mousemoveCallback: 50 } });
+    maskAllInputs: false, slimDOMOptions: { script: true }, sampling: { scroll: 32, mousemove: 50, mousemoveCallback: 50 } });
   if (typeof stop !== 'function') throw new Error('Chrome 未启动 DOM 采集');
   check();
   return { execute(op, args = {}) {
@@ -67,11 +67,17 @@ export const MIRROR_RUNTIME = String.raw`function(record) {
       acknowledged = after;
       while (chunks.length && chunks[0].sequence <= after) bytes -= chunks.shift().bytes;
       topLayer.sample();
-      const next = chunks[0];
-      if (!next) return { ...metadata(), pending: true };
-      delivered = Math.max(delivered, next.sequence);
-      const { bytes: _bytes, ...chunk } = next;
-      return { ...metadata(), chunk };
+      if (!chunks.length) return { ...metadata(), pending: true };
+      // Bound both replay work and encoded tunnel payload. Older viewers ack one chunk at a time.
+      const batch = [];
+      let size = 0;
+      for (const { bytes: length, ...chunk } of chunks) {
+        if (batch.length >= 32 || size + length > 2 * CHUNK_BYTES) break;
+        batch.push(chunk); size += length;
+        if (!args.batch) break;
+      }
+      delivered = Math.max(delivered, batch[batch.length - 1].sequence);
+      return args.batch ? { ...metadata(), chunks: batch } : { ...metadata(), chunk: batch[0] };
     }
     if (op === 'metadata') return metadata();
     if (op === 'audio-read') return audio.read();
@@ -101,6 +107,14 @@ export const MIRROR_RUNTIME = String.raw`function(record) {
       return {changed};
     }
     if (op === 'closed-shadow') { if (args.node && args.node.isConnected) closedShadows.add(args.node); return {}; }
+    if (op === 'input-point') {
+      const target = record.mirror.getNode(args.nodeId);
+      if (!target?.isConnected || target.nodeType !== 1) return { status: 'stale-target' };
+      const r = rect(target, true);
+      const x = r.x + r.width * args.offsetX, y = r.y + r.height * args.offsetY;
+      if (!r.width || !r.height || x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return { status: 'stale-target' };
+      return { x, y };
+    }
     if (op === 'rect') {
       // Enumeration and capture are separate requests. Virtualized lists can
       // remove a canvas between them while the source document stays current.

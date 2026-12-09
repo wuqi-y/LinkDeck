@@ -149,7 +149,7 @@ export class ChromeMirror {
       }
       const documentId = site.documentId;
       try {
-        const result = await site.dialog.interrupt(this.runtime(site, 'poll', { after: input.documentId === documentId ? after : 0 }, documentId), pending);
+        const result = await site.dialog.interrupt(this.runtime(site, 'poll', { after: input.documentId === documentId ? after : 0, batch: input.batch === true }, documentId), pending);
         site.width = Number(result.width); site.height = Number(result.height);
         return { ...result, url: site.url, documentId, notice: site.notice, fileChooser: site.files?.metadata() ?? null };
       } catch (error) {
@@ -243,9 +243,18 @@ export class ChromeMirror {
           ...(action.kind === 'keyDown' && action.key === 'Enter' && !action.modifiers ? { text: '\r', unmodifiedText: '\r' } : {}) });
       }
       if (action.op === 'mouse') {
-        const rect = await this.runtime(site, 'rect', { nodeId }, documentId);
-        const x = Number(rect.x) + Number(rect.width) * offsetX, y = Number(rect.y) + Number(rect.height) * offsetY;
-        if (![x, y].every(Number.isFinite) || x < 0 || y < 0) throw new Error('源页面输入节点不在可视区域');
+        const point = await this.runtime(site, 'input-point', { nodeId, offsetX, offsetY }, documentId);
+        if (point.status === 'stale-target') {
+          // Scrolling and virtualized rows invalidate recorded targets between frames.
+          if (action.kind === 'mouseReleased' && site.mouse) {
+            // End the held gesture outside the page, away from any replacement control.
+            await call('Input.dispatchMouseEvent', { ...site.mouse, type: 'mouseReleased', x: -1, y: -1, buttons: 0, modifiers: 0, clickCount: 0 });
+            site.mouse = undefined;
+          }
+          return { status: 'stale-target', documentId, sequence };
+        }
+        const { x, y } = point;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('源页面输入坐标无效');
         if (action.kind === 'mousePressed') site.mouse = { x, y, button: action.button }; else if (action.kind === 'mouseReleased') site.mouse = undefined;
         return call('Input.dispatchMouseEvent', { type: action.kind, x, y, button: action.button, buttons: action.buttons, clickCount: action.clickCount, modifiers: action.modifiers,
           ...(action.kind === 'mouseWheel' ? { deltaX: action.deltaX, deltaY: action.deltaY } : {}) });

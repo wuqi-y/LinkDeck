@@ -1,7 +1,7 @@
 import { parseHTML } from 'linkedom';
 import { act } from 'react';
-export async function reactDom(t, width = 1280) {
-  const { window, document } = parseHTML('<!doctype html><html><head><meta name="theme-color"></head><body><div id="root"></div></body></html>');
+export async function reactDom(t, width = 1280, html) {
+  const { window, document } = parseHTML(html ?? '<!doctype html><html><head><meta name="theme-color"></head><body><div id="root"></div></body></html>');
   const previous = new Map(), set = (key, value) => { previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { value, configurable: true, writable: true }); };
   const localStorage = { getItem: () => null, setItem() {} };
   const media = query => {

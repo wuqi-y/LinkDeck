@@ -1,42 +1,21 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark" data-styling="pending">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0b0e13">
   <title>LinkDeck · 远程终端</title>
   <link rel="icon" href="/logo.svg">
-  <style>
-    #web-startup { display: none; }
-    html[data-styling] #web-startup {
-      position: fixed; inset: 0; z-index: 999; display: grid; place-content: center; gap: 12px;
-      padding: 20px; background: #0b0e13; color: #e2e8f0; text-align: center; font: 15px/1.6 system-ui, sans-serif;
-    }
-    html[data-theme="light"] #web-startup { background: #eef2f6; color: #172033; }
-    html[data-styling] #root { visibility: hidden; }
-    #web-startup p { margin: 0; }
-    #web-startup a { color: inherit; text-decoration: underline; }
-    #web-startup .startup-error, [data-styling="failed"] #web-startup .startup-progress { display: none; }
-    [data-styling="failed"] #web-startup .startup-error { display: block; }
-    #web-startup .startup-help { visibility: hidden; animation: show-startup-help 0s 5s forwards; }
-    [data-styling="failed"] #web-startup .startup-help { visibility: visible; animation: none; }
-    #web-startup .startup-spinner {
-      display: block; margin: 0 auto 12px; width: 20px; height: 20px;
-      border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
-      animation: spin-startup 0.9s linear infinite;
-    }
-    @keyframes spin-startup { to { transform: rotate(360deg); } }
-    @keyframes show-startup-help { to { visibility: visible; } }
-    @media (prefers-reduced-motion: reduce) { #web-startup .startup-spinner { animation: none; } }
-  </style>
+  <!-- Load before React and route styles under the production same-origin CSP. -->
+  <link rel="stylesheet" href="/startup.css">
 </head>
 <body>
   <div id="web-startup">
-    <p class="startup-progress" role="status"><span class="startup-spinner" aria-hidden="true"></span>正在加载工作区…</p>
-    <p class="startup-error" role="alert">工作区样式加载失败。</p>
+    <p id="startup-progress" role="status"><span class="startup-spinner" aria-hidden="true"></span>正在加载工作区…</p>
+    <p id="startup-error" role="alert" hidden>工作区样式加载失败。</p>
     <p class="startup-help"><a href="" data-reload>重新加载页面</a></p>
   </div>
-  <div id="root" inert></div>
+  <div id="root" hidden></div>
   <script type="module" src="/main.tsx"></script>
 </body>
 </html>

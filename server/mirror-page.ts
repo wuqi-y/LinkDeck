@@ -98,10 +98,23 @@ const runtime = String.raw`(() => {
     if(data.source===10&&!data.buffer)data.fontSource=css(data.fontSource);
     return event;
   }
+  const tools=document.getElementById('clipboard-tools'), clipboardMessage=document.getElementById('clipboard-message');
+  let clipboardTimer;
+  function availableHeight(){return Math.max(1,innerHeight-tools.offsetHeight);}
   function resize() {
     // The console toolbar reduces the iframe height. Fitting only its width
     // clips source controls anchored to the bottom, and wheel goes to the source.
-    scale=Math.min(1,root.clientWidth/sourceWidth,innerHeight/sourceHeight);stage.style.width=sourceWidth+'px';stage.style.height=sourceHeight+'px';stage.style.transform='scale('+scale+')';root.style.height=(sourceHeight*scale)+'px';
+    scale=Math.min(1,root.clientWidth/sourceWidth,availableHeight()/sourceHeight);stage.style.width=sourceWidth+'px';stage.style.height=sourceHeight+'px';stage.style.transform='scale('+scale+')';root.style.height=(sourceHeight*scale)+'px';
+  }
+  function clearClipboardMessage(){
+    clearTimeout(clipboardTimer);
+    clipboardMessage.textContent='';
+  }
+  function showClipboardMessage(message){
+    clearClipboardMessage();
+    clipboardMessage.textContent=message;
+    resize();
+    clipboardTimer=setTimeout(()=>{clearClipboardMessage();resize();},3000);
   }
   function clearImages(){for(const row of images.values()){if(row.url)URL.revokeObjectURL(row.url);row.element.remove();}images.clear();}
   function clearTouch(){if(touch)clearTimeout(touch.timer);touch=null;}
@@ -142,7 +155,7 @@ const runtime = String.raw`(() => {
   function reset(info) {
     // Navigation invalidates an unfinished event from the old document. Its IDs
     // cannot be combined with the new recorder's independently numbered stream.
-    audioPlayer.reset();assembly=null;clearTouch();closeEditor();fileDialog?.close();fileDialog?.remove();fileDialog=null;chooser=null;
+    clearClipboardMessage();audioPlayer.reset();assembly=null;clearTouch();closeEditor();fileDialog?.close();fileDialog?.remove();fileDialog=null;chooser=null;
     player?.destroy();player=undefined;ready=false;topLayer.reset();clearImages();documentId=info.documentId;after=0;sourceUrl=info.url;sourceWidth=Math.max(1,info.width);sourceHeight=Math.max(1,info.height);toolbarState();
     status.hidden=false;status.textContent='正在连接本机网页…';
     if(info.width<1||info.height<1)return;
@@ -156,15 +169,33 @@ const runtime = String.raw`(() => {
     if(!response.ok)throw new Error('连接失败（'+response.status+'）：'+(await response.text()).slice(0,300));
     return response.json();
   }
+  function showSourceNotice(message) {
+    const toast=document.createElement('output');toast.className='source-notice';toast.setAttribute('role','status');
+    toast.textContent=message;document.querySelector('.source-notice')?.remove();document.body.append(toast);
+    setTimeout(()=>toast.remove(),6000);
+  }
+  let queuedWheel=null;
   function send(action,point={}) {
     if(stopped||!documentId||!ready)return;
+    // Merge only adjacent, unsent deltas. A click, a direction change or a different
+    // target starts a new queue entry, preserving the order of discrete inputs.
+    const wheel=action.kind==='mouseWheel', previous=queuedWheel?.action;
+    if(wheel && previous && queuedWheel.documentId===documentId && queuedWheel.nodeId===point.nodeId && previous.modifiers===action.modifiers &&
+       ['deltaX','deltaY'].every(key=>previous[key]*action[key]>=0 && Math.abs(previous[key]+action[key])<=4000)) {
+      previous.deltaX+=action.deltaX;previous.deltaY+=action.deltaY;
+      return inputQueue;
+    }
     const message={documentId,sequence:++inputSequence,action,...point};
+    queuedWheel=wheel?message:null;
     // A timed out write has an unknown outcome: never replay it or let later input overtake it.
     inputQueue=inputQueue.then(async()=>{
+      if(queuedWheel===message)queuedWheel=null;
       if(stopped)return;
       const result=await json('/__linkdeck/input',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(message)});
       // The source consumes the sequence even when navigation invalidates an
       // operation before dispatch. This explicit ACK is safe to discard, not retry.
+      if(result.status==='stale-target' && (action.kind==='mousePressed'||action.kind==='mouseReleased') && message.documentId===documentId)
+        showSourceNotice('页面已更新，请重新点击。');
       if(result.status==='stale-document') {
         if(result.sequence!==message.sequence||typeof result.documentId!=='string'||!result.documentId)throw new Error('旧页面操作确认无效');
         if(result.documentId!==documentId)ready=false;
@@ -227,7 +258,7 @@ const runtime = String.raw`(() => {
     try{
       const result=await send({op:'clipboard',kind:'read'});
       if(!result||documentId!==originalDocument||stopped)return;
-      if(result.status){status.hidden=false;status.textContent=result.message||'页面已改变，请重新选择文字';return;}
+      if(result.status){showClipboardMessage(result.message||'页面已改变，请重新选择文字');return;}
       if(typeof result.text!=='string'||typeof result.selectionId!=='string'||typeof result.canCut!=='boolean')throw new Error('源选区响应无效');
       closeEditor();const ui=panel(cut?'剪切选中文字':'复制选中文字','clipboard-editor');editor=ui.dialog;
       const text=document.createElement('textarea');text.value=result.text;text.readOnly=true;text.setAttribute('aria-label','待复制文字');text.rows=5;ui.body.append(text);
@@ -246,8 +277,7 @@ const runtime = String.raw`(() => {
           const outcome=await send({op:'clipboard',kind:'cut',selectionId:result.selectionId});
           if(!outcome||outcome.status||outcome.changed!==true){ui.error.textContent=outcome?.message||'已复制，未确认源文字删除；请检查源页面。';return;}
         }
-        closeEditor();status.hidden=false;status.textContent=cut?'文字已复制并从源页面剪切':'文字已复制';
-        setTimeout(()=>{if(!stopped&&status.textContent===(cut?'文字已复制并从源页面剪切':'文字已复制'))status.hidden=true;},2000);
+        closeEditor();showClipboardMessage(cut?'文字已复制并从源页面剪切':'文字已复制');
       });
       ui.dialog.showModal();ui.save.focus();
     }catch(error){fail(error);}finally{clipboardBusy=false;}
@@ -371,49 +401,55 @@ const runtime = String.raw`(() => {
     });
     ui.dialog.showModal();
   }
+  if(typeof ResizeObserver!=='undefined')new ResizeObserver(resize).observe(tools);
   addEventListener('resize',resize);addEventListener('blur',()=>{clearTouch();if(documentId&&!stopped)send({op:'reset-input'});});
+  function applyChunk(chunk) {
+    if(!chunk||chunk.sequence!==after+1||!Number.isInteger(chunk.part)||!Number.isInteger(chunk.total)||chunk.total<1||chunk.total>1024||typeof chunk.data!=='string')throw new Error('页面更新不连续');
+    if(!assembly){if(chunk.part!==0)throw new Error('页面更新缺少开头');assembly={eventId:chunk.eventId,total:chunk.total,parts:[],size:0};}
+    if(assembly.eventId!==chunk.eventId||assembly.total!==chunk.total||chunk.part!==assembly.parts.length)throw new Error('页面更新缺少内容');
+    const bytes=Uint8Array.from(atob(chunk.data),c=>c.charCodeAt(0));assembly.size+=bytes.length;if(assembly.size>MAX_EVENT_BYTES)throw new Error('页面更新超过大小限制');assembly.parts.push(bytes);after=chunk.sequence;
+    if(assembly.parts.length===assembly.total) {
+      const joined=new Uint8Array(assembly.size);let offset=0;for(const bytes of assembly.parts){joined.set(bytes,offset);offset+=bytes.length;}
+      const event=sanitize(JSON.parse(decoder.decode(joined)));assembly=null;
+      if(event){
+        // Native showModal() focuses its replay frame even with rrweb focus
+        // events disabled. Restore only an already-focused trusted control.
+        const focused=document.activeElement;
+        topLayer.before(event,player.getMirror());
+        if(!topLayer.apply(event,player.getMirror())){
+          // Apply received events synchronously, independent of clock skew and
+          // background-tab rAF throttling. rrweb 2.4 buffers hover/selection even
+          // without virtual DOM; its Flush hook completes that same replay path.
+          event.timestamp=Date.now()-1000;player.addEvent(event);player.emitter.emit('flush');
+          if(event.type===2){ready=true;status.hidden=true;toolbarState();}
+        }
+        if(focused&&document.activeElement===player.iframe&&focused!==player.iframe)focused.focus({preventScroll:true});
+      }
+    }
+  }
   async function poll() {
     let lastNotice='';
     while(!stopped) {
       const compact=globalThis.matchMedia?.('(pointer: coarse)').matches && innerWidth<=1024;
-      const viewport=compact?'&width='+Math.max(160,Math.round(innerWidth))+'&height='+Math.max(120,Math.round(innerHeight-document.getElementById('clipboard-tools').getBoundingClientRect().height)):'';
-      const info=await json('/__linkdeck/poll?documentId='+encodeURIComponent(documentId)+'&after='+after+viewport);
+      const viewport=compact?'&width='+Math.max(160,Math.round(innerWidth))+'&height='+Math.max(120,availableHeight()):'';
+      const info=await json('/__linkdeck/poll?documentId='+encodeURIComponent(documentId)+'&after='+after+'&batch=1'+viewport);
       if(typeof info.documentId!=='string'||!info.documentId||!Number.isFinite(info.width)||!Number.isFinite(info.height)||info.width<0||info.height<0||(!info.pending&&(info.width<1||info.height<1)))throw new Error('本机网页信息无效');
       if(info.documentId!==documentId||(!player&&info.width>0&&info.height>0))reset(info);
       showSourceDialog(info.dialog);
       if(info.notice && info.notice.id!==lastNotice) {
         lastNotice=info.notice.id;
-        const toast=document.createElement('output');toast.className='source-notice';toast.setAttribute('role','status');
-        toast.textContent=info.notice.message;document.querySelector('.source-notice')?.remove();document.body.append(toast);
-        setTimeout(()=>toast.remove(),6000);
+        showSourceNotice(info.notice.message);
       }
       fileChooser(info.fileChooser);
       if(info.width<1||info.height<1){await sleep(50);continue;}
-      sourceUrl=info.url;sourceWidth=info.width;sourceHeight=info.height;resize();toolbarState();
+      sourceUrl=info.url;
+      if(sourceWidth!==info.width||sourceHeight!==info.height){sourceWidth=info.width;sourceHeight=info.height;resize();}
+      toolbarState();
       if(info.pending){await sleep(50);continue;}
-      const chunk=info.chunk;
-      if(!chunk||chunk.sequence!==after+1||!Number.isInteger(chunk.part)||!Number.isInteger(chunk.total)||chunk.total<1||chunk.total>1024||typeof chunk.data!=='string')throw new Error('页面更新不连续');
-      if(!assembly){if(chunk.part!==0)throw new Error('页面更新缺少开头');assembly={eventId:chunk.eventId,total:chunk.total,parts:[],size:0};}
-      if(assembly.eventId!==chunk.eventId||assembly.total!==chunk.total||chunk.part!==assembly.parts.length)throw new Error('页面更新缺少内容');
-      const bytes=Uint8Array.from(atob(chunk.data),c=>c.charCodeAt(0));assembly.size+=bytes.length;if(assembly.size>MAX_EVENT_BYTES)throw new Error('页面更新超过大小限制');assembly.parts.push(bytes);after=chunk.sequence;
-      if(assembly.parts.length===assembly.total) {
-        const joined=new Uint8Array(assembly.size);let offset=0;for(const bytes of assembly.parts){joined.set(bytes,offset);offset+=bytes.length;}
-        const event=sanitize(JSON.parse(decoder.decode(joined)));assembly=null;
-        if(event){
-          // Native showModal() focuses its replay frame even with rrweb focus
-          // events disabled. Restore only an already-focused trusted control.
-          const focused=document.activeElement;
-          topLayer.before(event,player.getMirror());
-          if(!topLayer.apply(event,player.getMirror())){
-            // Apply received events synchronously, independent of clock skew and
-            // background-tab rAF throttling. rrweb 2.4 buffers hover/selection even
-            // without virtual DOM; its Flush hook completes that same replay path.
-            event.timestamp=Date.now()-1000;player.addEvent(event);player.emitter.emit('flush');
-            if(event.type===2){ready=true;status.hidden=true;toolbarState();}
-          }
-          if(focused&&document.activeElement===player.iframe&&focused!==player.iframe)focused.focus({preventScroll:true});
-        }
-      }
+      // Older clients return a single chunk. Acknowledge only after applying the whole response in order.
+      const chunks=info.chunks ?? [info.chunk];
+      if(!Array.isArray(chunks)||!chunks.length||chunks.length>32)throw new Error('页面增量批次无效');
+      for(const chunk of chunks)applyChunk(chunk);
     }
   }
   async function surfaces() {
@@ -443,11 +479,14 @@ const runtime = String.raw`(() => {
 export function mirrorPage(control = '') {
   const origin = control ? new URL(control).origin : '';
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>本机网页</title><style>
-  *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#fff}#status{position:fixed;left:12px;right:12px;top:12px;z-index:3;padding:10px 14px;border-radius:8px;background:#e8f0fe;color:#1f1f1f;font:14px system-ui}#status[data-error]{background:#842e28;color:#fff}#mirror{width:100%;overflow:hidden;position:relative}#stage{position:relative;transform-origin:top left}.replayer-wrapper{position:relative}.replayer-wrapper>iframe{border:0;display:block}.replayer-mouse,.replayer-mouse-tail{display:none}#surfaces{position:absolute;inset:0;pointer-events:none;z-index:2}.surface{position:absolute;pointer-events:none;user-select:none}#interaction{position:absolute;inset:0;z-index:3;touch-action:none;user-select:none}#input{position:fixed;left:8px;bottom:8px;width:1px;height:1px;opacity:.01;font-size:16px;padding:0;border:0;resize:none}
+  *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#fff}body{display:flex;flex-direction:column;min-height:100dvh}#status{position:fixed;left:12px;right:12px;top:12px;z-index:3;padding:10px 14px;border-radius:8px;background:#e8f0fe;color:#1f1f1f;font:14px system-ui}#status[data-error]{background:#842e28;color:#fff}#mirror{width:100%;overflow:hidden;position:relative}#stage{position:relative;transform-origin:top left}.replayer-wrapper{position:relative}.replayer-wrapper>iframe{border:0;display:block}.replayer-mouse,.replayer-mouse-tail{display:none}#surfaces{position:absolute;inset:0;pointer-events:none;z-index:2}.surface{position:absolute;pointer-events:none;user-select:none}#interaction{position:absolute;inset:0;z-index:3;touch-action:none;user-select:none}#input{position:fixed;left:8px;bottom:8px;width:1px;height:1px;opacity:.01;font-size:16px;padding:0;border:0;resize:none}
   .native-dialog{max-width:min(440px,90vw);border:1px solid #d2d6dc;border-radius:12px;padding:20px;color:#202124;font:16px system-ui}.native-dialog::backdrop{background:#0005}.native-dialog h2{font-size:18px;margin:0 0 16px}.native-dialog input,.native-dialog select,.native-dialog textarea{width:100%;font:inherit;padding:8px}.native-buttons{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}.native-buttons button{font:inherit;padding:8px 14px}.native-error{font-size:14px;color:#842e28;overflow-wrap:anywhere}
-  #clipboard-tools{position:fixed;right:8px;bottom:8px;display:flex;gap:4px;z-index:4}#clipboard-tools button{font:12px system-ui;border:1px solid #d2d6dc;border-radius:16px;padding:6px 10px;background:#fff;color:#202124}
+  /* Budget the toolbar outside the mirrored viewport so feedback cannot intercept source clicks. */
+  #clipboard-tools{margin-top:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px;padding:4px max(4px,env(safe-area-inset-right)) max(4px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left));font:13px system-ui}
+  #clipboard-message,#audio-message{flex:1 1 12ch;min-width:0;overflow-wrap:anywhere}#clipboard-message:empty,#audio-message:empty{display:none}
+  #clipboard-tools button{font:12px system-ui;border:1px solid #d2d6dc;border-radius:16px;padding:6px 10px;background:#fff;color:#202124}
   #clipboard-tools button:hover,.native-buttons button:hover{background:#edf2fa}#clipboard-tools button[aria-pressed=true]{background:#d3e3fd;color:#0b57d0}#clipboard-tools button:focus-visible,.native-dialog :focus-visible{outline:2px solid #0b57d0}
-  @media (pointer:coarse) and (max-width:1024px){#clipboard-tools{position:relative;right:auto;bottom:auto;align-items:center;justify-content:flex-end;padding:0 max(4px,env(safe-area-inset-right)) env(safe-area-inset-bottom) 4px}#clipboard-tools button,.native-buttons button{min-height:44px}.native-dialog{max-height:90dvh;overflow:auto}#audio-message{flex:1;min-width:0;overflow-wrap:anywhere}}
+  @media (pointer:coarse) and (max-width:1024px){#clipboard-tools button,.native-buttons button{min-height:44px}.native-dialog{max-height:90dvh;overflow:auto}}
   .source-notice{position:fixed;z-index:5;bottom:1rem;left:1rem;max-width:90%;padding:.6em 1em;background:#303134;color:white;border-radius:6px;font:14px system-ui;pointer-events:none}
-  </style><script src="/__linkdeck/replay.js"></script></head><body data-control-origin="${origin}"><p id="status" role="status">正在连接本机网页…</p><main id="mirror"><div id="stage"><div id="surfaces"></div><div id="interaction" aria-label="操作本机网页"></div></div></main><aside id="clipboard-tools"><span id="audio-message" role="status"></span><button type="button" id="mirror-sound" aria-pressed="false">开启声音</button><button type="button" id="copy-selection">复制选区</button><button type="button" id="cut-selection">剪切选区</button></aside><textarea id="input" aria-label="远程网页输入" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea><script>${runtime}</script></body></html>`;
+  </style><script src="/__linkdeck/replay.js"></script></head><body data-control-origin="${origin}"><p id="status" role="status">正在连接本机网页…</p><main id="mirror"><div id="stage"><div id="surfaces"></div><div id="interaction" aria-label="操作本机网页"></div></div></main><aside id="clipboard-tools"><span id="clipboard-message" role="status"></span><span id="audio-message" role="status"></span><button type="button" id="mirror-sound" aria-pressed="false">开启声音</button><button type="button" id="copy-selection">复制选区</button><button type="button" id="cut-selection">剪切选区</button></aside><textarea id="input" aria-label="远程网页输入" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea><script>${runtime}</script></body></html>`;
 }

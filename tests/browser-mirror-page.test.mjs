@@ -34,10 +34,11 @@ function harness(responses, route, control = '') {
   }
   const listeners = new Map();
   Object.defineProperty(document.getElementById('mirror'),'clientWidth',{value:1000});
+  Object.defineProperty(document.getElementById('clipboard-tools'),'offsetHeight',{value:40});
   const context = vm.createContext({ document, window: {}, parent, innerWidth:1000, innerHeight:600, rrwebReplay: { Replayer }, fetch, URL, TextDecoder, Uint8Array, AbortController, Response, atob,
-    performance, setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; }, addEventListener: (name, fn) => listeners.set(name, fn) });
+    performance, clearTimeout: id => { if(timers[id-1]) timers[id-1].cancelled=true; }, setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; }, addEventListener: (name, fn) => listeners.set(name, fn) });
   vm.runInContext(runtime, context);
-  return { document, calls, events, players, listeners, parent, notifications, timer: delay => { const index = timers.findIndex(row => row.delay === delay); assert.notEqual(index, -1, 'expected timer '+delay); timers.splice(index, 1)[0].callback(); } };
+  return { document, calls, events, players, listeners, parent, notifications, timer: delay => { const index = timers.findIndex(row => !row.cancelled && row.delay === delay); assert.notEqual(index, -1, 'expected timer '+delay); timers[index].cancelled=true; timers[index].callback(); } };
 }
 const info = chunk => ({ documentId: 'doc', url: 'https://source.example/app', width: 800, height: 600, chunk });
 const chunk = (event, sequence = 1, overrides = {}) => ({ sequence, eventId: 'event', part: 0, total: 1, data: Buffer.from(JSON.stringify(event)).toString('base64'), ...overrides });
@@ -47,8 +48,24 @@ const snapshot = () => ({ type: 2, timestamp: Date.now(), data: { node: { type: 
 test('a tall source fits the viewer height even when the full source width fits',async()=>{
   const f=harness([{...info(chunk(snapshot())),width:800,height:1200}]);
   await tick();
-  assert.equal(f.document.getElementById('stage').style.transform,'scale(0.5)');
-  assert.equal(f.document.getElementById('mirror').style.height,'600px');
+  assert.equal(f.document.getElementById('stage').style.transform,'scale('+560/1200+')');
+  assert.equal(f.document.getElementById('mirror').style.height,'560px');
+});
+
+test('clipboard rejection stays in the toolbar and expires after the last attempt', async () => {
+  const h = harness([info(chunk(snapshot()))], url => {
+    if (url.endsWith('/input')) return Response.json({status:'clipboard-error',message:'密码框内容不能复制或剪切'});
+  });
+  await tick();
+  const message = h.document.querySelector('#clipboard-tools #clipboard-message');
+  for (const button of ['copy-selection', 'cut-selection']) {
+    h.document.getElementById(button).click();
+    await tick();
+    assert.match(message.textContent, /密码框/);
+    assert.equal(h.document.getElementById('status').hidden, true);
+  }
+  h.timer(3000);
+  assert.equal(message.textContent, '');
 });
 
 test('mirror runtime never seeds storage or enables script execution in replay', () => {
@@ -82,6 +99,14 @@ test('mirror reassembles UTF-8 events and strips executable recorded markup', as
   assert.match(nodes[1].attributes.style, /__linkdeck\/resource/);
   assert.equal(Object.keys(nodes[2].attributes).length, 0); assert.equal(Object.keys(nodes[3].attributes).length, 0);
   assert.equal(nodes[4].textContent, '中文内容');
+});
+
+test('batched replay applies consecutive chunks before acknowledging the batch', async () => {
+  const h = harness([{...info(), chunks:[chunk(snapshot()), chunk({type:4, data:{width:800,height:600}}, 2)]}]);
+  await tick();
+  assert.deepEqual(h.events.map(event => event.type), [2,4]);
+  const polls = h.calls.filter(row => row.url.includes('/poll?'));
+  assert.match(polls[1].url, /after=2&batch=1/);
 });
 
 test('missing event chunks fail visibly instead of applying partial DOM', async () => {

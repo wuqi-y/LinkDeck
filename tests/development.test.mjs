@@ -20,13 +20,13 @@ const offlineOptions = {
   optimizeDeps: { noDiscovery: true, exclude: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'] },
 };
 
-async function memoryRequest(handler, url) {
+async function memoryRequest(handler, url, headers = {}) {
   const chunks = [];
   // Use Node's actual HTTP request/response objects with an in-memory socket;
   // Vite's middleware, base rewriting, and filesystem guard run normally.
   const socket = new Duplex({ read() {}, write(chunk, _encoding, callback) { chunks.push(Buffer.from(chunk)); callback(); } });
   const request = new IncomingMessage(socket);
-  request.url = url; request.method = 'GET'; request.headers = { host: 'localhost:8787' };
+  request.url = url; request.method = 'GET'; request.headers = { host: 'localhost:8787', ...headers };
   request.httpVersion = '1.1'; request.httpVersionMajor = 1; request.httpVersionMinor = 1;
   const response = new ServerResponse(request);
   response.assignSocket(socket);
@@ -61,6 +61,13 @@ test('Web development transforms source with Fast Refresh and confines HMR and f
   const client = await vite.transformRequest('/@vite/client');
   assert.match(client.code, /\/workspace\/__hmr/);
   const handler = createHandler({ files: null, frontend });
+  assert.match(html, /href="\/workspace\/startup\.css"/);
+  const startup = await memoryRequest(handler, '/workspace/startup.css', { accept: 'text/css,*/*;q=0.1' });
+  assert.equal(startup.status, 200);
+  assert.match(startup.text, /text\/css/);
+  for (const rule of ['--workspace-css-ready', '#root:not([hidden])', '.ld-switcher', '#web-startup:not([hidden])']) {
+    assert.ok(startup.text.includes(rule), rule);
+  }
   for (const path of ['/workspace/main.tsx', '/workspace/@vite/client', '/workspace/@react-refresh']) {
     const response = await memoryRequest(handler, path);
     assert.equal(response.status, 200, response.text);

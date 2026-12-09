@@ -199,6 +199,11 @@ app.whenReady().then(async () => {
   const input = (action, nodeId) => mirror.execute({ op: 'input', siteId: 'site', documentId, sequence: ++inputSequence, action,
     ...(nodeId ? { nodeId, offsetX: 0.5, offsetY: 0.5 } : {}) });
   const mouse = kind => ({ op: 'mouse', kind, x: 0, y: 0, button: 'left', buttons: kind === 'mousePressed' ? 1 : 0, modifiers: 0, clickCount: 1, deltaX: 0, deltaY: 0 });
+  // Force the recorded button out of the source viewport while the viewer still has its node.
+  await evaluate("document.body.style.minHeight='300vh';window.scrollTo(0,innerHeight);document.querySelector('#write').getBoundingClientRect().bottom");
+  const skippedWheel = await input({...mouse('mouseWheel'), button:'none', clickCount:0, deltaY:50}, button);
+  assert.equal(skippedWheel.status, 'stale-target');
+  await evaluate("window.scrollTo(0,0);document.body.style.minHeight=''");
   await input(mouse('mousePressed'), button); await input(mouse('mouseReleased'), button);
   for (let n = 0; n < 100 && await evaluate('document.querySelector("#status").textContent') !== 'saved:1'; n++) await pause(20);
   assert.equal(await evaluate('localStorage.getItem("count")'), '1');

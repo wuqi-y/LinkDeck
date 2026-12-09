@@ -1,0 +1,21 @@
+@import './root.css';
+@import './devices/devices.css';
+
+/* The entry module checks this after the render-blocking sheet settles. */
+:root { --workspace-css-ready: 1; }
+#web-startup:not([hidden]) {
+  position: fixed; inset: 0; z-index: 999; display: grid; place-content: center; gap: 12px;
+  padding: 20px; background: #0b0e13; color: #e2e8f0; text-align: center; font: 15px/1.6 system-ui, sans-serif;
+}
+html[data-theme="light"] #web-startup { background: #eef2f6; color: #172033; }
+#web-startup p { margin: 0; }
+#web-startup a { color: inherit; text-decoration: underline; }
+#startup-progress:not([hidden]) ~ .startup-help { visibility: hidden; animation: show-startup-help 0s 5s forwards; }
+#web-startup .startup-spinner {
+  display: block; margin: 0 auto 12px; width: 20px; height: 20px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  animation: spin-startup 0.9s linear infinite;
+}
+@keyframes spin-startup { to { transform: rotate(360deg); } }
+@keyframes show-startup-help { to { visibility: visible; } }
+@media (prefers-reduced-motion: reduce) { #web-startup .startup-spinner { animation: none; } }

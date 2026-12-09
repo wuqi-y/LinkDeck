@@ -63,6 +63,21 @@ test('mirror chunks are UTF-8 bounded, replayed until acknowledged and never ski
   r.value.execute('close'); assert.equal(r.stopped(), true);
 });
 
+test('batch polling drains a burst in order, bounds bytes and repeats unacknowledged chunks', () => {
+  const r = runtime();
+  for (let i = 0; i < 60; i++) r.emit({ type: 3, data: { source: 3, y: i } });
+  const poll = after => r.value.execute('poll', { after, batch: true });
+  const first = poll(0).chunks;
+  assert.equal(first.length, 32);
+  assert.deepEqual(poll(0).chunks, first);
+  const second = poll(32).chunks;
+  assert.deepEqual(Array.from([...first, ...second], row => row.sequence), Array.from({length:61}, (_, i) => i + 1));
+  assert.equal(poll(61).pending, true);
+  r.emit({ type: 3, data: { text: 'x'.repeat(100000) } });
+  assert.equal(poll(61).chunks.length, 2);
+  r.value.execute('close');
+});
+
 function fixture() {
   const calls = [], runtimes = new Map();
   let mirror, document = 1, currentEpoch = 'epoch1', url = 'https://source.test/app', intercept;
@@ -193,6 +208,20 @@ test('source mouse resolves node position and never trusts viewer coordinates', 
   await f.mirror.execute({ op: 'input', siteId: 'site1', documentId: opened.documentId, sequence: 1, nodeId: 7, offsetX: 0.25, offsetY: 0.5,
     action: { op: 'mouse', kind: 'mouseMoved', x: 500, y: 500, button: 'none', buttons: 0, modifiers: 0, clickCount: 0, deltaX: 0, deltaY: 0 } });
   const event = f.calls.find(c => c.method === 'Input.dispatchMouseEvent'); assert.equal(event.params.x, 45); assert.equal(event.params.y, 50);
+});
+
+test('targets removed or scrolled out of view skip the input without interrupting later input', async t => {
+  const f = fixture(); t.after(() => f.mirror.clear()); const opened = await f.open();
+  const { nodes } = f.runtimes.get('runtime1');
+  const send = (sequence, action) => f.mirror.execute({op:'input', siteId:'site1', documentId:opened.documentId, nodeId:7, offsetX:0.5, offsetY:0.5, sequence, action});
+  const wheel = {op:'mouse', kind:'mouseWheel', x:10, y:20, button:'none', buttons:0, clickCount:0, modifiers:0, deltaX:0, deltaY:40};
+  for (const [i, top] of [undefined, -50, 600].entries()) {
+    if (top !== undefined) nodes.set(7, {nodeType:1,isConnected:true,ownerDocument:{defaultView:null},getBoundingClientRect:()=>({left:0,top,width:20,height:20})});
+    assert.deepEqual(await send(i+1, wheel), {status:'stale-target', sequence:i+1, documentId:opened.documentId});
+  }
+  assert.equal(f.calls.some(row => row.method === 'Input.dispatchMouseEvent'), false);
+  await send(4, {op:'text',text:'ok'});
+  assert.equal(f.calls.at(-1).method, 'Input.insertText');
 });
 
 test('a closed or revoked source cannot execute queued inputs', async t => {
