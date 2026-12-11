@@ -9,8 +9,8 @@ import type {
   CodexMcpServerStatus, CodexMessage, CodexModelInfo, CodexModelsResponse, CodexQueuedMessage,
   CodexRequest, CodexStatusReport, CodexTokenUsage,
 } from '../../shared/codex.ts';
-import { type CodexRpc, type RpcFactory, type RpcId } from './rpc.ts';
-import { AppBridgeRpc } from './app-rpc.ts';
+import { type CodexRpc, type RpcEvents, type RpcFactory, type RpcId } from './rpc.ts';
+import { desktopTransport } from './app-rpc.ts';
 import { codexProjectForCwd, type CodexProject, type CodexThread } from './store.ts';
 import { sameCodexPath as samePath } from './paths.ts';
 import { appPermissionOverrides } from './permissions.ts';
@@ -229,8 +229,10 @@ export function mergeUserInputRows(messages: CodexMessage[], extra: CodexMessage
 }
 
 export class CodexControl {
-  private rpc: CodexRpc;
+  private rpc!: CodexRpc;
+  private events: RpcEvents;
   private available = false;
+  private unsupportedBridge = false;
   private failed = false;
   private closed = false;
   private projects: CodexProject[] = [];
@@ -255,9 +257,9 @@ export class CodexControl {
   detail = 'Codex app-server 正在连接';
 
   constructor(private home: string, private ids: string[], private changed: () => void,
-    factory: RpcFactory = events => new AppBridgeRpc(events), private onStatus?: (threadId: string, status: string) => void,
+    private factory: RpcFactory | undefined = undefined, private onStatus?: (threadId: string, status: string) => void,
     private released = new Set<string>(), private created = new Set<string>()) {
-    this.rpc = factory({
+    this.events = {
       notification: (method, params) => { if (!this.closed && !this.failed) this.notification(method, params); },
       request: (wireId, method, params) => { if (!this.closed && !this.failed) void this.serverRequest(wireId, method, params); },
       disconnected: error => {
@@ -270,12 +272,18 @@ export class CodexControl {
         this.detail = `Codex 写入已断开：${error.message}；将自动重连`;
         this.changed();
       },
-    });
+    };
   }
   get ready() { return this.available && !this.closed; }
+  get health() {
+    if (this.unsupportedBridge) return 'incompatible';
+    return this.ready ? 'writable' : 'recovering';
+  }
   async start() {
     if (this.closed) return;
     try {
+      this.rpc = this.factory ? this.factory(this.events) : await desktopTransport(this.home, this.events);
+      if (this.closed) { this.rpc.close(); return; }
       const result = await this.rpc.connect();
       const serverHome = requireString(result.codexHome, 'app-server Codex Home', 8192);
       if (!isAbsolute(serverHome) || !samePath(await realpath(serverHome), await realpath(this.home))) throw new Error('app-server 的 Codex Home 与本机共享历史不一致');
@@ -284,8 +292,14 @@ export class CodexControl {
       this.detail = 'Codex 本机连接已验证 · 支持查看、继续会话、停止与审批';
     } catch (error) {
       if (this.closed) return;
-      this.rpc.close();
-      this.detail = `Codex 续聊不可用：${errorMessage(error)}；将自动重试 App 直连`;
+      this.rpc?.close();
+      const reason = errorMessage(error);
+      // Electron explicitly rejects this message on newer builds. Retrying the same
+      // handshake cannot restore writes; a manual reconnect can probe a changed App.
+      this.unsupportedBridge = /["']mcp-request["'] is not implemented in Electron\b/i.test(reason);
+      this.detail = this.unsupportedBridge
+        ? process.platform === 'darwin' ? '此版本已停用旧消息接口。请在 Codex 设置中点击「重启并连接新版 Codex」，完成后保存并重连。' : '此版本已停用旧消息接口，当前 Windows 连接仅可查看共享历史与文件。'
+        : `Codex 续聊不可用：${reason}；将自动重试 App 直连`;
     }
   }
   private assertReady() { if (!this.ready) throw new Error(this.detail); }
@@ -857,6 +871,10 @@ export class CodexControl {
   private async serverRequest(wireId: RpcId, method: string, params: Record<string, unknown>) {
     if ([...this.requests.values()].some(r => r.wireId === wireId) || this.incoming.has(wireId)) return;
     const threadId = display(params.threadId);
+    // The shared backend fans requests out to local clients. Only the desktop
+    // handles its dynamic tools and approvals outside our joined project threads.
+    if (!this.threads.has(threadId) || !(this.joined.has(threadId) || this.joining.has(threadId))
+      || !['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/tool/requestUserInput'].includes(method)) return;
     const token = Symbol();
     this.incoming.set(wireId, { threadId, token });
     try {
@@ -884,7 +902,7 @@ export class CodexControl {
           question: requireString(q.question, '问题', 8000),
           options: q.options == null ? [] : list(q.options).map(o => ({ label: requireString(o.label, '选项', 2000), description: display(o.description) })), secret: q.isSecret === true }));
         if (!view.questions.length || view.questions.length > 20 || new Set(view.questions.map(q => q.id)).size !== view.questions.length) throw new Error('问题数量或 ID 无效');
-      } else throw new Error(`尚不支持 ${method}，请在本机处理`);
+      }
       // Never show truncated permission details next to an Accept button.
       const pendingBytes = [...this.requests.values()].reduce((size, request) => size + Buffer.byteLength(JSON.stringify(request.view)), 0);
       if (Buffer.byteLength(JSON.stringify(view)) + pendingBytes > 128 * 1024) throw new Error('审批内容过大，请在本机处理');
@@ -900,7 +918,7 @@ export class CodexControl {
       }
     } catch (error) {
       if (this.threads.has(threadId)) this.notices.set(threadId, errorMessage(error));
-      if (this.ready && this.incoming.get(wireId)?.token === token) this.rpc.reject(wireId, errorMessage(error));
+      // Keep the desktop's prompt actionable if we cannot present it locally.
     } finally { if (this.incoming.get(wireId)?.token === token) this.incoming.delete(wireId); }
   }
   async respond(threadId: string, args: Record<string, unknown>) {
@@ -919,7 +937,9 @@ export class CodexControl {
     } else {
       result = { answers: inputAnswers(request.view, args.answers) };
     }
-    await this.rpc.respond(request.wireId, result); this.requests.delete(request.view.id);
+    // Claim before writing the frame: concurrent clicks can finish the turn check together.
+    this.requests.delete(request.view.id);
+    await this.rpc.respond(request.wireId, result);
     if (request.view.kind === 'input') {
       const answerMap = args.skip === true ? undefined : object(object(result).answers);
       this.completeUserInput(threadId, request, answerMap);
@@ -994,6 +1014,6 @@ export class CodexControl {
     this.detail = 'Codex 写入已断开';
     this.closed = true; this.available = false; this.requests.clear(); this.asyncQuestions.clear(); this.incoming.clear();
     this.live.clear(); this.userInputs.clear(); this.reasoningParts.clear(); this.tokenUsage.clear(); this.turnDiffs.clear();
-    this.modelsCache = undefined; this.collabCache = undefined; this.threadModes.clear(); this.rpc.close();
+    this.modelsCache = undefined; this.collabCache = undefined; this.threadModes.clear(); this.rpc?.close();
   }
 }

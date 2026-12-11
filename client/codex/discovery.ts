@@ -4,6 +4,7 @@ import { join, win32 } from 'node:path';
 import type WebSocket from 'ws';
 import { localCodexUrl } from '../../shared/codex.ts';
 import { AppServerRpc, type RpcEvents } from './rpc.ts';
+import { errorCode } from '../../shared/errors.ts';
 import { codexSocketPath, openCodexSocket } from './socket.ts';
 import { codexHome } from './store.ts';
 
@@ -91,23 +92,50 @@ export function codexServerPid(diagnostics: Record<string, unknown>): number {
 
 export class DesktopRpc extends AppServerRpc {
   private processes: () => Promise<string>;
+  private expectedPid?: number;
+  private verifyPeer?: () => Promise<boolean>;
+  private monitor?: ReturnType<typeof setTimeout>;
   constructor(endpoint: string, home: string, events: RpcEvents, options: {
-    processes?: () => Promise<string>; makeSocket?: (url: string) => WebSocket | Promise<WebSocket>;
+    processes?: () => Promise<string>; makeSocket?: (url: string) => WebSocket | Promise<WebSocket>; expectedPid?: number;
+    verifyPeer?: () => Promise<boolean>;
   } = {}) {
     super(endpoint || 'unix://', events, 30_000, options.makeSocket || (url => openCodexSocket(url, home)));
     this.processes = options.processes || (() => processTable());
+    this.expectedPid = options.expectedPid;
+    this.verifyPeer = options.verifyPeer;
   }
   override async connect() {
     try {
       const initialized = await super.connect();
       const diagnostics = await this.request('server/diagnostics', {});
       const pid = codexServerPid(diagnostics);
+      if (this.expectedPid !== undefined) {
+        if (pid !== this.expectedPid) throw new Error('桌面连接的 Codex 后台已更换，请重新连接');
+        this.watchPeer();
+        return initialized;
+      }
       const desktop = desktopServerPids(await this.processes());
       if (desktop.some(id => id !== pid)) {
         throw new Error('桌面 App 仍在使用独立进程，尚未接入共享服务；请按 Codex 接入说明切换桌面后重连。历史仍可查看');
       }
       return initialized;
     } catch (error) { this.close(); throw error; }
+  }
+  private watchPeer() {
+    const verify = this.verifyPeer;
+    if (this.failure || !verify) return;
+    // A shared daemon can outlive its desktop. Revoke this connection on peer loss.
+    this.monitor = setTimeout(async () => {
+      try {
+        if (!await verify()) throw new Error('桌面已断开共享后台');
+        this.watchPeer();
+      } catch (error) { this.fail(error as Error); }
+    }, 4000);
+    this.monitor.unref();
+  }
+  protected override stopTransport() {
+    clearTimeout(this.monitor);
+    super.stopTransport();
   }
 }
 
@@ -128,6 +156,42 @@ export function unixSocketRecords(output: string) {
   }
   if (record) records.push(record);
   return records;
+}
+
+/** macOS identifies the peer of a connected Unix socket by kernel address.
+ * A listener alone does not establish that the desktop is using this server. */
+export async function connectedDesktopService(home: string, endpoint = 'unix://', run = runCommand, mainPids?: number[]) {
+  if (process.platform !== 'darwin') return;
+  let service;
+  try { service = await inspectSharedService(endpoint, home, { run }); }
+  catch (error) {
+    if (errorCode(error) === 'ENOENT') return;
+    throw error;
+  }
+  const processes = parseProcessTable(await processTable(run));
+  const clients = new Map<number, number>();
+  for (const [pid, { command }] of processes) {
+    if (!appExecutable(command) || (mainPids && !mainPids.includes(pid))) continue;
+    clients.set(pid, pid);
+    const framework = command.slice(0, command.lastIndexOf('/MacOS/')) + '/Frameworks/';
+    // Only accept helpers from this installation descended from its main process.
+    const children = [pid];
+    for (const parent of children) {
+      for (const [child, p] of processes) {
+        if (p.parent !== parent || clients.has(child) || !p.command.startsWith(framework)) continue;
+        clients.set(child, pid);
+        children.push(child);
+      }
+    }
+  }
+  if (!clients.size) return;
+  const list = await run('/usr/sbin/lsof', ['-nP', '-a', '-U', '-p', [service.pid, ...clients.keys()].join(','), '-F', 'pftdn']);
+  const records = unixSocketRecords(list.stdout);
+  const peers = new Set(records.filter(r => r.pid === service.pid && r.type === 'unix'
+    && r.name === service.socketPath && /^0x[\da-f]+$/i.test(r.device)).map(r => '->' + r.device));
+  const apps = new Set(records.filter(r => clients.has(r.pid) && r.type === 'unix' && peers.has(r.name)).map(r => clients.get(r.pid)!));
+  if (apps.size > 1) throw new Error('多个桌面实例正在使用同一后台，请先关闭多余实例');
+  for (const desktopPid of apps) return { ...service, desktopPid };
 }
 
 /** initialize mutates process-wide identity in the current daemon. Status

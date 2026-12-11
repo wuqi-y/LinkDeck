@@ -7,7 +7,7 @@ function fixture(overrides = {}) {
   const calls = [];
   let phase = 'running', exits = 0;
   const options = {
-    platform: 'darwin', locate: async () => application, pause: async () => {},
+    platform: 'darwin', locate: async () => application, pause: async () => {}, peer: async () => undefined,
     probe: async () => { if (phase !== 'opened') throw Object.assign(new Error('not enabled'), { code: 'ENOENT' }); return { pid: 200, port: 4999 }; },
     run: async (file, args) => {
       calls.push({ file, args });
@@ -30,6 +30,24 @@ test('App direct mode restarts once with loopback debugging and its own runtime'
 test('an already verified App is reused without restarting', async () => {
   const f = fixture({ probe: async () => ({ pid: 100, port: 4999 }) });
   assert.equal((await f.controller.connect()).status, 'enabled');
+  assert.ok(f.calls.every(call => call.file === '/bin/ps'));
+});
+test('a new desktop with an old debug port is restarted onto the verified backend only once', async () => {
+  const service = { pid: 42, socketPath: '/private/tmp/test.sock' };
+  const f = fixture({
+    prepare: async () => service, probe: async () => ({ pid: 100, port: 4999 }),
+    peer: async pids => pids.includes(200) ? { ...service, desktopPid: 200 } : undefined,
+  });
+  assert.equal((await f.controller.connect(undefined, true)).status, 'enabled');
+  assert.equal((await f.controller.connect(undefined, true)).status, 'enabled');
+  const launches = f.calls.filter(call => call.file === '/usr/bin/open');
+  assert.equal(launches.length, 1);
+  assert.ok(launches[0].args.includes('CODEX_APP_SERVER_WS_URL=ws+unix://localhost/private/tmp/test.sock:/rpc'));
+  assert.ok(!launches[0].args.includes('--remote-debugging-port=0'));
+});
+test('shared setup failure leaves the running desktop open', async () => {
+  const f = fixture({ prepare: async () => { throw new Error('socket unavailable'); } });
+  await assert.rejects(f.controller.connect(undefined, true), /重启前检查失败.*socket unavailable/);
   assert.ok(f.calls.every(call => call.file === '/bin/ps'));
 });
 test('unsafe debugging endpoints fail preflight without closing the App', async () => {

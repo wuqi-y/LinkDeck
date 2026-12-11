@@ -61,7 +61,7 @@ export class CodexHost implements AgentHost {
   async poll() {
     clearTimeout(this.timer);
     await this.withCatalog(async () => {
-      if (this.createControl && !this.control?.ready && Date.now() >= this.retryAt) {
+      if (this.createControl && (!this.control || this.control.health === 'recovering') && Date.now() >= this.retryAt) {
         this.control?.close();
         this.control = this.createControl();
         await this.control.start();
@@ -126,7 +126,7 @@ export class CodexHost implements AgentHost {
       this.items = new Map(items.map(item => [item.id, item]));
       const detail = this.control?.detail || CODEX_READ_ONLY;
       this.publish({ type: 'agent-catalog', items, detail: detail.slice(0, 800) });
-      this.status(detail, [], this.control ? this.control.ready ? 'writable' : 'recovering' : 'readable');
+      this.status(detail, [], this.control?.health ?? 'readable');
     } catch (error) {
       if (this.closed) return;
       this.items.clear();

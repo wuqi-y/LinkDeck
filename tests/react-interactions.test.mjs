@@ -431,6 +431,32 @@ test('Windows Codex settings offer reconnect when the App port is ready after a 
   assert.equal(label.textContent, 'App 已接入');
 });
 
+test('macOS can switch an incompatible running desktop, save and reconnect without relaunching twice', async t => {
+  const dom = await reactDom(t);
+  const ok = value => Promise.resolve({ ok: true, value });
+  let restarts = 0, reconnects = 0;
+  const host = { deviceId: 'mac', relay: 'online', bridge: 'offline', sessions: [], pluginReports: [],
+    agents: { codex: { health: 'incompatible', detail: '旧接口已停用' } },
+    config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: ['p'], codexRemoteEnabled: true, codexWriteEnabled: true } };
+  const mode = { status: 'enabled', detail: '入口已验证' };
+  const client = createDesktop({ platform: 'darwin', getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]),
+    codexProjects: () => ok([{ id: 'p', name: 'Project' }]), sessionsEnabled: () => ok(false), onState: () => () => {},
+    codexSharedMode: () => ok(mode), connectCodexBackend: () => { restarts++; return ok(mode); },
+    connect: () => { reconnects++; return ok({ ...host, agents: { codex: { health: 'writable', detail: '连接已验证' } } }); },
+  });
+  await dom.render(routed(createElement(DesktopPage, { client })));
+  await dom.click('#tab-agent');
+  await dom.click('#select-agent-codex');
+  const button = dom.document.getElementById('codex-connect-backend');
+  assert.equal(button.textContent, '重启并连接新版 Codex');
+  await dom.click('#codex-connect-backend');
+  assert.equal(button.textContent, '保存并重连');
+  await dom.click('#codex-connect-backend');
+  assert.equal(restarts, 1);
+  assert.equal(reconnects, 1);
+  assert.equal(button.disabled, true);
+});
+
 test('React Router switches all Web surfaces and releases inactive connections and styles', async t => {
   const html = await readFile(new URL('../frontend/index.html', import.meta.url), 'utf8');
   const dom = await reactDom(t, 1280, html); const originalSocket = globalThis.WebSocket;

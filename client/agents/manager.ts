@@ -1,7 +1,7 @@
 import { agentCatalog, errorMessage, providerId } from '../../shared/agents.ts';
 import type { AgentHost, AgentEvent, AgentCall } from '../../shared/agents.ts';
 
-export type AgentHealth = 'readable' | 'writable' | 'recovering';
+export type AgentHealth = 'readable' | 'writable' | 'recovering' | 'incompatible';
 export type AgentStatus = (detail: string, reports?: unknown[], health?: AgentHealth) => void;
 
 export interface AgentDefinition<Config = unknown> {

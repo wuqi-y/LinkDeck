@@ -1,6 +1,16 @@
-# Codex App 直连（2026-12-04）
+# Codex App 直连
 
-## 当前方案
+## 新版桌面（2026-12-11）
+
+macOS 的 ChatGPT 26.1209.21633 会在旧接口的首次配置读取时返回 `"mcp-request" is not implemented in Electron`。遇到这个错误，在 LinkDeck Client 的 Codex 设置中点击 **重启并连接新版 Codex**。请先等本机任务完成。后台连接验证通过后点击 **保存并重连**。
+
+Client 使用桌面自带的 CLI 启动本机 daemon，或复用已运行的服务。桌面与 Client 通过仅当前用户可访问的 Unix socket 连接。Client 核对桌面进程的实际连接、后台进程 ID 和 Codex Home。状态读取只检查文件与进程。桌面断开后，Client 会撤销远程写入能力。共享连接使用 LinkDeck 自己的协议身份，模型网关仍执行其客户端准入策略。
+
+在临时 Codex Home 和隔离桌面实例中，使用本机模拟模型验证了中文项目中新建、同一会话重连和续聊、审批取消、重复提交失效以及退出桌面后撤销写入。线上模型网关和 Windows 新版尚待验证。Windows 旧版继续使用下述消息桥。
+
+在已安装 LinkDeck 开发依赖的 Windows 测试机上，从仓库根目录运行 `node --import=tsx scripts/probe-codex-proxy.mjs`。脚本查找桌面自带的 CLI，也可在命令末尾指定该 CLI 的绝对路径。它在临时目录启动独立后台，经官方 `app-server proxy` 连接两次，核对后台 PID、Codex Home 和项目归属，结束后清理临时目录。输出的 `sameBackend` 和 `projectReadAfterReconnect` 反映 CLI 代理能力。桌面接入、流式回复和审批还需在 Windows 桌面实例中单独验证。
+
+## 旧版桌面消息桥（2026-12-04）
 
 默认使用 `app://`：Client 通过本机调试连接，在正在运行的 ChatGPT/Codex App 主窗口注入固定消息桥，调用 App 已有的 `electronBridge.sendMessageFromView`。新建、续聊、停止、排队及审批经过 App 自己的后台连接；回复通过 App 事件返回 Client。
 
@@ -14,7 +24,7 @@ Web → 已鉴权 Relay → CodexHost / CodexControl
 
 这次调整针对旧方案中第二个客户端初始化影响共享进程身份的问题。它不能保证模型服务永远不返回 403；若在 App 内手动发送也失败，应保留错误并联系模型服务方。
 
-## 使用步骤
+### 旧版使用步骤
 
 1. 等当前 App 任务结束，在 Client → Agent → 共享 Codex 项目点击 **启用 App 直连**。Windows 会先请求关窗，如果 App 仍在托盘运行，Client 会结束已确认的 App 进程及其私有后台，确认退出后自动重开。
 2. 确认本机入口已验证。验证通过后标记需要保存并重连，保留项目选择及原写权限。
@@ -25,7 +35,7 @@ Client 固定使用 App 直连（`app://`），不提供连接方式配置。旧
 
 「允许远程访问 Codex」开关立即作用于已保存项目，无需重启 App。关闭撤销全部 Codex 远程入口和监听，本地已开始的任务继续。项目和写权限的修改仍需保存；草稿不会被开关顺带保存。
 
-## 本机接入边界
+### 旧版本机接入边界
 
 macOS 适配 `/Applications/ChatGPT.app` 或 `~/Applications/ChatGPT.app`。Windows 依次检查运行中的 App 进程、`%LOCALAPPDATA%\Programs\Codex` 等常见用户安装目录，以及当前用户的 Microsoft Store 安装记录，无需配置环境变量。Store 版从包清单读取主程序和应用执行别名，重启时通过别名保留包身份。启动入口缺失时，Client 会在退出 App 前报错。两个平台都依赖当前安装版本的私有 App 消息桥。启用按钮仅为本次启动传入以下参数。
 
@@ -40,7 +50,7 @@ App 完全退出后普通启动可能不带调试参数，需要再次启用。�
 
 实际连接从 App 返回的 user 配置层核对 Codex Home，并核对后台 PID 确实属于同一 App。配置内容在 App 窗口内过滤，仅传回配置层位置。遇到仍连接外部共享后台的 App 时拒绝写入，防止沿用旧身份。
 
-## 会话、权限与故障处理
+### 旧版会话、权限与故障处理
 
 - 本机项目选择、会话归属、cwd、归档、projectless、设备/Provider 隔离及网页独占写租约仍由原有 CodexHost / CodexControl 校验。Web 不能指定本机调试端口、注入代码、cwd、sandbox 或任意 RPC。
 - App 桥只接受固定方法列表。输入通过 JSON 序列化传递；不拼接用户脚本、不使用剪贴板或模拟键盘。
@@ -51,7 +61,7 @@ App 完全退出后普通启动可能不带调试参数，需要再次启用。�
 - 新建成功、首条消息失败仍返回会话 ID 和错误，保留草稿，避免重试时创建重复会话。
 - 历史范围仍是本机 Codex 用户目录中的已共享 App 项目，不是 ChatGPT 云聊天，也不代表云账户级隔离。
 
-## 验证状态
+### 旧版验证记录
 
 已按本机安装包确认 App 消息入口、请求/响应结构和事件格式；新增测试执行实际注入脚本及模拟 CDP / App 消息往返，覆盖不初始化第二客户端、超时不重放、监听清理、端口归属、配置过滤、队列与重启流程。另运行类型检查、lint 和相关既有回归。
 

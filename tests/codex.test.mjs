@@ -54,6 +54,32 @@ async function appCatalog(f) {
   } };
 }
 
+test('an unsupported desktop handshake keeps shared history readable and only transient failures retry', async t => {
+  const f = await fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [error, health, attempts] of [
+    ['Error invoking remote method: "mcp-request" is not implemented in Electron.', 'incompatible', 1],
+    ['App 调试端口未监听', 'recovering', 2],
+  ]) {
+    let calls = 0;
+    const events = [], statuses = [];
+    const host = new CodexHost([f.id], e => events.push(e), (...args) => statuses.push(args), f.home,
+      { codexWriteEnabled: true }, () => ({
+        async connect() { calls++; throw new Error(error); },
+        close() {},
+      }));
+    t.after(() => host.close());
+    await host.start();
+    now += 60_000;
+    await host.poll();
+    assert.equal(calls, attempts);
+    assert.equal(statuses.at(-1)[2], health);
+    assert.deepEqual(events.at(-1).items.find(item => item.id === a).operations, ['history', 'file']);
+    host.close();
+  }
+});
+
 test('App catalog preserves visible shared-daemon user chats across adapter reconnects', async t => {
   const f = await fixture(t), catalog = await appCatalog(f);
   f.change('UPDATE threads SET originator = ? WHERE id = ?', 'shared-daemon-client', a);

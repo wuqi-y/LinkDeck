@@ -354,7 +354,7 @@ async function bootstrap() {
     const target = window?.webContents;
     return codexSharedMode.connect(detail => {
       if (target && !target.isDestroyed()) target.send('client:codex-setup-progress', detail);
-    });
+    }, connection.state.agents.codex?.health === 'incompatible');
   });
   handle<unknown>('client:set-codex-remote-enabled', async enabled => {
     if (typeof enabled !== 'boolean') throw new Error('Codex 远程访问开关格式无效');

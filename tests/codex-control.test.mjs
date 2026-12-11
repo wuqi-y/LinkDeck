@@ -336,10 +336,9 @@ test('approvals are scoped, explicit, single use, and resolved notifications inv
   f.events.notification('serverRequest/resolved', { threadId: a, requestId: 91 });
   assert.equal((await f.control.activity(a)).requests.length, 0);
   f.events.request(92, 'item/tool/call', { ...params, tool: 'unknown' });
-  await eventually(() => f.rejected.length);
-  assert.match(f.rejected[0].message, /尚不支持/);
   f.events.request(93, 'item/commandExecution/requestApproval', { ...params, threadId: b });
-  await eventually(() => f.rejected.length === 2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.rejected, []);
   assert.equal(f.responses.length, 1);
 });
 

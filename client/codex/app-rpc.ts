@@ -4,6 +4,22 @@ import { object } from '../../shared/agents.ts';
 import { JsonRpc, type RpcEvents } from './rpc.ts';
 import { rendererBridgeExpression } from './app-renderer.ts';
 import { openAppRenderer, verifyAppRuntime } from './app-discovery.ts';
+import { connectedDesktopService, DesktopRpc } from './discovery.ts';
+
+/** Select once per connection. A failed write never switches transports. */
+export async function desktopTransport(home: string, events: RpcEvents) {
+  const service = await connectedDesktopService(home);
+  if (service) {
+    return new DesktopRpc('unix://' + service.socketPath, home, events, {
+      expectedPid: service.pid,
+      verifyPeer: async () => {
+        const peer = await connectedDesktopService(home, 'unix://', undefined, [service.desktopPid]);
+        return peer?.pid === service.pid && peer.socketPath === service.socketPath;
+      },
+    });
+  }
+  return new AppBridgeRpc(events);
+}
 
 export interface AppRenderer {
   evaluate(expression: string): Promise<unknown>;

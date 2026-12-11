@@ -135,16 +135,18 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const codexWriteWanted = Boolean(s.codexWriteEnabled || host?.config.codexWriteEnabled);
   const codexRelevant = Boolean(remoteEnabled && (s.selected.codex.length > 0 || (host?.config.codexProjectIds?.length ?? 0) > 0 || codexWriteWanted));
   const codexBridgeBroken = host?.agents.codex?.health === 'recovering';
+  const codexIncompatible = online && codexAuthorized && !s.codexReconnectRequired && host?.agents.codex?.health === 'incompatible';
   const codexNeedsReconnect = Boolean(remoteEnabled && mode?.status === 'enabled' && s.codexReconnectRequired);
   const codexRecovering = online && codexBridgeBroken && mode?.status === 'enabled';
   const windowsCodexNeedsReconnect = win && (codexNeedsReconnect || codexRecovering);
+  const reconnectAction = codexNeedsReconnect || windowsCodexNeedsReconnect;
   const codexDirectReady = Boolean(mode?.status === 'enabled' && !s.codexReconnectRequired && host?.agents.codex?.health === 'writable');
   const codexWritePending = Boolean(online && codexAuthorized && !codexDirectReady && !s.codexModeReading && mode);
   useEffect(() => {
     if (codexBridgeBroken !== prevCodexBroken.current) void client.readCodexSharedMode();
     prevCodexBroken.current = codexBridgeBroken;
   }, [codexBridgeBroken, client]);
-  const modeLabel = switching ? '正在接入…' : s.codexModeReading || !mode ? '检测中…' : codexRecovering ? '自动重连中' : windowsCodexNeedsReconnect ? 'App 待重连'
+  const modeLabel = switching ? '正在接入…' : s.codexModeReading || !mode ? '检测中…' : codexIncompatible ? '直连接口不兼容' : codexRecovering ? '自动重连中' : windowsCodexNeedsReconnect ? 'App 待重连'
     : ({ enabled: 'App 已接入', disabled: 'App 直连未启用', stopped: 'App 未运行', unknown: '状态未知' } as const)[mode.status];
   const modeError = Boolean(s.codexModeError || mode?.status === 'unknown');
   const remoteStatus = s.codexRemoteError || (s.codexRemoteSaving ? '正在保存并应用远程授权…' : !host ? '正在读取已保存的远程授权…'
@@ -154,7 +156,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     : codexAuthorized ? '已授权远程查看、新建和续聊；后台连接状态见下方。' : '已授权远程查看；新建和续聊尚未授权。');
   const agyWriteReady = Boolean(online && s.sessions && host?.agents.agy?.health === 'writable');
   const agyRecovering = online && host?.agents.agy?.health === 'recovering';
-  const agentPill: [string, string] = agyRecovering ? ['Antigravity 正在恢复', 'warning'] : codexRecovering ? ['Codex 正在恢复', 'warning'] : codexWritePending ? [codexNeedsReconnect ? 'Codex 待重连' : 'Codex 待直连', 'warning']
+  const agentPill: [string, string] = agyRecovering ? ['Antigravity 正在恢复', 'warning'] : codexIncompatible ? ['Codex 仅查看', 'warning'] : codexRecovering ? ['Codex 正在恢复', 'warning'] : codexWritePending ? [codexNeedsReconnect ? 'Codex 待重连' : 'Codex 待直连', 'warning']
     : agyWriteReady ? ['读写就绪', 'agent']
     : online && codexAuthorized ? ['Codex 已授权', 'agent']
     : online && total ? ['仅查看', 'online']
@@ -167,6 +169,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     : switching ? ['正在接入…', 'connecting']
     : online && codexAuthorized ? (
       codexDirectReady ? ['读写就绪', 'online']
+      : codexIncompatible ? ['仅查看', 'warning']
       : codexRecovering ? ['正在恢复', 'warning']
       : codexNeedsReconnect ? ['待重连生效', 'warning']
       : s.codexModeReading || !mode ? ['检测中…', 'connecting']
@@ -183,6 +186,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
   const openCodexDirect = () => { focusCodexDirect.current = true; setActiveAgent('codex'); navigate('/agent'); };
   const codexNotice: { tone: 'warning' | 'error' | 'connecting'; title: string; desc: string; action: string; onAction: () => void; disabled?: boolean } | null = !host ? null
     : switching ? { tone: 'connecting', title: '正在启用 Codex App 直连…', desc: codexProgress, action: '查看进度', onAction: () => openAgent('codex') }
+    : codexIncompatible ? { tone: 'warning', title: 'Codex 直连接口不兼容', desc: host.agents.codex.detail, action: '查看设置', onAction: openCodexDirect }
     : codexNeedsReconnect ? { tone: 'warning', title: 'Codex App 直连已就绪，待保存并重连', desc: 'App 直连入口已验证，点击「保存并重连」后远程新建与续聊立即生效。', action: '保存并重连', onAction: () => { void client.connect(); }, disabled: !s.ready || configuring }
     : codexRecovering ? { tone: 'warning', title: 'Codex 正在恢复连接', desc: host.agents.codex.detail, action: '查看设置', onAction: openCodexDirect }
     : !codexRelevant || s.codexModeReading || !mode ? null
@@ -296,8 +300,8 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-label': { className: 'status-pill ' + (s.codexRemoteSaving ? 'connecting' : remoteEnabled ? 'online' : '') },
     'codex-remote-status': { className: s.codexRemoteError ? 'error' : 'panel-card-note', role: s.codexRemoteError ? 'alert' : 'status' },
     'codex-connect-backend': {
-      disabled: !s.ready || configuring || s.codexModeReading || !mode || mode.status === 'unknown' || (mode.status === 'enabled' && !windowsCodexNeedsReconnect),
-      'aria-busy': switching || s.connecting, onClick: () => void (windowsCodexNeedsReconnect ? client.connect() : client.connectCodexBackend()),
+      disabled: !s.ready || configuring || s.codexModeReading || !mode || mode.status === 'unknown' || (mode.status === 'enabled' && !reconnectAction && !(mac && codexIncompatible)),
+      'aria-busy': switching || s.connecting, onClick: () => void (reconnectAction ? client.connect() : client.connectCodexBackend()),
     },
     'codex-mode-label': { className: 'status-pill ' + (switching || s.codexModeReading ? 'connecting' : windowsCodexNeedsReconnect ? 'warning' : mode?.status === 'enabled' ? 'online' : mode?.status === 'unknown' ? 'error' : '') },
     'codex-mode-status': { className: modeError ? 'error' : 'panel-card-note', role: modeError ? 'alert' : 'status' },
@@ -348,7 +352,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-label': s.codexRemoteSaving ? '保存中…' : !host ? '读取中…' : remoteEnabled ? '已开启' : '已关闭',
     'codex-remote-status': remoteStatus,
     'codex-mode-label': modeLabel,
-    'codex-connect-backend': windowsCodexNeedsReconnect ? '保存并重连' : undefined,
+    'codex-connect-backend': reconnectAction ? '保存并重连' : mac && codexIncompatible ? '重启并连接新版 Codex' : undefined,
     'codex-mode-note': win ? '首次启用会自动重启 App，必要时强制退出并中断运行中的任务。启用后请保存并重连。App 普通启动后可能需要再次启用。' : undefined,
     'codex-mode-status': switching ? codexProgress : s.codexModeReading ? '正在读取 App 实际后台连接…' : [s.codexModeError, mode?.detail].filter(Boolean).join(' '),
     'overall-pill': overall[0], 'bridge-status': `${term} ` + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: issue?.detail || host?.detail || '尚未连接',
@@ -395,7 +399,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
         <span className={'overview-agent-state ' + codexStatus[1]}>{codexStatus[0]}</span>
       </div>
     </>,
-    'overview-write-pill': codexRecovering ? 'Codex 正在恢复' : agyRecovering ? 'Antigravity 正在恢复' : codexAuthorized
+    'overview-write-pill': codexIncompatible ? 'Codex 仅查看' : codexRecovering ? 'Codex 正在恢复' : agyRecovering ? 'Antigravity 正在恢复' : codexAuthorized
       ? codexWritePending
         ? (agyWriteReady ? 'Antigravity 可续聊 · Codex 待直连' : codexNeedsReconnect ? 'Codex 待保存并重连' : 'Codex 待启用直连')
         : (s.sessions ? 'Antigravity / Codex 已授权续聊' : 'Codex 已授权续聊')
