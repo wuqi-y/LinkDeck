@@ -184,4 +184,6 @@ test('PowerShell devices open sessions from the page and close them under input 
   assert.equal(close.type, 'terminal-close');
   socket.receive({ type: 'terminal-close-result', requestId: close.requestId, error: null });
   assert.equal(await closing, true);
+  assert.equal(terminal.store.getState().selected, null);
+  assert.deepEqual(terminal.store.getState().devices[0].sessions, []);
 });

@@ -102,10 +102,10 @@ export const TerminalDirectory = memo(function TerminalDirectory({ devices, quer
         return (
           <section className="device" key={device.id}>
             <div className={`device-heading ${ready ? '' : 'unavailable'}`}>{device.name}<span className="device-session-total">{device.sessions.length}</span>
-              {isHostedTerminal(device.terminal) && create && <button type="button" className="device-create" disabled={!ready} title={`在这台设备上新建 ${terminalName(device)} 会话`} onClick={() => create(device)}>+ 新建</button>}
+              {(device.directoryPicker || isHostedTerminal(device.terminal)) && create && <button type="button" className="device-create" disabled={!ready} title={`在这台设备上新建 ${terminalName(device)} 会话`} onClick={() => create(device)}>+ 新建</button>}
             </div>
             {(!device.sessions.length || !ready) && <p className="device-note">{!ready ? device.detail || `正在连接 ${terminalName(device)}…`
-              : isHostedTerminal(device.terminal) ? `暂无会话，点击「+ 新建」打开 ${terminalName(device)}。` : '暂无会话，请在 iTerm2 中打开终端。'}</p>}
+              : device.directoryPicker || isHostedTerminal(device.terminal) ? `暂无会话，点击「+ 新建」打开 ${terminalName(device)}。` : '暂无会话，请在 iTerm2 中打开终端。'}</p>}
             {groups.map(group => group.panes.length === 1 && device.sessions.filter(s => s.window === group.window && s.tab === group.tab).length === 1
               ? <div className="tab-group single" key={group.key}>{item(group.panes[0], group, true)}</div>
               : (

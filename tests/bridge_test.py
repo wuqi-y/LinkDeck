@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import json
 import pathlib
 import unittest
 from types import SimpleNamespace
@@ -49,6 +50,16 @@ class SnapshotTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_creates_tab_with_literal_working_directory(self):
+        create = AsyncMock(return_value=SimpleNamespace(current_session=SimpleNamespace(session_id="new-pane")))
+        app = SimpleNamespace(current_terminal_window=SimpleNamespace(async_create_tab=create))
+        cwd = "/Users/test/a folder $(literal)"
+        with patch.object(bridge, "emit") as emit:
+            await bridge.Bridge(None, app).create_session({"requestId": "create", "cwd": cwd})
+        profile = create.await_args.kwargs["profile_customizations"]
+        self.assertEqual(json.loads(profile.values["Working Directory"]), cwd)
+        emit.assert_called_once_with({"type": "terminal-create-result", "requestId": "create", "value": {"sessionId": "new-pane"}})
+
     async def test_detach_finishes_current_read_before_unsubscribing(self):
         adapter = bridge.Bridge(None, SimpleNamespace(get_session_by_id=lambda _id: object()))
         entered, release = asyncio.Event(), asyncio.Event()

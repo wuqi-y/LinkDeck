@@ -13,6 +13,44 @@ import { DesktopPage } from '../frontend/desktop/DesktopPage.tsx';
 import { createDesktop } from '../frontend/desktop/store.ts';
 const routed = node => createElement(MemoryRouter, null, node);
 
+test('mobile iTerm2 picker prioritizes cached cwd and attaches after a delayed catalog', async t => {
+  const dom = await reactDom(t, 320), socket = new Socket(), terminal = createTerminal(environment(socket));
+  const saved = new Map();
+  localStorage.getItem = key => saved.get(key) ?? null;
+  localStorage.setItem = (key, value) => saved.set(key, value);
+  await dom.render(createElement(MemoryRouter, { initialEntries: ['/terminal?source=iterm2'] }, createElement(TerminalPage, { terminal })));
+  const device = { id: 'mac', name: 'Mac', status: 'ready', terminal: 'shell', directoryPicker: true, iterm2: { status: 'ready', detail: '' } };
+  const pane = { id: 'old', title: 'old', source: 'iterm2', window: '1', tab: '1', cwd: '/old' };
+  const catalog = sessions => socket.receive({ type: 'catalog', devices: [{ ...device, sessions }] });
+  await dom.act(async () => { socket.onopen(); catalog([pane]); catalog([{ ...pane, cwd: '/手动目录' }]); catalog([]); });
+  await dom.click('#create-session');
+  const read = socket.messages.at(-1);
+  assert.equal(read.type, 'terminal-directories');
+  await dom.act(async () => socket.receive({ type: 'terminal-directories-result', requestId: read.requestId, value: { paths: ['/项目/remote-ssh/', '/手动目录'] } }));
+  const folders = () => [...dom.document.querySelectorAll('.terminal-folder-list button')].map(b => b.textContent);
+  const search = value => dom.act(async () => {
+    const input = dom.document.querySelector('.terminal-directory-picker input[type="search"]');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+  await search('项目');
+  assert.deepEqual(folders(), ['remote-ssh']);
+  await dom.click('.terminal-folder-list button');
+  assert.equal(dom.document.querySelector('#terminal-start-path').value, '/项目/remote-ssh/');
+  await search('missing');
+  assert.match(dom.document.querySelector('.terminal-folder-list').textContent, /没有匹配的目录/);
+  await search('');
+  assert.deepEqual(folders(), ['手动目录', 'remote-ssh']);
+  await dom.click('.terminal-folder-list button');
+  await dom.act(async () => dom.document.querySelector('.terminal-directory-picker').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })));
+  const create = socket.messages.at(-1);
+  assert.deepEqual([create.type, create.source, create.cwd], ['terminal-create', 'iterm2', '/手动目录']);
+  await dom.act(async () => socket.receive({ type: 'terminal-create-result', requestId: create.requestId, value: { sessionId: 'new' } }));
+  await dom.act(async () => catalog([{ ...pane, id: 'new' }]));
+  assert.equal(socket.messages.at(-1).type, 'attach');
+  assert.equal(socket.messages.at(-1).sessionId, 'new');
+});
+
 test('mounted terminal controls send exactly once, preserve IME and stop transport on unmount', async t => {
   const dom = await reactDom(t), sockets = [];
   const terminal = createTerminal({ ...environment(), socket: () => { const socket = new Socket(); sockets.push(socket); return socket; } });
@@ -69,6 +107,18 @@ test('Mac terminal starts with hosted sessions and keeps its iTerm2 panes in a s
   await dom.click('.session-item');
   assert.equal(terminal.store.getState().selected.sessionId, pane.id);
   assert.equal(dom.document.querySelector('#close-session').hidden, true);
+
+  await dom.act(async () => {
+    socket.receive({ type: 'attached', deviceId: mac.id, sessionId: pane.id });
+    terminal.store.setState({ draft: 'pending', frame: { type: 'screen', deviceId: mac.id, sessionId: pane.id, cols: 10, rows: 1, lines: ['old prompt'], cursor: { x: 0, y: 0 } } });
+    socket.receive({ type: 'detached', reason: '此终端会话已关闭' });
+    catalog(mac, [native]);
+  });
+  assert.equal(terminal.store.getState().selected, null);
+  assert.equal(terminal.store.getState().frame, null);
+  assert.equal(terminal.store.getState().draft, '');
+  assert.equal(dom.document.querySelector('#workspace').classList.contains('drawer-open'), true);
+  assert.equal(dom.document.querySelector('#screen-meta').hidden, true);
 
   await dom.act(async () => catalog({ id: 'win', name: 'PC', status: 'ready', terminal: 'powershell' }, []));
   assert.equal(dom.document.querySelector('.terminal-source-tab'), null);

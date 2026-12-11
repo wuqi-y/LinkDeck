@@ -6,6 +6,7 @@ import { createTerminal, terminalName, type Terminal, type TerminalDevice } from
 import { isHostedTerminal, type TerminalSession } from '../../shared/terminal.ts';
 import { TerminalView, type TerminalViewBindings, type TerminalViewContent } from './TerminalView.tsx';
 import { TerminalDirectory, directoryRows } from './Directory.tsx';
+import { DirectoryPicker } from './DirectoryPicker.tsx';
 import { ScreenLines, ScrollbackLines } from './Screen.tsx';
 import { useTerminalDisplay } from './render-scheduler.ts';
 import { terminalKey, ctrlSequence, QUICK_SEQUENCES } from './keyboard.ts';
@@ -51,6 +52,8 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const restored = useRef('');
   const { theme, toggle: toggleTheme } = useTheme('#f7f9fb', '#0b0e13');
   const [query, setQuery] = useState('');
+  const [picker, setPicker] = useState<TerminalDevice | null>(null);
+  const closePicker = useCallback(() => setPicker(null), []);
   const [drawer, setDrawer] = useState(false), [collapsed, setCollapsed] = useState(() => readPreference('remote-ssh-sidebar-collapsed') === '1');
   const [enter, setEnter] = useState(() => readPreference('remote-ssh-enter-mode') === 'enter');
   const [more, setMore] = useState(() => readPreference('remote-ssh-more-keys') === '1'), [sticky, setSticky] = useState(false);
@@ -83,7 +86,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     return device.iterm2 ? [{ ...device, sessions: device.sessions.filter(s => s.source !== 'iterm2') }] : [device];
   }), [state.devices, showingITerm2]);
   const visibleDevice = devices.find(d => d.id === currentDevice?.id);
-  const createDevice = visibleDevice?.status === 'ready' && isHostedTerminal(visibleDevice.terminal) ? visibleDevice : undefined;
+  const createDevice = visibleDevice?.status === 'ready' && (visibleDevice.directoryPicker || isHostedTerminal(visibleDevice.terminal)) ? visibleDevice : undefined;
   const hosted = isHostedTerminal(activeSession?.source ?? activeDevice?.terminal);
   const count = devices.reduce((sum, d) => sum + d.sessions.length, 0);
   const connectionWait = connection.connection === 'connecting' ? '正在连接中转服务…'
@@ -120,7 +123,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     if (shortcuts) { shortcutsClose.current?.focus(); return; }
     if (shortcutsOpenBtn.current && document.activeElement?.closest('#shortcuts-modal')) shortcutsOpenBtn.current.focus();
   }, [shortcuts]);
-  useLeftEdgeSwipe({ enabled: mobile && !drawer && !shortcuts && !confirmClose, onSwipe: () => setDrawer(true) });
+  useLeftEdgeSwipe({ enabled: mobile && !drawer && !shortcuts && !confirmClose && !picker, onSwipe: () => setDrawer(true) });
   useSwipeDismiss({ target: sidebarRef, enabled: mobile && drawer, direction: 'left', onDismiss: () => setDrawer(false) });
   useEffect(() => {
     if (!toast.message) return;
@@ -128,10 +131,16 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
     return () => { clearTimeout(fade); clearTimeout(remove); };
   }, [toast]);
   useEffect(() => terminal.store.subscribe((next, previous) => {
+    if (previous.selected && !next.selected && next.devices !== previous.devices) {
+      setQuery(''); setConfirmClose(false); setSticky(false);
+      if (mobile) setDrawer(true); else setCollapsed(false);
+      try { sessionStorage.setItem(selectionKey, 'null'); }
+      catch (error) { terminal.store.setState({ error: '无法清除上次选择的会话：' + errorMessage(error) }); }
+    }
     if (!next.attached) return;
     if (next.owned && !previous.owned) setToast('已接管终端输入', 'success');
     else if (!next.owned && previous.owned && !next.busy) setToast('已释放输入控制权');
-  }), [terminal]);
+  }), [terminal, mobile, selectionKey]);
   useEffect(() => { if (!mobile) setDrawer(false); }, [mobile]);
   useLayoutEffect(() => {
     document.querySelectorAll<HTMLButtonElement>('#special-keys button').forEach(button => { button.disabled = !allowed; });
@@ -232,20 +241,23 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   const selectRef = useRef<(device: TerminalDevice, session: TerminalSession) => void>(() => {});
   // A stable handler lets the memoized directory skip the re-render of every screen frame.
   const stableSelect = useCallback((device: TerminalDevice, session: TerminalSession) => selectRef.current(device, session), []);
-  const select = (device: TerminalDevice, session: TerminalSession) => {
+  const select = (device: TerminalDevice, session: Pick<TerminalSession, 'id'>) => {
     const selection = { deviceId: device.id, sessionId: session.id };
     terminal.select(selection); toBottom(); setSticky(false); setDrawer(false);
     try { sessionStorage.setItem(selectionKey, JSON.stringify(selection)); } catch (error) { setError(`无法保存会话选择：${errorMessage(error)}`); }
     screen.current?.focus();
   };
   useLayoutEffect(() => { selectRef.current = select; });
-  // The Client lists a new shell before it answers, so the catalog already holds it here.
+  // iTerm2 can acknowledge creation before its next catalog poll; attach waits for that ID.
   const createRef = useRef<(device: TerminalDevice) => void>(() => {});
   const stableCreate = useCallback((device: TerminalDevice) => createRef.current(device), []);
-  useLayoutEffect(() => { createRef.current = device => void terminal.createSession(device.id).then(sessionId => {
-    const session = terminal.store.getState().devices.find(d => d.id === device.id)?.sessions.find(s => s.id === sessionId);
-    if (session) { select(device, session); setToast('已新建会话', 'success'); }
-  }); });
+  const created = (device: TerminalDevice, id: string) => {
+    closePicker(); select(device, { id }); setToast('已新建会话', 'success');
+  };
+  useLayoutEffect(() => { createRef.current = device => {
+    if (device.directoryPicker) { setPicker(device); setDrawer(false); }
+    else void terminal.createSession(device.id).then(id => { if (id) created(device, id); });
+  }; });
   const switchSource = (iterm: boolean) => {
     restored.current = '';
     terminal.select(null);
@@ -267,7 +279,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   };
   const changeFont = (value: number) => { const size = clamp(value); setFont(size); writePreference('remote-ssh-font-size', String(size)); setToast(`终端字号 ${size}px`); };
   const keyHandler = (event: KeyboardEvent) => {
-    if (!connection.authenticated || event.isComposing || event.keyCode === 229) return;
+    if (picker || !connection.authenticated || event.isComposing || event.keyCode === 229) return;
     const active = document.activeElement, inTerminal = active === screen.current && allowed;
     const inInput = active?.tagName === 'INPUT' || active?.tagName === 'TEXTAREA';
     if (event.key === 'Escape') {
@@ -355,7 +367,7 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
       <button type="button" className={`mode-tab terminal-source-tab${showingITerm2 ? '' : ' active'}`} aria-pressed={!showingITerm2} onClick={() => { if (showingITerm2) switchSource(false); }}>终端</button>
       <button type="button" className={`mode-tab terminal-source-tab${showingITerm2 ? ' active' : ''}`} aria-pressed={showingITerm2} onClick={() => { if (!showingITerm2) switchSource(true); }}>iTerm2</button>
     </> : null,
-    'create-session': createDevice && !activeSession ? `新建${createDevice.terminal === 'powershell' ? ' PowerShell' : '终端'}` : null,
+    'create-session': createDevice && !activeSession ? `新建${createDevice.terminal === 'shell' ? '终端' : ' ' + terminalName(createDevice)}` : null,
     'device-list': <TerminalDirectory devices={devices} query={query} selected={state.selected} select={stableSelect} create={stableCreate} />,
     'device-count': `${devices.length} 台 / ${count} 会话`, 'drawer-badge': count,
     'session-title': activeSession?.title || '选择终端', 'mobile-session-label': activeSession?.title || '选择终端', 'session-path': activeSession ? activeSession.cwd || '目录未上报' : '',
@@ -385,13 +397,14 @@ export function TerminalPage({ terminal: supplied }: { terminal?: Terminal }) {
   return <TerminalView
     bindings={bindings}
     content={content}
-    extra={<ConfirmModal
+    extra={<>{picker && visibleDevice?.id === picker.id && visibleDevice.terminal === picker.terminal && <DirectoryPicker device={picker} terminal={terminal}
+      onClose={closePicker} onCreated={id => created(picker, id)} />}<ConfirmModal
       open={confirmClose}
       title="关闭终端会话？"
       body={`确定结束「${activeSession?.title || '当前终端'}」？其中正在运行的命令会被终止。`}
       confirmLabel="关闭会话"
       onConfirm={() => { void terminal.closeSession().then(ok => { if (ok) setToast('会话已关闭'); }); }}
       onClose={() => setConfirmClose(false)}
-    />}
+    /></>}
   />;
 }

@@ -1,4 +1,5 @@
 import { AGENT_LEASE_OPERATIONS } from '../shared/agents.ts';
+import { directoryListing, directoryPath } from '../shared/terminal-directories.ts';
 import { randomUUID } from 'node:crypto';
 import { MAX_FRAME_BYTES, parseMessage, requireId, requireString, terminalKind, validateInput, validateITerm2Status, validateScreen, validateScroll, validateScrollbackPage, validateScrollbackRequest, validateSessions } from '../shared/protocol.ts';
 import { isHostedTerminal, type ITerm2Status, type TerminalKind } from '../shared/terminal.ts';
@@ -24,6 +25,7 @@ export interface Device {
   id: string; name: string; socket: Socket; status: string; detail: string;
   /** Unknown until the host announces its terminal type. */
   terminal?: TerminalKind;
+  directoryPicker?: boolean;
   iterm2?: ITerm2Status;
   sessions: ReturnType<typeof validateSessions>;
   agents: Map<string, AgentCatalog>;
@@ -66,12 +68,12 @@ interface RelayOptions {
 interface Pending {
   viewer: Viewer; device: Device; requestId: string; sessionId: string;
   timer: ReturnType<typeof setTimeout>; provider: string;
-  responseType: 'input-result' | 'scrollback-result' | 'scroll-result' | 'terminal-create-result' | 'terminal-close-result' | 'agent-result' | 'agy-result' | 'browser-result';
+  responseType: 'input-result' | 'scrollback-result' | 'scroll-result' | 'terminal-create-result' | 'terminal-close-result' | 'terminal-directories-result' | 'agent-result' | 'agy-result' | 'browser-result';
   /** What the device answers with; a legacy `agy-call` is forwarded as `agent-call`, so it can differ from `responseType`. */
   deviceResponse: string;
 }
 
-const TERMINAL_RESULTS = ['input-result', 'scrollback-result', 'scroll-result', 'terminal-create-result', 'terminal-close-result'];
+const TERMINAL_RESULTS = ['input-result', 'scrollback-result', 'scroll-result', 'terminal-create-result', 'terminal-close-result', 'terminal-directories-result'];
 
 function supportsITerm2(device: Device) {
   return device.terminal === undefined ? undefined : device.terminal === 'iterm2' || Boolean(device.iterm2);
@@ -109,9 +111,9 @@ export class Relay {
 
   /** Every device; only for size checks. Viewers receive catalogFor(). */
   catalog(filter: (device: Device) => boolean = () => true) {
-    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, terminal, iterm2, sessions, agents, chrome }) => {
+    return { type: 'catalog', devices: [...this.devices.values()].filter(filter).map(({ id, name, status, detail, terminal, directoryPicker, iterm2, sessions, agents, chrome }) => {
       const agy = agents.get('agy');
-      return { id, name, status, detail, terminal, ...(iterm2 && { iterm2 }), ...(chrome && { chrome }), sessions, agents: [...agents.values()],
+      return { id, name, status, detail, terminal, ...(directoryPicker && { directoryPicker }), ...(iterm2 && { iterm2 }), ...(chrome && { chrome }), sessions, agents: [...agents.values()],
         // Compatibility projection for existing /agy pages; not a second store.
         ...(agy && { agy: agy.items, chatDetail: agy.detail }) };
     }) };
@@ -438,13 +440,22 @@ export class Relay {
       return;
     }
     if (message.type === 'detach') { this.detach(viewer); return; }
-    if (message.type === 'terminal-create') {
+    if (message.type === 'terminal-create' || message.type === 'terminal-directories') {
       // Not tied to an attached session: any page that proved the password may open a shell.
       const requested = requireId(message.deviceId, '设备 ID');
       const device = viewer.authorized.has(requested) ? this.devices.get(requested) : undefined;
       if (!device || device.status !== 'ready') throw new Error('设备不可用');
-      if (!isHostedTerminal(device.terminal)) throw new Error('此设备的终端需在本机新建');
-      this.request(viewer, device, message.requestId, '', 'terminal', { type: 'terminal-create' }, false);
+      const cwd = message.cwd === undefined ? undefined : directoryPath(message.cwd);
+      if ((cwd || message.source !== undefined || message.type === 'terminal-directories') && !device.directoryPicker) throw new Error('请更新设备客户端以选择目录');
+      if (message.type === 'terminal-directories') {
+        this.request(viewer, device, message.requestId, '', 'terminal', { type: message.type, browse: message.browse === true, cwd }, false);
+        return;
+      }
+      const source = message.source === undefined ? device.terminal : terminalKind(message.source);
+      if (source === 'iterm2' && device.directoryPicker) {
+        if (device.terminal !== 'iterm2' && device.iterm2?.status !== 'ready') throw new Error('iTerm2 尚未就绪');
+      } else if (!isHostedTerminal(source) || source !== device.terminal) throw new Error('此设备的终端需在本机新建');
+      this.request(viewer, device, message.requestId, '', 'terminal', { type: message.type, cwd, ...(message.source && { source }) }, false);
       return;
     }
     const device = viewer.deviceId && viewer.authorized.has(viewer.deviceId) ? this.devices.get(viewer.deviceId) : undefined;
@@ -630,6 +641,7 @@ export class Relay {
       if (message.iterm2 !== undefined && terminal !== 'shell') throw new Error('设备不支持单独的 iTerm2 桥接');
       device.iterm2 = message.iterm2 === undefined ? undefined : validateITerm2Status(message.iterm2);
       device.status = message.status;
+      device.directoryPicker = message.directoryPicker === true;
       device.detail = detail;
       device.terminal = terminal;
       if (supportsITerm2(device) !== previousITerm2) this.refreshDeviceProbes(device.id);
@@ -651,6 +663,7 @@ export class Relay {
       const value = error ? (terminal ? undefined : message.value)
         : message.type === 'scrollback-result' ? validateScrollbackPage(message.value)
         : message.type === 'terminal-create-result' ? { sessionId: requireId(message.value?.sessionId, '会话 ID') }
+        : message.type === 'terminal-directories-result' ? directoryListing(message.value)
         : terminal ? undefined : message.value;
       this.finish(id, error, value);
     } else if (message.type === 'session-error') {

@@ -4,6 +4,7 @@ import type { ITerm2Status, TerminalSession } from '../shared/terminal.ts';
 import type { ConnectionAgents } from './agents/registry.ts';
 import type { AgentDefinition, AgentHealth } from './agents/manager.ts';
 import type { AgentCall } from '../shared/agents.ts';
+import { existingDirectory, terminalDirectories } from './terminal/directories.ts';
 import type { Verifier } from '../shared/device-auth.ts';
 import { BrowserHost } from './browser/host.ts';
 import { BrowserMediaSender } from './browser/media.ts';
@@ -191,7 +192,7 @@ export class Connection extends EventEmitter {
       else this.updateSessions();
     } else if (this.terminalsOnline && message.type === 'status') {
       this.update({ bridge: 'ready', detail: String(message.detail) });
-      this.send({ ...message, iterm2: this.state.iterm2 });
+      this.send({ ...message, directoryPicker: true, iterm2: this.state.iterm2 });
     } else if (this.terminalsOnline) this.send(message);
   }
 
@@ -298,9 +299,26 @@ export class Connection extends EventEmitter {
         } else if (message.type === 'watch') {
           if (!Array.isArray(message.sessionIds) || message.sessionIds.length > 32) throw new Error('订阅格式无效');
           this.watch(message.sessionIds.map((id: unknown) => requireId(id)));
-        } else if (message.type === 'terminal-create' || message.type === 'terminal-close') {
+        } else if (message.type === 'terminal-directories' || message.type === 'terminal-create') {
+          const requestId = requireId(message.requestId);
+          const reply = (value?: unknown, error?: unknown) => {
+            if (generation === this.generation) this.send({ type: message.type + '-result', requestId, value, error: error && errorMessage(error).slice(0, 1000) });
+          };
+          void (async () => {
+            if (message.type === 'terminal-directories') return reply(await terminalDirectories(message.browse === true, message.cwd));
+            const cwd = message.cwd === undefined ? undefined : await existingDirectory(message.cwd);
+            if (generation !== this.generation) return;
+            if (message.source === 'iterm2' || !this.terminalsOnline) {
+              if (this.state.iterm2?.status !== 'ready') throw new Error('iTerm2 尚未就绪');
+              this.writeBridge({ type: message.type, requestId, cwd });
+            } else {
+              if (!this.terminals) throw new Error('托管终端未就绪');
+              reply({ sessionId: this.terminals.create(cwd) });
+            }
+          })().catch(error => reply(undefined, error));
+        } else if (message.type === 'terminal-close') {
           requireId(message.requestId);
-          if (message.type === 'terminal-close') requireId(message.sessionId);
+          requireId(message.sessionId);
           if (!this.terminals || !this.terminalsOnline) this.send({ type: `${message.type}-result`, requestId: message.requestId, error: '托管终端未就绪' });
           else this.terminals.handle(message);
         } else if (message.type === 'input' || message.type === 'scrollback' || message.type === 'scroll') {
@@ -387,9 +405,9 @@ export class Connection extends EventEmitter {
     this.update(this.terminals ? { iterm2 } : { iterm2, bridge: iterm2.status, detail: iterm2.detail });
     // A missing or disconnected iTerm2 bridge must not take down hosted shells.
     if (this.terminals && this.terminalsOnline) {
-      this.send({ type: 'status', status: 'ready', terminal: this.terminals.kind, detail: this.state.detail, iterm2 });
+      this.send({ type: 'status', status: 'ready', terminal: this.terminals.kind, detail: this.state.detail, directoryPicker: true, iterm2 });
     } else {
-      this.send({ type: 'status', ...iterm2 });
+      this.send({ type: 'status', directoryPicker: true, ...iterm2 });
     }
   }
 

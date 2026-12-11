@@ -340,6 +340,8 @@ class Bridge:
                 message = json.loads(raw)
                 if message.get("type") == "watch":
                     await self.set_watches(message["sessionIds"])
+                elif message.get("type") == "terminal-create":
+                    await self.create_session(message)
                 elif message.get("type") == "input":
                     await self.send_input(message)
                 elif message.get("type") == "scrollback":
@@ -350,6 +352,26 @@ class Bridge:
                     raise ValueError("未知的 client 消息")
         finally:
             transport.close()
+
+    async def create_session(self, message):
+        result = {"type": "terminal-create-result", "requestId": message["requestId"]}
+        try:
+            profile = iterm2.LocalWriteOnlyProfile()
+            if message.get("cwd"):
+                profile.set_initial_directory_mode(iterm2.InitialWorkingDirectory.INITIAL_WORKING_DIRECTORY_CUSTOM)
+                profile.set_custom_directory(message["cwd"])
+            window = self.app.current_terminal_window
+            if window:
+                tab = await window.async_create_tab(profile_customizations=profile)
+            else:
+                window = await iterm2.Window.async_create(self.connection, profile_customizations=profile)
+                tab = window.current_tab if window else None
+            if not tab or not tab.current_session:
+                raise ValueError("新建的 iTerm2 会话已退出")
+            result["value"] = {"sessionId": tab.current_session.session_id}
+        except Exception as error:
+            result["error"] = str(error)[:1000] or type(error).__name__
+        emit(result)
 
     async def read_scrollback(self, message):
         # Older rows than the live 1000-line window, read when a viewer scrolls to the top.

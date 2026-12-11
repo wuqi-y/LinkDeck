@@ -17,6 +17,7 @@ const ACTIVITY_STEP_MS = 15_000, CATALOG_INTERVAL = 2000;
 const encoder = new TextEncoder();
 
 export interface PtyProcess {
+  readonly pid?: number;
   onData(listener: (data: string) => void): { dispose(): void };
   onExit(listener: (event: { exitCode: number; signal?: number }) => void): { dispose(): void };
   write(data: string): void;
@@ -97,6 +98,7 @@ interface ShellProfile {
   name: string; label: string; prefix: string;
   shell: string; args: string[];
   cwdOsc: number; readCwd(data: string): string | null;
+  processDirectories?(pids: number[]): Promise<Map<number, string>>;
 }
 
 /** Owns PTYs across Server reconnects and streams their xterm screens on demand. */
@@ -106,6 +108,8 @@ export class HostedTerminal {
   private listener: (message: HostMessage) => void = () => {};
   private catalogTimer: ReturnType<typeof setInterval> | undefined;
   private lastCatalog = '';
+  private pendingDirectoryChecks = new Set<number>();
+  private checkingDirectories = false;
   private counter = 0;
   private spawnPty: SpawnPty | null;
   private readonly home: string;
@@ -126,7 +130,7 @@ export class HostedTerminal {
   /** One receiver at a time (the Connection); it decides what reaches the Server. */
   listen(listener: (message: HostMessage) => void) {
     this.listener = listener;
-    this.catalogTimer ??= setInterval(() => this.publish(), CATALOG_INTERVAL);
+    this.catalogTimer ??= setInterval(() => { this.publish(); void this.refreshDirectories(); }, CATALOG_INTERVAL);
     this.catalogTimer.unref?.();
   }
 
@@ -155,6 +159,22 @@ export class HostedTerminal {
     this.emit({ type: 'sessions', sessions });
   }
 
+  private async refreshDirectories() {
+    if (!this.profile.processDirectories || this.checkingDirectories || !this.pendingDirectoryChecks.size) return;
+    const pids = [...this.pendingDirectoryChecks];
+    this.pendingDirectoryChecks.clear();
+    this.checkingDirectories = true;
+    try {
+      const paths = await this.profile.processDirectories(pids);
+      for (const session of this.sessions.values()) {
+        const path = session.pty.pid && paths.get(session.pty.pid);
+        if (path) session.cwd = path;
+      }
+      this.publish();
+    } catch (error) { console.warn('无法读取终端工作目录', errorMessage(error)); }
+    finally { this.checkingDirectories = false; }
+  }
+
   create(cwd = this.home): string {
     if (this.sessions.size >= MAX_HOSTED_TERMINALS) throw new Error(`最多同时打开 ${MAX_HOSTED_TERMINALS} 个 ${this.name} 会话`);
     this.spawnPty ??= this.loadPty();
@@ -171,6 +191,7 @@ export class HostedTerminal {
         const cwd = this.profile.readCwd(data);
         if (cwd === null) return false;
         session.cwd = cleanText(cwd);
+        this.publish();
         return true;
       }),
       pty.onData(data => term.write(data, () => { session.activeAt = Date.now(); this.dirty(session); })),
@@ -213,7 +234,10 @@ export class HostedTerminal {
       if (message.type === 'input') {
         const text = message.text;
         if (typeof text !== 'string' || !text || encoder.encode(text).length > MAX_INPUT_BYTES) throw new Error('输入格式无效或超过 16 KiB');
-        this.require(message.sessionId).pty.write(text);
+        const session = this.require(message.sessionId);
+        session.pty.write(text);
+        // Login shells without OSC 7 still expose their cwd to the local OS after a command.
+        if (this.profile.processDirectories && session.pty.pid && /[\r\n]/.test(text)) this.pendingDirectoryChecks.add(session.pty.pid);
         reply(result, null);
       } else if (message.type === 'scrollback') reply(result, null, this.scrollback(this.require(message.sessionId), message.before as number));
       else if (message.type === 'scroll') { this.scroll(this.require(message.sessionId), message); reply(result, null); }

@@ -5,10 +5,13 @@ import { MAX_SCROLL_STEPS, terminalKind, validateInput, validateITerm2Status, va
 import { errorMessage } from '../../shared/errors.ts';
 import { MAX_RETAINED_LINES, mergeHistory, prependHistory } from './scrollback.ts';
 import { normalizeInput } from './keyboard.ts';
+import { rememberDirectory } from './recent-directories.ts';
+import { directoryListing } from '../../shared/terminal-directories.ts';
 
 export interface TerminalDevice {
   id: string; name: string; status: string; detail: string; terminal: TerminalKind; sessions: TerminalSession[];
   iterm2?: ITerm2Status;
+  directoryPicker?: boolean;
 }
 export const terminalName = (device?: TerminalDevice, session?: TerminalSession) => terminalLabel(session?.source ?? device?.terminal);
 export interface TerminalSelection { deviceId: string; sessionId: string }
@@ -49,6 +52,33 @@ export function createTerminal(env?: ChannelEnvironment) {
     try { channel.send({ type: 'attach', ...selected }); }
     catch (error) { attaching = false; throw error; }
   };
+  const updateSessions = (devices: TerminalDevice[]) => {
+    const { devices: previous, selected } = store.getState();
+    let closed = false;
+    for (const device of devices) {
+      if (device.status !== 'ready') continue;
+      const before = previous.find(d => d.id === device.id);
+      if (!before) continue;
+      const windows = device.terminal === 'powershell';
+      const current = new Map(device.sessions.map(s => [s.id, s]));
+      for (const session of before.sessions) {
+        const next = current.get(session.id);
+        if (next?.cwd && next.cwd !== session.cwd) rememberDirectory(device.id, next.cwd, windows);
+        if (next || selected?.deviceId !== device.id || selected.sessionId !== session.id) continue;
+        if (session.source === 'iterm2' && device.iterm2?.status !== 'ready') continue;
+        if (session.cwd) rememberDirectory(device.id, session.cwd, windows);
+        closed = true;
+      }
+    }
+    if (closed) {
+      // A disappearing session can precede its close acknowledgement. Keep that request pending.
+      reset();
+      store.setState({ devices, selected: null, frame: null, history: null, historyFloor: null,
+        draft: '', draftBeforeHistory: '', historyIndex: -1, error: '' });
+    } else {
+      store.setState({ devices }); attach();
+    }
+  };
   channel.store.subscribe((next, prev) => {
     const unconfirmed = next.connection !== prev.connection && inputCount > 0;
     if (next.connection !== prev.connection) { reset(); if (next.connection === 'online') attach(); }
@@ -63,8 +93,8 @@ export function createTerminal(env?: ChannelEnvironment) {
         if (!Array.isArray(message.devices)) throw new Error('设备目录无效');
         const devices = message.devices.map(d => ({ id: requireId(d.id), name: requireString(d.name, '设备名', 120),
           status: String(d.status), detail: String(d.detail || ''), terminal: terminalKind(d.terminal), sessions: validateSessions(d.sessions),
-          ...(d.iterm2 !== undefined && { iterm2: validateITerm2Status(d.iterm2) }) }));
-        store.setState({ devices }); attach(); break;
+          directoryPicker: d.directoryPicker === true, ...(d.iterm2 !== undefined && { iterm2: validateITerm2Status(d.iterm2) }) }));
+        updateSessions(devices); break;
       }
       case 'attached': if (matches) { attaching = false; store.setState({ attached: true, error: '' }); } break;
       case 'control': if (attached && matches) store.setState({ owned: message.owned === true, busy: message.busy === true }); break;
@@ -75,9 +105,9 @@ export function createTerminal(env?: ChannelEnvironment) {
         const sameWidth = previous.frame?.cols === frame.cols;
         store.setState({ frame, history: mergeHistory(previous.history, frame.history, sameWidth), ...(!sameWidth && { historyFloor: null }) });
       } break;
-      case 'detached': reset(); store.setState({ error: `${message.reason}。屏幕内容可能已过期。` }); break;
+      case 'detached': if (selected) { reset(); store.setState({ error: `${message.reason}。屏幕内容可能已过期。` }); } break;
       case 'error': attaching = false; store.setState({ error: String(message.error) }); break;
-      case 'input-result': case 'scrollback-result': case 'scroll-result': case 'terminal-create-result': case 'terminal-close-result': break;
+      case 'input-result': case 'scrollback-result': case 'scroll-result': case 'terminal-create-result': case 'terminal-close-result': case 'terminal-directories-result': break;
       default: throw new Error('未知的 Server 消息');
     }
   });
@@ -163,12 +193,14 @@ export function createTerminal(env?: ChannelEnvironment) {
   };
   let creating = false;
   /** Opens a hosted shell on the selected device. */
-  const createSession = async (deviceId: string) => {
+  const createSession = async (deviceId: string, cwd?: string, source?: TerminalKind) => {
     if (creating) return null;
     creating = true;
     try {
-      const value = await channel.call<{ sessionId?: unknown }>('terminal-create', { deviceId }, 'terminal-create-result', 12000, 32);
-      return requireId(value?.sessionId, '会话 ID');
+      const value = await channel.call<{ sessionId?: unknown }>('terminal-create', { deviceId, cwd, source }, 'terminal-create-result', 12000, 32);
+      const id = requireId(value?.sessionId, '会话 ID');
+      if (cwd) rememberDirectory(deviceId, cwd, source === 'powershell');
+      return id;
     } catch (error) {
       store.setState({ error: `新建终端失败：${errorMessage(error)}` });
       return null;
@@ -176,10 +208,14 @@ export function createTerminal(env?: ChannelEnvironment) {
   };
   /** Ends the attached hosted session; needs input control like typing `exit`. */
   const closeSession = async () => {
-    const { attached, owned } = store.getState();
-    if (!attached || !owned) { store.setState({ error: '请先接管当前会话的输入' }); return false; }
+    const { attached, owned, selected } = store.getState();
+    if (!attached || !owned || !selected) { store.setState({ error: '请先接管当前会话的输入' }); return false; }
     try {
       await channel.call('terminal-close', {}, 'terminal-close-result', 12000, 32);
+      const { devices } = store.getState();
+      if (devices.some(d => d.id === selected.deviceId && d.sessions.some(s => s.id === selected.sessionId))) {
+        updateSessions(devices.map(d => d.id === selected.deviceId ? { ...d, sessions: d.sessions.filter(s => s.id !== selected.sessionId) } : d));
+      }
       return true;
     } catch (error) {
       store.setState({ error: `关闭会话失败：${errorMessage(error)}` });
@@ -188,6 +224,9 @@ export function createTerminal(env?: ChannelEnvironment) {
   };
   return {
     store, channel, input, feedback, loadOlder, scroll, createSession, closeSession,
+    async directories(deviceId: string, browse: boolean, cwd?: string) {
+      return directoryListing(await channel.call('terminal-directories', { deviceId, browse, cwd }, 'terminal-directories-result', 12000));
+    },
     select(selected: TerminalSelection | null) {
       const previous = store.getState().selected;
       if (previous?.deviceId === selected?.deviceId && previous?.sessionId === selected?.sessionId && store.getState().attached) return;
