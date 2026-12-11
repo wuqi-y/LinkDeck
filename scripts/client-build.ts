@@ -6,6 +6,8 @@ import { updateBaseUrl } from '../shared/updates.ts';
 
 /** Bundle the installed client independently of the checkout and its TS loader. */
 export async function buildClient() {
+  const feed = process.env.LINKDECK_UPDATE_URL ? updateBaseUrl().href : '';
+  console.log(feed ? '已配置客户端更新源。' : '未配置 LINKDECK_UPDATE_URL，客户端默认关闭更新，继续打包。');
   await viteBuild({ mode: 'desktop' });
   await build(preloadOptions('dist/desktop/preload.cjs'));
   await rm('dist/client', { recursive: true, force: true });
@@ -23,7 +25,7 @@ export async function buildClient() {
     define: {
       __CLIENT_BUILD__: 'true',
       // Only the public feed is embedded. Publisher credentials stay in the build environment.
-      __PACKAGED_UPDATE_URL__: JSON.stringify(process.env.LINKDECK_UPDATE_URL ? updateBaseUrl().href : ''),
+      __PACKAGED_UPDATE_URL__: JSON.stringify(feed),
       __BROWSER_RECORDER_SOURCE__: JSON.stringify(browserRecorder),
       __AGY_RENDERER_SOURCE__: JSON.stringify(renderer.code.replace('export async function rendererUsage', 'async function rendererUsage').trim()),
     },
