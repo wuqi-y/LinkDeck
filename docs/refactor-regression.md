@@ -25,6 +25,6 @@
 
 用户要求统一部署构建后，已实际执行 Web + 服务端的 `npm run build`。产物隔离测试只复制 `dist/server/`、`dist/workspace/`、`dist/public/` 和 `ws`，用原生 Node 导入发布入口，验证运行时不依赖业务 TS 源码、TS 加载器或开发工具。测试将 HTTP listen 替换为测试桩，不实际启动服务或监听端口，也没有打开 Electron/浏览器或向真实终端发送输入。Electron preload 的编译与服务就绪顺序仍使用替身测试，未执行桌面发布构建。
 
-构建存在两个非阻断提示：Web 主包/PDF 包超过 500 kB，以及 Markdown 同时被静态与动态导入，未形成独立分包。以下仍需在实际运行后验证：PM24/TLS 网络部署、浏览器/Electron HMR 连接、sandbox preload、实际像素布局和动画、手机软键盘、iTerm2 系统授权与输入、真实 Antigravity 续聊/插件，以及跨网络断线恢复。当前自动化结果不能作为这些真实链路已验收的依据。
+构建存在两个非阻断提示：Web 主包/PDF 包超过 500 kB，以及 Markdown 同时被静态与动态导入，未形成独立分包。以下仍需在实际运行后验证：PM2/TLS 网络部署、浏览器/Electron HMR 连接、sandbox preload、实际像素布局和动画、手机软键盘、iTerm2 系统授权与输入、真实 Antigravity 续聊/插件，以及跨网络断线恢复。当前自动化结果不能作为这些真实链路已验收的依据。
 
-运行步骤和维护边界见 `README.md` 与 `docs/architecture.md`。本地 `pnpm run dev` / `dev:server` / `dev:client` 直接加载源码并自动更新，不需要手动构建；线上统一 `pnpm run build`，再由 Node/PM24 运行 `dist/server/index.mjs`。Electron 普通运行前使用 `pnpm run build:client`。`dist/` 不提交 Git，线上由服务器或 CI 从源码构建。
+运行步骤和维护边界见 `README.md` 与 `docs/architecture.md`。本地 `pnpm run dev` / `dev:server` / `dev:client` 直接加载源码并自动更新，不需要手动构建；线上统一 `pnpm run build`，再由 Node/PM2 运行 `dist/server/index.mjs`。Electron 普通运行前使用 `pnpm run build:client`。`dist/` 不提交 Git，线上由服务器或 CI 从源码构建。

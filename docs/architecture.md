@@ -1,6 +1,6 @@
 # 多 Agent 架构与维护边界
 
-应用运行时代码统一使用严格 TypeScript。Web 的终端、Antigravity、多 Agent 工作台，以及 Electron 配置页面，统一由 React + React Router + Zustand 管理。Python iTerm2 桥接（仅 macOS）保留其原生实现；Electron 的极小 ESM 引导文件、PM24/ESLint 配置和 Node 测试仍使用 JavaScript。
+应用运行时代码统一使用严格 TypeScript。Web 的终端、Antigravity、多 Agent 工作台，以及 Electron 配置页面，统一由 React + React Router + Zustand 管理。Python iTerm2 桥接（仅 macOS）保留其原生实现；Electron 的极小 ESM 引导文件、PM2/ESLint 配置和 Node 测试仍使用 JavaScript。
 
 ## 页面、状态与渲染
 
@@ -47,7 +47,7 @@ Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 H
 
 ## 运行与构建
 
-服务端开发模式使用 `tsx` 加载 TS 源码；生产模式由 Node/PM24 直接运行 `dist/server/index.mjs`，无需 TS 加载器。Electron 由 `client/main.mjs` 注册 ESM 加载器后导入 `client/main.ts`。独立 Antigravity sidecar 的清单以 Node `--import` 加载同一 checkout 的 `tsx` 和 `main.ts`；安装器识别旧 `main.mjs` 清单并保留已有启用状态。
+服务端开发模式使用 `tsx` 加载 TS 源码；生产模式由 Node/PM2 直接运行 `dist/server/index.mjs`，无需 TS 加载器。Electron 由 `client/main.mjs` 注册 ESM 加载器后导入 `client/main.ts`。独立 Antigravity sidecar 的清单以 Node `--import` 加载同一 checkout 的 `tsx` 和 `main.ts`；安装器识别旧 `main.mjs` 清单并保留已有启用状态。
 
 显式运行 `pnpm run build` 会执行：
 
@@ -55,7 +55,7 @@ Web 使用 BrowserRouter，各入口及 Agent 深链由 Server 提供同一份 H
 2. 按 `server/source-assets.ts` 的同一白名单生成 `dist/public/`，包含样式、图片、去类型后的沙箱 JS 和 PDF 静态资源，以及私有 MIME 清单。
 3. esbuild 将服务端及共享业务模块打成 `dist/server/index.mjs`，保留 `ws` 为运行依赖。编译常量移除 Vite 开发分支和源码资源发现分支；运行时仅从产物相邻目录读取资源，不依赖工作目录中的源码。
 
-`pnpm run build` 是线上唯一构建入口，替代原来的 `build:web`。`pnpm run build:client` 独立构建 Electron 配置页和 sandbox preload 到 `dist/desktop/`，不覆盖服务端产物。Git 只记录源码和依赖锁文件，`dist/` 已忽略；服务器/CI 安装构建依赖后生成产物，不将产物提交回 Git。部署携带三个服务端产物目录、包清单/锁文件和 PM24 配置，再安装生产依赖并单独配置 `.env`。普通 Server/Client 启动不构建：缺失入口/静态清单会报错退出，缺少 Web 入口返回 503；Electron 缺少页面或 preload 明确报错退出。
+`pnpm run build` 是线上唯一构建入口，替代原来的 `build:web`。`pnpm run build:client` 独立构建 Electron 配置页和 sandbox preload 到 `dist/desktop/`，不覆盖服务端产物。Git 只记录源码和依赖锁文件，`dist/` 已忽略；服务器/CI 安装构建依赖后生成产物，不将产物提交回 Git。部署携带三个服务端产物目录、包清单/锁文件和 PM2 配置，再安装生产依赖并单独配置 `.env`。普通 Server/Client 启动不构建：缺失入口/静态清单会报错退出，缺少 Web 入口返回 503；Electron 缺少页面或 preload 明确报错退出。
 
 `pnpm run dev` 不依赖发布产物，也不需要手动 build：
 
