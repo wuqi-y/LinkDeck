@@ -173,6 +173,19 @@ test('local markdown links render as file citations that open the viewer instead
   assert.deepEqual(opened, [['/p/src/Routes.tsx#L22'], ['docs/My Notes.md#L1']]);
 });
 
+test('Windows drive links with Chinese directories preserve the path and line on click', async t => {
+  const dom = await reactDom(t);
+  const opened = [];
+  const forward = 'E:/前端/chongdianzhuang/admin/yimi-admin/util/device_action.js:158';
+  const backward = 'c:\\前端\\front-new\\front\\src\\utils\\deviceConnect.js:839';
+  const text = '[当前修改](' + forward + ') 和 [过滤逻辑](' + backward + ')';
+  await dom.render(createElement(CodexTranscript, { rows: [say('t1', 'f', text)], onOpenFile: path => opened.push(path) }));
+  const cites = [...dom.document.querySelectorAll('.cx-cite')];
+  assert.deepEqual(cites.map(c => c.textContent), ['device_action.js (line 158)', 'deviceConnect.js (line 839)']);
+  for (const cite of cites) await dom.act(async () => cite.click());
+  assert.deepEqual(opened, [forward, backward]);
+});
+
 test('summarizeTurnEdits merges repeated paths, sums counts, splits dir/name, sorts, and skips declined', () => {
   const edits = summarizeTurnEdits([
     {

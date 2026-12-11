@@ -6,7 +6,10 @@ const LINE_SUFFIX = /(?:#L?(\d+)(?:-L?(\d+))?|:(\d+)(?::\d+)?(?:-(\d+))?)$/;
 export function isLocalFile(value: string) {
   if (/^file:\/\//i.test(value)) return true;
   value = value.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?::\d+)?(?:-\d+)?)$/, '');
-  if (/^[a-z][a-z\d+.-]*:/i.test(value) || value.startsWith('//') || /[\r\n]/.test(value)) return false;
+  if (value.startsWith('//') || /[\r\n]/.test(value)) return false;
+  // A drive letter resembles a URL scheme. Markdown encodes backslashes as %5C.
+  if (/^[a-z]:(?:[\\/]|%5c)/i.test(value)) return true;
+  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return false;
   return /^(?:\.{1,2}\/|~\/|\/)/.test(value)
     || /^[^\s<>]+\/[^\s<>]+$/.test(value)
     || /^(?:[\w@-][\w .@-]*\.[a-z][\w-]*|\.[\w.-]+|Dockerfile|Makefile|LICENSE)(?:#L?\d+(?:-L?\d+)?|:\d+(?::\d+)?)?$/i.test(value);
