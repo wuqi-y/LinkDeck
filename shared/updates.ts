@@ -1,6 +1,11 @@
-/** Resolve only when updating. An installation without a feed can still run normally. */
+declare const __PACKAGED_UPDATE_URL__: string;
+
+export function configuredUpdateUrl() {
+  return process.env.LINKDECK_UPDATE_URL ?? (typeof __PACKAGED_UPDATE_URL__ === 'string' ? __PACKAGED_UPDATE_URL__ : '');
+}
+
 export function updateBaseUrl() {
-  const raw = process.env.LINKDECK_UPDATE_URL;
+  const raw = configuredUpdateUrl();
   if (!raw) throw new Error('未配置更新地址 LINKDECK_UPDATE_URL');
   const url = new URL(raw);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {

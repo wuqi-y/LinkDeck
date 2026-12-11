@@ -23,7 +23,7 @@ import { createUpdateBackend } from './update/backend.ts';
 import { UpdateSettings } from './update/storage.ts';
 import { fetchIndex } from './update/network.ts';
 import { markMacReady, readInstallFailure } from './update/mac.ts';
-import { PROJECT_URL } from '../shared/updates.ts';
+import { configuredUpdateUrl, PROJECT_URL } from '../shared/updates.ts';
 import { discoverChrome, openChromeSetup } from './browser/discovery.ts';
 
 // Development loads the same .env as the publisher. Do not pass publishing
@@ -305,7 +305,7 @@ async function bootstrap() {
   };
   const updater = new ClientUpdater({
     version: app.getVersion(), platform: process.platform, arch: process.arch,
-    enabled: app.isPackaged && Boolean(process.env.LINKDECK_UPDATE_URL) && (process.platform === 'darwin' || process.platform === 'win32'),
+    enabled: app.isPackaged && Boolean(configuredUpdateUrl()) && (process.platform === 'darwin' || process.platform === 'win32'),
     settings: new UpdateSettings(path.join(dataPath, 'update-settings.json')),
     readIndex: fetchIndex,
     publicKey: () => readFile(path.join(app.isPackaged ? process.resourcesPath : root, app.isPackaged ? 'updates/public-key.pem' : 'electron/update-public-key.pem'), 'utf8'),

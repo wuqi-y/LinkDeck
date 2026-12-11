@@ -2,6 +2,7 @@ import { build as viteBuild } from 'vite';
 import { build, transform } from 'esbuild';
 import { readFile, rm } from 'node:fs/promises';
 import { preloadOptions } from './preload.ts';
+import { updateBaseUrl } from '../shared/updates.ts';
 
 /** Bundle the installed client independently of the checkout and its TS loader. */
 export async function buildClient() {
@@ -21,6 +22,8 @@ export async function buildClient() {
     banner: { js: "import { createRequire as createBundleRequire } from 'node:module'; const require = createBundleRequire(import.meta.url);" },
     define: {
       __CLIENT_BUILD__: 'true',
+      // Only the public feed is embedded. Publisher credentials stay in the build environment.
+      __PACKAGED_UPDATE_URL__: JSON.stringify(process.env.LINKDECK_UPDATE_URL ? updateBaseUrl().href : ''),
       __BROWSER_RECORDER_SOURCE__: JSON.stringify(browserRecorder),
       __AGY_RENDERER_SOURCE__: JSON.stringify(renderer.code.replace('export async function rendererUsage', 'async function rendererUsage').trim()),
     },
