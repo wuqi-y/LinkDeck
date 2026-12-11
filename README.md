@@ -95,7 +95,7 @@ HTTPS/WSS 保护传输链路，中转服务可以读取终端内容，请部署�
 
 ## 社区交流
 
-论坛：[linux.do](https://linux.do/)
+非常好的论坛社区推荐：[linux.do](https://linux.do/)
 
 # 📩 Disclaimer | 免责声明
 
