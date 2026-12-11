@@ -1,11 +1,11 @@
 import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { artifactUrl, MAX_INDEX_BYTES, verifyFile } from './manifest.ts';
-import { UPDATE_BASE_URL, type ReleaseFile } from '../../shared/updates.ts';
+import { updateBaseUrl, type ReleaseFile } from '../../shared/updates.ts';
 import { errorCode } from '../../shared/errors.ts';
 
 export async function fetchIndex(fetchImpl = fetch): Promise<Buffer> {
-  const response = await fetchImpl(new URL('index.json', UPDATE_BASE_URL), { signal: AbortSignal.timeout(20_000), redirect: 'error', cache: 'no-store' });
+  const response = await fetchImpl(new URL('index.json', updateBaseUrl()), { signal: AbortSignal.timeout(20_000), redirect: 'error', cache: 'no-store' });
   if (!response.ok) throw new Error(`读取版本历史失败：HTTP ${response.status}`);
   if (!response.body) throw new Error('更新索引响应为空');
   const chunks: Uint8Array[] = []; let length = 0;

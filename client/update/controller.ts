@@ -29,7 +29,7 @@ export class ClientUpdater {
   constructor(private options: UpdateOptions) {
     this.now = options.now || Date.now;
     this.state = { status: options.enabled ? 'idle' : 'disabled', currentVersion: options.version, available: null, autoCheck: true,
-      progress: null, lastCheckedAt: null, error: options.enabled ? null : '当前为开发模式或不支持自动更新的平台，请使用正式安装版。' };
+      progress: null, lastCheckedAt: null, error: options.enabled ? null : '自动更新需要正式安装版、受支持的平台和已配置的 LINKDECK_UPDATE_URL。' };
   }
   getState = (): UpdateState => structuredClone(this.state);
   private patch(value: Partial<UpdateState>) { Object.assign(this.state, value); this.options.publish(this.getState()); }

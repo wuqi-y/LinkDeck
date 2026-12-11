@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createPublicKey } from 'node:crypto';
 import { prepareRelease, publishR2, validateReleaseTarget, type ReleaseStore } from './r2-publish.ts';
 import { r2Store } from './r2-store.ts';
+import { updateBaseUrl } from '../shared/updates.ts';
 import { compareVersions, verifyIndex } from '../client/update/manifest.ts';
 import { generateReleaseNotes, releaseChanges } from './release-notes.ts';
 
@@ -35,6 +36,7 @@ export async function runRelease(args: string[], { root = process.cwd(), env = p
   verifyPublic?: Parameters<typeof publishR2>[0]['verifyPublic']; log?: (message: string) => void;
 } = {}) {
   const { notesPath, artifacts, target, dryRun } = releaseArguments(args);
+  if (!verifyPublic) updateBaseUrl();
   const { version } = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
   compareVersions(version, version);
   const privatePath = env.LINKDECK_UPDATE_PRIVATE_KEY || resolve(homedir(), '.config/linkdeck/update-private.pem');

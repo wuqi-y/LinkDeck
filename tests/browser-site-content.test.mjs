@@ -9,7 +9,7 @@ test('local native sites use sibling loopback names while public HTTP origins re
   assert.equal(serverOrigin(control, 'PUBLIC_ORIGIN').origin, control);
   const sites = new BrowserSites(proxy, control, () => {});
   assert.equal(sites.frameOrigin, 'http://*.apps.linkdeck.localhost:8787'); sites.close();
-  for (const origin of ['http://relay.example.org', 'http://localhost.evil.test', 'http://192.168.1.2', control + '/', 'http://user:pass@localhost:8787']) assert.throws(() => serverOrigin(origin, 'PUBLIC_ORIGIN'));
+  for (const origin of ['http://remote.example.org', 'http://localhost.evil.test', 'http://192.168.1.2', control + '/', 'http://user:pass@localhost:8787']) assert.throws(() => serverOrigin(origin, 'PUBLIC_ORIGIN'));
   assert.throws(() => new BrowserSites(proxy, 'http://127.0.0.1:8787', () => {}), /不同子域名/);
   assert.throws(() => proxyBase(control, control), /隔离/);
   assert.throws(() => proxyBase('http://127.0.0.1:8787', control), /localhost/);

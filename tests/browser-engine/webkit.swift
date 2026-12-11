@@ -1,5 +1,5 @@
 // Isolated WebKit engine harness: no listening socket and no access to Safari's data store.
-// Input: JSON array [{"name":"case", "origin":"http://relay.example.org:8787", "html":"..."}].
+// Input: JSON array [{"name":"case", "origin":"http://s.sites.linkdeck.test:8787", "html":"..."}].
 // Each document finishes with window.__testReport({pass:true,...}).
 import AppKit
 import WebKit

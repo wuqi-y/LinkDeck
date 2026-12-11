@@ -305,7 +305,7 @@ async function bootstrap() {
   };
   const updater = new ClientUpdater({
     version: app.getVersion(), platform: process.platform, arch: process.arch,
-    enabled: app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32'),
+    enabled: app.isPackaged && Boolean(process.env.LINKDECK_UPDATE_URL) && (process.platform === 'darwin' || process.platform === 'win32'),
     settings: new UpdateSettings(path.join(dataPath, 'update-settings.json')),
     readIndex: fetchIndex,
     publicKey: () => readFile(path.join(app.isPackaged ? process.resourcesPath : root, app.isPackaged ? 'updates/public-key.pem' : 'electron/update-public-key.pem'), 'utf8'),

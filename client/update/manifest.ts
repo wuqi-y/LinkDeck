@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, sign, verify } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { UPDATE_APP_ID, UPDATE_BASE_URL, type ReleaseIndex, type ReleaseEntry, type ReleaseFile, type SignedIndex } from '../../shared/updates.ts';
+import { UPDATE_APP_ID, updateBaseUrl, type ReleaseIndex, type ReleaseEntry, type ReleaseFile, type SignedIndex } from '../../shared/updates.ts';
 
 export const MAX_INDEX_BYTES = 4 * 1024 * 1024;
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -71,7 +71,7 @@ export function updateFile(release: ReleaseEntry, platform: string, arch: string
   if (!release.available || !file) throw new Error('此版本没有适用于当前系统架构的更新包');
   return file;
 }
-export function artifactUrl(file: ReleaseFile) { return new URL(file.path, UPDATE_BASE_URL).href; }
+export function artifactUrl(file: ReleaseFile) { return new URL(file.path, updateBaseUrl()).href; }
 export async function verifyFile(path: string, expected: ReleaseFile) {
   if ((await stat(path)).size !== expected.size) throw new Error('更新文件大小不匹配');
   const hash = createHash('sha512');

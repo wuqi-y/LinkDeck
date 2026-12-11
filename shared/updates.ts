@@ -1,4 +1,14 @@
-export const UPDATE_BASE_URL = 'https://updates.example.org/';
+/** Resolve only when updating. An installation without a feed can still run normally. */
+export function updateBaseUrl() {
+  const raw = process.env.LINKDECK_UPDATE_URL;
+  if (!raw) throw new Error('未配置更新地址 LINKDECK_UPDATE_URL');
+  const url = new URL(raw);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new Error('LINKDECK_UPDATE_URL 必须是无凭据、查询参数和片段的 HTTPS 地址');
+  }
+  if (!url.pathname.endsWith('/')) url.pathname += '/';
+  return url;
+}
 export const PROJECT_URL = 'https://github.com/wuqi-y/LinkDeck';
 export const UPDATE_APP_ID = 'com.linkdeck.client';
 export type UpdatePlatform = 'darwin' | 'win32';

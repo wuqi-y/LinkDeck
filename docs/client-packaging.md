@@ -15,7 +15,7 @@
 
 版本号取根目录 `package.json`。Mac 安装包须在本地 macOS 构建，两种 CPU 均可交叉打包。Windows 推荐在本地 Windows 构建，也已验证可在 Mac 上生成安装器；Windows 原生模块加载及安装运行需在 Windows 验证。当前只提供 Windows x64 安装器。
 
-更新统一通过 Cloudflare R2 发布，使用用户已创建的 `linkdeck` 桶及 `updates.example.org`。本地打包不自动上传；构建完成后执行 `npm run release:r2` 自动生成更新总结并上传当前版本已有的完整产物，也可使用 `npm run release:r2::mac:x64`、`npm run release:r2::mac:arm64`、`npm run release:r2::win:x64` 选择平台。模型与 R2 配置、人工说明、签名、8 GB / 10 版双重清理及发布恢复见 [客户端更新发布](client-updates.md)。
+更新通过 Cloudflare R2 发布。发布端在私有配置中设置存储桶和 `LINKDECK_UPDATE_URL`；客户端从启动环境读取更新地址。构建完成后执行 `npm run release:r2` 上传当前版本已有的完整产物，也可使用 `npm run release:r2::mac:x64`、`npm run release:r2::mac:arm64`、`npm run release:r2::win:x64` 选择平台。签名、保留策略与发布恢复见[客户端更新发布](client-updates.md)。
 
 需要一键完成打包和上传时，使用以下带 `:build` 后缀的发布命令。它们沿用当前 `package.json` 版本，打包成功后才生成更新总结并上传 R2，任一步失败都会停止。
 

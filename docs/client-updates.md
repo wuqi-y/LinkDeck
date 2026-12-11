@@ -1,10 +1,10 @@
 # LinkDeck 更新与 R2 发布
 
-更新源为 `https://updates.example.org/`，存储桶为 `linkdeck`。客户端无需令牌，更新不经过业务 Server。GitHub Release 记录版本说明及当前版本的 R2 下载链接，安装包仅上传 R2；发布 Release 不触发 GitHub Actions 打包。
+发布端在本机环境中设置 `LINKDECK_UPDATE_URL`，填写供使用者访问的 HTTPS 更新源。桌面客户端从启动进程环境读取同名变量；未配置时自动更新关闭。真实部署地址只用于私有配置。GitHub Release 中的下载链接对读者可见，公开发布请使用专门的公共分发地址。
 
 ## 一次性配置
 
-1. Cloudflare 控制台 → R2 → `linkdeck` → 设置 → 自定义域名，绑定 `updates.example.org`，等待域名及证书状态正常。不要 CNAME 到 `r2.dev`。
+1. 在 Cloudflare 控制台的 R2 存储桶设置中绑定用于分发的自定义域名，等待证书生效。
 2. 使用 Standard 存储。在该域名为 `/index.json` 配置绕过缓存；`/releases/*` 遵循源站 `Cache-Control` 长期缓存，避免缓存未上传对象的 404。不要给更新域名开启要求交互验证的挑战或 Cloudflare Access 登录。
 3. 创建只允许访问 `linkdeck` 桶的对象读写凭据。填写本地 `.env`，不要填写截图上方的 Cloudflare API 令牌：
 

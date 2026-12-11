@@ -11,6 +11,8 @@ import { decryptCredential } from '../client/credentials.ts';
 import { machineDigest } from '../client/identity.ts';
 import { keys, releaseFixture, indexOf } from './helpers/updates.mjs';
 
+test.before(() => { process.env.LINKDECK_UPDATE_URL = 'https://updates.example.org/'; });
+
 async function directory(t) { const dir = await mkdtemp(join(tmpdir(), 'linkdeck-update-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
 const targets = [['darwin', 'x64'], ['darwin', 'arm64'], ['win32', 'x64']];
 function releaseFor(version, platform, arch) {

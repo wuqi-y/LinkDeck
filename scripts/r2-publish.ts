@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { UPDATE_APP_ID, UPDATE_BASE_URL, type ReleaseEntry, type ReleaseFile, type ReleaseIndex } from '../shared/updates.ts';
+import { UPDATE_APP_ID, updateBaseUrl, type ReleaseEntry, type ReleaseFile, type ReleaseIndex } from '../shared/updates.ts';
 import { compareVersions, releaseFilePath, signIndex, verifyIndex } from '../client/update/manifest.ts';
 import { planRetention, STORAGE_LIMIT, VERSION_LIMIT, type StoredObject } from './r2-retention.ts';
 
@@ -72,7 +72,7 @@ export async function prepareRelease({ version, notes, artifacts, target = 'all'
   return { release, objects };
 }
 export async function publishR2({ store, release, objects, privateKey, publicKey, dryRun = false, log = console.log, verifyPublic = async (file: ReleaseFile) => {
-  const response = await fetch(new URL(file.path, UPDATE_BASE_URL), { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(20_000) });
+  const response = await fetch(new URL(file.path, updateBaseUrl()), { method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(20_000) });
   if (!response.ok || Number(response.headers.get('content-length')) !== file.size) throw new Error(`公开下载地址未就绪：${file.path}（HTTP ${response.status}）`);
 } }: { store: ReleaseStore; release: ReleaseEntry; objects: PublishObject[]; privateKey: string; publicKey: string; dryRun?: boolean; log?: (message: string) => void; verifyPublic?: (file: ReleaseFile) => Promise<void> }) {
   const empty: ReleaseIndex = { schema: 1, appId: UPDATE_APP_ID, releases: [release] };

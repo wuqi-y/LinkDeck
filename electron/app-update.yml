@@ -1,4 +1,2 @@
 # Feed URL is pinned to a verified release by the main process before checking.
-provider: generic
-url: https://updates.example.org/
 updaterCacheDirName: linkdeck-updater
