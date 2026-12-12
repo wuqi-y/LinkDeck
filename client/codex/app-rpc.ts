@@ -4,15 +4,17 @@ import { object } from '../../shared/agents.ts';
 import { JsonRpc, type RpcEvents } from './rpc.ts';
 import { rendererBridgeExpression } from './app-renderer.ts';
 import { openAppRenderer, verifyAppRuntime } from './app-discovery.ts';
-import { connectedDesktopService, DesktopRpc, processTable } from './discovery.ts';
+import { appExecutable, connectedDesktopService, DesktopRpc, parseProcessTable, processTable } from './discovery.ts';
+import { prefersSharedBackend } from './app-version.ts';
 import { windowsStdioPeer } from './windows-stdio.ts';
 import { openCliProxy } from './cli-proxy.ts';
 
 /** Select once per connection. A failed write never switches transports. */
 export async function desktopTransport(home: string, events: RpcEvents) {
   if (process.platform === 'win32') {
-    const peer = await windowsStdioPeer(home, await processTable());
-    if (!peer) return new AppBridgeRpc(events);
+    const table = await processTable();
+    const peer = await windowsStdioPeer(home, table);
+    if (!peer) return legacyDesktopTransport(table, events);
     return new DesktopRpc('unix://', home, events, {
       expectedPid: peer.pid,
       makeSocket: () => openCliProxy(peer.cli, peer.socketPath, { ...process.env, CODEX_HOME: home }),
@@ -31,6 +33,17 @@ export async function desktopTransport(home: string, events: RpcEvents) {
         return peer?.pid === service.pid && peer.socketPath === service.socketPath;
       },
     });
+  }
+  return legacyDesktopTransport(await processTable(), events);
+}
+
+async function legacyDesktopTransport(table: string, events: RpcEvents) {
+  const apps = new Set([...parseProcessTable(table).values()].map(p => p.command).filter(appExecutable));
+  for (const executable of apps) {
+    const application = process.platform === 'win32' ? executable : dirname(dirname(dirname(executable)));
+    if (await prefersSharedBackend(application, process.platform)) {
+      throw Object.assign(new Error('请在 Codex 设置中点击「重启并连接新版 Codex」'), { code: 'CODEX_SHARED_REQUIRED' });
+    }
   }
   return new AppBridgeRpc(events);
 }

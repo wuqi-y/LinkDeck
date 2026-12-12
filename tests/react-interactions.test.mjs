@@ -441,7 +441,11 @@ for (const platform of ['darwin', 'win32']) test(`${platform} can switch an inco
   const mode = { status: 'enabled', detail: '入口已验证' };
   const client = createDesktop({ platform, getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]),
     codexProjects: () => ok([{ id: 'p', name: 'Project' }]), sessionsEnabled: () => ok(false), onState: () => () => {},
-    codexSharedMode: () => ok(mode), connectCodexBackend: () => { restarts++; return ok(mode); },
+    codexSharedMode: () => ok({ ...mode, sharedBackend: true, status: 'disabled' }), connectCodexBackend: () => {
+      restarts++;
+      client.store.setState({ host: { ...host, agents: { codex: { health: 'writable', detail: '连接已验证' } } } });
+      return ok({ ...mode, sharedBackend: true });
+    },
     connect: () => { reconnects++; return ok({ ...host, agents: { codex: { health: 'writable', detail: '连接已验证' } } }); },
   });
   await dom.render(routed(createElement(DesktopPage, { client })));
@@ -450,10 +454,8 @@ for (const platform of ['darwin', 'win32']) test(`${platform} can switch an inco
   const button = dom.document.getElementById('codex-connect-backend');
   assert.equal(button.textContent, '重启并连接新版 Codex');
   await dom.click('#codex-connect-backend');
-  assert.equal(button.textContent, '保存并重连');
-  await dom.click('#codex-connect-backend');
   assert.equal(restarts, 1);
-  assert.equal(reconnects, 1);
+  assert.equal(reconnects, 0);
   assert.equal(button.disabled, true);
 });
 

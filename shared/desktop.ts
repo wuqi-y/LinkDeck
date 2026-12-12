@@ -23,7 +23,7 @@ export interface DeviceCredentials { deviceId: string; password: string }
 export interface ConnectInput extends CodexAccess { serverUrl: string; name: string; token: string; projectIds: string[]; pluginIds: string[]; codexProjectIds: string[] }
 export interface Choice { id: string; name: string; root?: string }
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
-export interface CodexSharedMode { status: 'enabled' | 'disabled' | 'stopped' | 'unknown'; detail: string }
+export interface CodexSharedMode { status: 'enabled' | 'disabled' | 'stopped' | 'unknown'; detail: string; sharedBackend?: boolean }
 export type WindowsWindowAction = 'close' | 'minimize' | 'toggle-maximize';
 export interface DesktopApi {
   chromeDiscovery(): Promise<Result<ChromeDiscovery>>;

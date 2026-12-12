@@ -11,6 +11,7 @@ import type {
 } from '../../shared/codex.ts';
 import { type CodexRpc, type RpcEvents, type RpcFactory, type RpcId } from './rpc.ts';
 import { desktopTransport } from './app-rpc.ts';
+import { errorCode } from '../../shared/errors.ts';
 import { codexProjectForCwd, type CodexProject, type CodexThread } from './store.ts';
 import { sameCodexPath as samePath } from './paths.ts';
 import { appPermissionOverrides } from './permissions.ts';
@@ -296,9 +297,9 @@ export class CodexControl {
       const reason = errorMessage(error);
       // Electron explicitly rejects this message on newer builds. Retrying the same
       // handshake cannot restore writes; a manual reconnect can probe a changed App.
-      this.unsupportedBridge = /["']mcp-request["'] is not implemented in Electron\b/i.test(reason);
+      this.unsupportedBridge = errorCode(error) === 'CODEX_SHARED_REQUIRED' || /["']mcp-request["'] is not implemented in Electron\b/i.test(reason);
       this.detail = this.unsupportedBridge
-        ? '此版本已停用旧消息接口。请在 Codex 设置中点击「重启并连接新版 Codex」，完成后保存并重连。'
+        ? '此版本已停用旧消息接口。请在 Codex 设置中点击「重启并连接新版 Codex」。'
         : `Codex 续聊不可用：${reason}；将自动重试 App 直连`;
     }
   }

@@ -7,7 +7,7 @@ function fixture(overrides = {}) {
   const calls = [];
   let phase = 'running', exits = 0;
   const options = {
-    platform: 'darwin', locate: async () => application, pause: async () => {}, peer: async () => undefined,
+    platform: 'darwin', locate: async () => application, prefersShared: async () => false, pause: async () => {}, peer: async () => undefined,
     probe: async () => { if (phase !== 'opened') throw Object.assign(new Error('not enabled'), { code: 'ENOENT' }); return { pid: 200, port: 4999 }; },
     run: async (file, args) => {
       calls.push({ file, args });

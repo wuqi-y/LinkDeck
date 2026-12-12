@@ -5,6 +5,15 @@ import { appDebugCandidates, locateAppDebugFile, netstatListeners, windowsAppDeb
 import { appExecutable, codexCli, desktopServerPids, inspectSharedService, processTable } from '../client/codex/discovery.ts';
 import { appLaunchEnv, createSharedModeController, locateWindowsApp, windowsAppPids } from '../client/codex/restart.ts';
 import { samePath } from '../client/codex/control.ts';
+import { selectWindowsDesktopPeer } from '../client/codex/windows-stdio.ts';
+
+test('sibling servers reuse one stable peer while independent desktops remain ambiguous', () => {
+  const first = { desktopPid: 10, pid: 40, started: '20261212083000000000' };
+  const second = { desktopPid: 10, pid: 30, started: '20261212083100000000' };
+  assert.equal(selectWindowsDesktopPeer([]), undefined);
+  for (const peers of [[first], [first, second], [second, first]]) assert.equal(selectWindowsDesktopPeer(peers), first);
+  assert.throws(() => selectWindowsDesktopPeer([first, { ...second, desktopPid: 20 }]), /多个 Codex 桌面实例/);
+});
 
 const LOCAL = 'C:\\Users\\me\\AppData\\Local';
 const APP = LOCAL + '\\Programs\\Codex\\Codex.exe';
@@ -150,6 +159,7 @@ function windowsFixture({ application = APP, exitOnQuit = true, forceError = fal
   const controller = createSharedModeController({
     platform: 'win32', env: { Path: 'C:\\Windows', LOCALAPPDATA: LOCAL, CLIENT_TOKEN: 'secret' },
     pause: async () => {},
+    prefersShared: async () => shared,
     windowsPrepare: async () => LOCAL + '\\LinkDeck\\test-adapter.exe',
     windowsPeer: async () => shared && phase === 'opened' ? { pid: 202, desktopPid: 200 } : undefined,
     exists: async file => { if (!installedAlias || file !== STORE_ALIAS) throw missing(); },
@@ -190,8 +200,9 @@ function windowsFixture({ application = APP, exitOnQuit = true, forceError = fal
 
 test('Windows shared mode keeps the MSIX identity and waits for the desktop handshake', async () => {
   const f = windowsFixture({ application: STORE_APP, shared: true });
-  assert.equal((await f.controller.connect(undefined, true)).status, 'enabled');
-  assert.equal((await f.controller.connect(undefined, true)).status, 'enabled');
+  assert.equal((await f.controller.read()).sharedBackend, true);
+  assert.equal((await f.controller.connect()).sharedBackend, true);
+  assert.equal((await f.controller.connect()).status, 'enabled');
   const launches = f.calls.filter(call => call.options);
   assert.equal(launches.length, 1);
   assert.deepEqual(launches[0].request, { file: STORE_ALIAS, args: '' });

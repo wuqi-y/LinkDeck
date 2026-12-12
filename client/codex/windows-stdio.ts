@@ -107,6 +107,12 @@ export async function windowsStdioPeer(home: string, table: string, pids?: numbe
     const pid = Number(marker), server = processes.get(pid);
     if (server?.parent === workerPid && same(server.command, cli)) peers.push({ pid, socketPath, desktopPid, cli, started: server.started });
   }
-  if (peers.length > 1) throw new Error('多个桌面后台同时连接，请先关闭多余实例');
-  return peers[0];
+  return selectWindowsDesktopPeer(peers);
+}
+
+export function selectWindowsDesktopPeer<T extends { desktopPid: number; started?: string; pid: number }>(peers: T[]): T | undefined {
+  if (peers.some(peer => peer.desktopPid !== peers[0].desktopPid)) throw new Error('多个 Codex 桌面实例同时连接，请先关闭多余实例');
+  // OWL can initialize sibling servers for one desktop. Keep the oldest verified
+  // server across process-table reorderings and the arrival of newer siblings.
+  return peers.sort((a, b) => (a.started ?? '~').localeCompare(b.started ?? '~', 'en') || a.pid - b.pid)[0];
 }

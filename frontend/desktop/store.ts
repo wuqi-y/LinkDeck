@@ -153,8 +153,7 @@ export function createDesktop(api: DesktopApi) {
         const result = unwrap(await api.connectCodexBackend());
         if (result.status !== 'enabled') throw new Error('App 直连入口未确认，请刷新后重试');
         if (gen !== generation) return;
-        // Verified success only marks a reconnect as needed. Saving project access remains explicit.
-        store.setState({ codexSharedMode: result, codexReconnectRequired: true });
+        store.setState({ codexSharedMode: result, codexReconnectRequired: !result.sharedBackend });
       } catch (error) {
         if (gen !== generation) return;
         // Restart can succeed even if its verification times out. Re-read the

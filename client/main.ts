@@ -352,9 +352,15 @@ async function bootstrap() {
   handle('client:connect-codex-backend', async () => {
     if (savingConnection) throw new Error('连接配置正在保存，请稍后重启 App');
     const target = window?.webContents;
-    return codexSharedMode.connect(detail => {
-      if (target && !target.isDestroyed()) target.send('client:codex-setup-progress', detail);
-    }, connection.state.agents.codex?.health === 'incompatible');
+    savingConnection = true;
+    try {
+      const mode = await codexSharedMode.connect(detail => {
+        if (target && !target.isDestroyed()) target.send('client:codex-setup-progress', detail);
+      }, connection.state.agents.codex?.health === 'incompatible');
+      // Rebind only the saved Codex subscription. Other sessions and unsaved grants stay intact.
+      if (mode.sharedBackend && codexControl.codexRemoteEnabled && connection.state.relay === 'online') await connection.configureCodex(true);
+      return mode;
+    } finally { savingConnection = false; }
   });
   handle<unknown>('client:set-codex-remote-enabled', async enabled => {
     if (typeof enabled !== 'boolean') throw new Error('Codex 远程访问开关格式无效');

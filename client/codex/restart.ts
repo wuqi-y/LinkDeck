@@ -10,6 +10,7 @@ import { appExecutable, connectedDesktopService, desktopServerPids, inspectShare
 import { inspectAppBridge } from './app-discovery.ts';
 import { codexHome } from './store.ts';
 import { prepareWindowsStdio, windowsStdioPeer } from './windows-stdio.ts';
+import { prefersSharedBackend } from './app-version.ts';
 
 const POLL_ATTEMPTS = 30, POLL_INTERVAL_MS = 1000, POLL_TIMEOUT_MS = 30_000;
 const WINDOWS_CLOSE_GRACE_POLLS = 3;
@@ -22,6 +23,7 @@ type Spawn = (file: string, args: string[], options: SpawnOptions) => ChildProce
 interface RestartOptions {
   platform: string;
   locate: (table: string) => Promise<string>;
+  prefersShared: (application: string) => Promise<boolean>;
   probe: () => Promise<{ pid: number; port: number }>;
   run: Run;
   pause: (ms: number) => Promise<unknown>;
@@ -220,6 +222,7 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
   const options: RestartOptions = {
     platform: process.platform, probe: () => inspectAppBridge(), pause, run: runCommand, spawn: spawnProcess, exists: fileAccess, env: process.env,
     locate: table => options.platform === 'win32' ? locateWindowsApp(table, options) : locateChatGpt(table),
+    prefersShared: application => prefersSharedBackend(application, options.platform),
     home: resolve(codexHome), windowsPrepare: prepareWindowsStdio, windowsPeer: windowsStdioPeer,
     peer: pids => connectedDesktopService(options.home, 'unix://', options.run, pids),
     prepare: async application => {
@@ -239,18 +242,17 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
   const label = (application?: string) => windows ? application ? windowsName(application) : 'App' : 'ChatGPT';
   let progress = '';
   const assertPlatform = () => { if (options.platform !== 'darwin' && !windows) throw new Error('App 直连目前仅支持 macOS 与 Windows'); };
-  async function inspect(table: string, application: string, expected?: { pid: number; socketPath: string }, requireWindowsStdio = false): Promise<CodexSharedMode> {
+  async function inspect(table: string, application: string, expected?: { pid: number; socketPath: string }, requireShared = false): Promise<CodexSharedMode> {
     const pids = appPids(table, application);
     if (!pids.length) return { status: 'stopped', detail: `${label(application)} 未运行；可点击启用 App 直连。` };
     if (windows) {
       if (await options.windowsPeer(options.home, table, pids)) return { status: 'enabled', detail: '已验证桌面与本机 Codex 共享同一后台。' };
-      if (requireWindowsStdio) return { status: 'disabled', detail: '正在等待桌面连接共享后台。' };
     } else {
       const peer = await options.peer(pids);
       if (expected && peer && (expected.pid !== peer.pid || expected.socketPath !== peer.socketPath)) throw new Error('桌面连接的后台已更换，请重新检查');
       if (peer) return { status: 'enabled', detail: '已验证桌面与本机 Codex 共享同一后台。' };
-      if (expected) return { status: 'disabled', detail: '正在等待桌面连接共享后台。' };
     }
+    if (requireShared) return { status: 'disabled', detail: 'Codex App 尚未连接共享后台。' };
     try {
       const bridge = await options.probe();
       if (!pids.includes(bridge.pid)) throw new Error('调试入口属于另一个 App 进程');
@@ -271,7 +273,12 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
     if (adapter) env.CODEX_CLI_PATH = adapter;
     await launchWindowsApp(application, adapter ? '' : APP_DEBUG_ARGS.join(' '), env, options.spawn);
   }
-  async function read() { assertPlatform(); const table = await processes(); return inspect(table, await options.locate(table)); }
+  async function read() {
+    assertPlatform();
+    const table = await processes(), application = await options.locate(table);
+    const shared = await options.prefersShared(application);
+    return { ...await inspect(table, application, undefined, shared), ...(shared && { sharedBackend: true }) };
+  }
   async function connect(updateProgress: (detail: string) => void, shared: boolean): Promise<CodexSharedMode> {
     let application: string, launchPath: string, previous: number[], previousServers: number[], name = label();
     const stopTargets: WindowsStopTarget[] = [];
@@ -279,6 +286,7 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
     try {
       assertPlatform();
       const table = await processes(); application = await options.locate(table); name = label(application);
+      shared ||= await options.prefersShared(application);
       previous = appPids(table, application); previousServers = desktopServerPids(table, previous);
       if (shared) {
         if (previous.length > 1) throw new Error('发现多个桌面实例，请先关闭多余实例');
@@ -289,8 +297,8 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
           if (previousServers.includes(service.pid)) throw new Error('共享服务属于即将退出的 App 进程');
         }
       }
-      const state = await inspect(table, application, service, Boolean(adapter));
-      if (state.status === 'enabled') return state;
+      const state = await inspect(table, application, service, shared);
+      if (state.status === 'enabled') return { ...state, ...(shared && { sharedBackend: true }) };
       launchPath = windows ? await windowsLaunchPath(application, options) : application;
       if (windows && previous.length) {
         const key = windowsInstallKey(application);
@@ -345,9 +353,9 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
         const table = await processes(), pids = appPids(table, application);
         detectedApp ||= pids.length > 0;
         if (pids.some(pid => previous.includes(pid))) throw new Error(`${name} 仍为重启前的进程`);
-        const state = await inspect(table, application, service, Boolean(adapter));
+        const state = await inspect(table, application, service, shared);
         if (state.status === 'enabled' && pids.length === 1) {
-          if (confirmedPid === pids[0]) return { ...state, detail: `${name} ${previous.length ? '已重启' : '已启动'}。${state.detail}` };
+          if (confirmedPid === pids[0]) return { ...state, ...(shared && { sharedBackend: true }), detail: `${name} ${previous.length ? '已重启' : '已启动'}。${state.detail}` };
           confirmedPid = pids[0];
         } else confirmedPid = undefined;
         if (pollExpired(attempt, since)) break;
