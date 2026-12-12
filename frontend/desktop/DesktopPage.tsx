@@ -300,7 +300,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-label': { className: 'status-pill ' + (s.codexRemoteSaving ? 'connecting' : remoteEnabled ? 'online' : '') },
     'codex-remote-status': { className: s.codexRemoteError ? 'error' : 'panel-card-note', role: s.codexRemoteError ? 'alert' : 'status' },
     'codex-connect-backend': {
-      disabled: !s.ready || configuring || s.codexModeReading || !mode || mode.status === 'unknown' || (mode.status === 'enabled' && !reconnectAction && !(mac && codexIncompatible)),
+      disabled: !s.ready || configuring || s.codexModeReading || !mode || mode.status === 'unknown' || (mode.status === 'enabled' && !reconnectAction && !((mac || win) && codexIncompatible)),
       'aria-busy': switching || s.connecting, onClick: () => void (reconnectAction ? client.connect() : client.connectCodexBackend()),
     },
     'codex-mode-label': { className: 'status-pill ' + (switching || s.codexModeReading ? 'connecting' : windowsCodexNeedsReconnect ? 'warning' : mode?.status === 'enabled' ? 'online' : mode?.status === 'unknown' ? 'error' : '') },
@@ -352,7 +352,7 @@ export function DesktopPage({ client: supplied }: { client?: Desktop }) {
     'codex-remote-label': s.codexRemoteSaving ? '保存中…' : !host ? '读取中…' : remoteEnabled ? '已开启' : '已关闭',
     'codex-remote-status': remoteStatus,
     'codex-mode-label': modeLabel,
-    'codex-connect-backend': reconnectAction ? '保存并重连' : mac && codexIncompatible ? '重启并连接新版 Codex' : undefined,
+    'codex-connect-backend': reconnectAction ? '保存并重连' : (mac || win) && codexIncompatible ? '重启并连接新版 Codex' : undefined,
     'codex-mode-note': win ? '首次启用会自动重启 App，必要时强制退出并中断运行中的任务。启用后请保存并重连。App 普通启动后可能需要再次启用。' : undefined,
     'codex-mode-status': switching ? codexProgress : s.codexModeReading ? '正在读取 App 实际后台连接…' : [s.codexModeError, mode?.detail].filter(Boolean).join(' '),
     'overall-pill': overall[0], 'bridge-status': `${term} ` + (names[bridge] || bridge), 'relay-status': '服务 ' + (names[relay] || relay), detail: issue?.detail || host?.detail || '尚未连接',

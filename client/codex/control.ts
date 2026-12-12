@@ -298,7 +298,7 @@ export class CodexControl {
       // handshake cannot restore writes; a manual reconnect can probe a changed App.
       this.unsupportedBridge = /["']mcp-request["'] is not implemented in Electron\b/i.test(reason);
       this.detail = this.unsupportedBridge
-        ? process.platform === 'darwin' ? '此版本已停用旧消息接口。请在 Codex 设置中点击「重启并连接新版 Codex」，完成后保存并重连。' : '此版本已停用旧消息接口，当前 Windows 连接仅可查看共享历史与文件。'
+        ? '此版本已停用旧消息接口。请在 Codex 设置中点击「重启并连接新版 Codex」，完成后保存并重连。'
         : `Codex 续聊不可用：${reason}；将自动重试 App 直连`;
     }
   }

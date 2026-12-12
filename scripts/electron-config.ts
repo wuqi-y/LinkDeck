@@ -24,6 +24,7 @@ export function electronConfig({ platform, arch, staging, electronVersion, signi
     // Runtime downloads use the signed R2 index; builds never publish implicitly.
     publish: null,
     extraResources: [{ from: resolve('dist/client/agy-sidecar.mjs'), to: 'agy-sidecar.mjs' },
+      ...(platform === 'win' ? [{ from: resolve('dist/client/codex-stdio.mjs'), to: 'codex-stdio.mjs' }] : []),
       { from: resolve('electron/update-public-key.pem'), to: 'updates/public-key.pem' },
       ...(platform === 'win' ? [{ from: resolve('electron/app-update.yml'), to: 'app-update.yml' }] : []),
       ...(platform === 'mac' ? [{ from: resolve('client/update/mac-install.sh'), to: 'updates/mac-install.sh' }] : []),

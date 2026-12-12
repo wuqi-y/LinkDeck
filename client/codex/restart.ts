@@ -9,6 +9,7 @@ import type { CodexSharedMode } from '../../shared/desktop.ts';
 import { appExecutable, connectedDesktopService, desktopServerPids, inspectSharedService, parseProcessTable, processTable, runCommand, WINDOWS_PROCESS_TIME, windowsAppPackage, windowsPowerShell, windowsTool, type Run } from './discovery.ts';
 import { inspectAppBridge } from './app-discovery.ts';
 import { codexHome } from './store.ts';
+import { prepareWindowsStdio, windowsStdioPeer } from './windows-stdio.ts';
 
 const POLL_ATTEMPTS = 30, POLL_INTERVAL_MS = 1000, POLL_TIMEOUT_MS = 30_000;
 const WINDOWS_CLOSE_GRACE_POLLS = 3;
@@ -31,6 +32,8 @@ interface RestartOptions {
   home: string;
   peer: (pids: number[]) => ReturnType<typeof connectedDesktopService>;
   prepare: (application: string) => ReturnType<typeof inspectSharedService>;
+  windowsPrepare: typeof prepareWindowsStdio;
+  windowsPeer: typeof windowsStdioPeer;
 }
 
 function desktopSocketUrl(path: string) {
@@ -217,7 +220,7 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
   const options: RestartOptions = {
     platform: process.platform, probe: () => inspectAppBridge(), pause, run: runCommand, spawn: spawnProcess, exists: fileAccess, env: process.env,
     locate: table => options.platform === 'win32' ? locateWindowsApp(table, options) : locateChatGpt(table),
-    home: resolve(codexHome),
+    home: resolve(codexHome), windowsPrepare: prepareWindowsStdio, windowsPeer: windowsStdioPeer,
     peer: pids => connectedDesktopService(options.home, 'unix://', options.run, pids),
     prepare: async application => {
       const inspect = () => inspectSharedService('unix://', options.home, { run: options.run });
@@ -236,10 +239,13 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
   const label = (application?: string) => windows ? application ? windowsName(application) : 'App' : 'ChatGPT';
   let progress = '';
   const assertPlatform = () => { if (options.platform !== 'darwin' && !windows) throw new Error('App 直连目前仅支持 macOS 与 Windows'); };
-  async function inspect(table: string, application: string, expected?: { pid: number; socketPath: string }): Promise<CodexSharedMode> {
+  async function inspect(table: string, application: string, expected?: { pid: number; socketPath: string }, requireWindowsStdio = false): Promise<CodexSharedMode> {
     const pids = appPids(table, application);
     if (!pids.length) return { status: 'stopped', detail: `${label(application)} 未运行；可点击启用 App 直连。` };
-    if (!windows) {
+    if (windows) {
+      if (await options.windowsPeer(options.home, table, pids)) return { status: 'enabled', detail: '已验证桌面与本机 Codex 共享同一后台。' };
+      if (requireWindowsStdio) return { status: 'disabled', detail: '正在等待桌面连接共享后台。' };
+    } else {
       const peer = await options.peer(pids);
       if (expected && peer && (expected.pid !== peer.pid || expected.socketPath !== peer.socketPath)) throw new Error('桌面连接的后台已更换，请重新检查');
       if (peer) return { status: 'enabled', detail: '已验证桌面与本机 Codex 共享同一后台。' };
@@ -254,32 +260,36 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
       return { status: 'disabled', detail: 'App 直连尚未启用；首次启用需要重启 App。' };
     }
   }
-  async function launch(application: string, url?: string) {
+  async function launch(application: string, url?: string, adapter?: string) {
     if (!windows) {
       const values = launchValues(options.home);
       if (url) { values.CODEX_APP_SERVER_WS_URL = url; values.CODEX_APP_SERVER_FORCE_CLI = '0'; }
       await options.run('/usr/bin/open', ['-a', application, ...Object.entries(values).flatMap(([key, value]) => ['--env', `${key}=${value}`]), ...(url ? [] : ['--args', ...APP_DEBUG_ARGS])], 10_000);
       return;
     }
-    await launchWindowsApp(application, APP_DEBUG_ARGS.join(' '), appLaunchEnv(options.env), options.spawn);
+    const env = appLaunchEnv(options.env, options.home);
+    if (adapter) env.CODEX_CLI_PATH = adapter;
+    await launchWindowsApp(application, adapter ? '' : APP_DEBUG_ARGS.join(' '), env, options.spawn);
   }
   async function read() { assertPlatform(); const table = await processes(); return inspect(table, await options.locate(table)); }
   async function connect(updateProgress: (detail: string) => void, shared: boolean): Promise<CodexSharedMode> {
     let application: string, launchPath: string, previous: number[], previousServers: number[], name = label();
     const stopTargets: WindowsStopTarget[] = [];
-    let service: Awaited<ReturnType<typeof inspectSharedService>> | undefined, url: string | undefined;
+    let service: Awaited<ReturnType<typeof inspectSharedService>> | undefined, url: string | undefined, adapter: string | undefined;
     try {
       assertPlatform();
       const table = await processes(); application = await options.locate(table); name = label(application);
       previous = appPids(table, application); previousServers = desktopServerPids(table, previous);
       if (shared) {
-        if (windows) throw new Error('此桌面版本需要 Windows 本机共享连接');
         if (previous.length > 1) throw new Error('发现多个桌面实例，请先关闭多余实例');
-        service = await options.prepare(application);
-        url = desktopSocketUrl(service.socketPath);
-        if (previousServers.includes(service.pid)) throw new Error('共享服务属于即将退出的 App 进程');
+        if (windows) adapter = await options.windowsPrepare(application, options.home, options.env, options.run);
+        else {
+          service = await options.prepare(application);
+          url = desktopSocketUrl(service.socketPath);
+          if (previousServers.includes(service.pid)) throw new Error('共享服务属于即将退出的 App 进程');
+        }
       }
-      const state = await inspect(table, application, service);
+      const state = await inspect(table, application, service, Boolean(adapter));
       if (state.status === 'enabled') return state;
       launchPath = windows ? await windowsLaunchPath(application, options) : application;
       if (windows && previous.length) {
@@ -322,12 +332,12 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
     } catch (error) { throw new Error(`${name} 未完成退出，未重新启动：` + errorMessage(error), { cause: error }); }
     try {
       updateProgress(`正在启动 ${name}…`);
-      await launch(launchPath, url);
+      await launch(launchPath, url, adapter);
     } catch (error) {
       throw new Error(`${name} 重新启动失败，请手动打开 App：` + errorMessage(error), { cause: error });
     }
     try {
-      updateProgress(service ? '正在验证桌面与共享后台的实际连接…' : `正在验证 ${name} 的本机调试入口…`);
+      updateProgress(shared ? '正在验证桌面与共享后台的实际连接…' : `正在验证 ${name} 的本机调试入口…`);
       const since = performance.now();
       let confirmedPid: number | undefined;
       let detectedApp = false;
@@ -335,7 +345,7 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
         const table = await processes(), pids = appPids(table, application);
         detectedApp ||= pids.length > 0;
         if (pids.some(pid => previous.includes(pid))) throw new Error(`${name} 仍为重启前的进程`);
-        const state = await inspect(table, application, service);
+        const state = await inspect(table, application, service, Boolean(adapter));
         if (state.status === 'enabled' && pids.length === 1) {
           if (confirmedPid === pids[0]) return { ...state, detail: `${name} ${previous.length ? '已重启' : '已启动'}。${state.detail}` };
           confirmedPid = pids[0];
@@ -344,7 +354,7 @@ export function createSharedModeController(overrides: Partial<RestartOptions> = 
         await options.pause(POLL_INTERVAL_MS);
       }
       if (!detectedApp) throw new Error(`未检测到新启动的 ${name} 进程`);
-      if (service) throw new Error('桌面尚未连接指定的共享后台');
+      if (shared) throw new Error('桌面尚未连接指定的共享后台');
       throw new Error('未发现 App 的本机调试入口；此 App 版本可能不支持启动参数');
     } catch (error) { throw new Error(`${name} 重启后的直连未验证：` + errorMessage(error), { cause: error }); }
   }

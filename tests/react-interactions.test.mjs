@@ -431,7 +431,7 @@ test('Windows Codex settings offer reconnect when the App port is ready after a 
   assert.equal(label.textContent, 'App 已接入');
 });
 
-test('macOS can switch an incompatible running desktop, save and reconnect without relaunching twice', async t => {
+for (const platform of ['darwin', 'win32']) test(`${platform} can switch an incompatible desktop and reconnect without relaunching twice`, async t => {
   const dom = await reactDom(t);
   const ok = value => Promise.resolve({ ok: true, value });
   let restarts = 0, reconnects = 0;
@@ -439,7 +439,7 @@ test('macOS can switch an incompatible running desktop, save and reconnect witho
     agents: { codex: { health: 'incompatible', detail: '旧接口已停用' } },
     config: { name: 'Mac', serverUrl: 'http://127.0.0.1:8787', projectIds: [], pluginIds: [], codexProjectIds: ['p'], codexRemoteEnabled: true, codexWriteEnabled: true } };
   const mode = { status: 'enabled', detail: '入口已验证' };
-  const client = createDesktop({ platform: 'darwin', getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]),
+  const client = createDesktop({ platform, getState: () => ok(host), projects: () => ok([]), plugins: () => ok([]),
     codexProjects: () => ok([{ id: 'p', name: 'Project' }]), sessionsEnabled: () => ok(false), onState: () => () => {},
     codexSharedMode: () => ok(mode), connectCodexBackend: () => { restarts++; return ok(mode); },
     connect: () => { reconnects++; return ok({ ...host, agents: { codex: { health: 'writable', detail: '连接已验证' } } }); },

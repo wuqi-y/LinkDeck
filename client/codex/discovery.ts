@@ -111,6 +111,7 @@ export class DesktopRpc extends AppServerRpc {
       const pid = codexServerPid(diagnostics);
       if (this.expectedPid !== undefined) {
         if (pid !== this.expectedPid) throw new Error('桌面连接的 Codex 后台已更换，请重新连接');
+        if (this.verifyPeer && !await this.verifyPeer()) throw new Error('桌面已断开共享后台');
         this.watchPeer();
         return initialized;
       }

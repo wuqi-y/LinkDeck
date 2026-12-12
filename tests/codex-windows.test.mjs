@@ -138,7 +138,7 @@ test('Windows reads the current user’s registered Store installation even when
   await assert.rejects(locateWindowsApp('', { env: {}, run: async () => { throw new Error('AppX query failed'); } }), /AppX query failed/);
 });
 
-function windowsFixture({ application = APP, exitOnQuit = true, forceError = false, installedAlias = true, running = true, restartDuringClose = false, launchExitCode = 0 } = {}) {
+function windowsFixture({ application = APP, exitOnQuit = true, forceError = false, installedAlias = true, running = true, restartDuringClose = false, launchExitCode = 0, shared = false } = {}) {
   const calls = [];
   let phase = running ? 'running' : 'quit';
   const table = (pid, started) => [
@@ -150,6 +150,8 @@ function windowsFixture({ application = APP, exitOnQuit = true, forceError = fal
   const controller = createSharedModeController({
     platform: 'win32', env: { Path: 'C:\\Windows', LOCALAPPDATA: LOCAL, CLIENT_TOKEN: 'secret' },
     pause: async () => {},
+    windowsPrepare: async () => LOCAL + '\\LinkDeck\\test-adapter.exe',
+    windowsPeer: async () => shared && phase === 'opened' ? { pid: 202, desktopPid: 200 } : undefined,
     exists: async file => { if (!installedAlias || file !== STORE_ALIAS) throw missing(); },
     probe: async () => { if (phase !== 'opened') throw Object.assign(new Error('missing'), { code: 'APP_DEBUG_OFFLINE' }); return { pid: 200, port: 4999 }; },
     run: async (file, args) => {
@@ -185,6 +187,22 @@ function windowsFixture({ application = APP, exitOnQuit = true, forceError = fal
   });
   return { controller, calls };
 }
+
+test('Windows shared mode keeps the MSIX identity and waits for the desktop handshake', async () => {
+  const f = windowsFixture({ application: STORE_APP, shared: true });
+  assert.equal((await f.controller.connect(undefined, true)).status, 'enabled');
+  assert.equal((await f.controller.connect(undefined, true)).status, 'enabled');
+  const launches = f.calls.filter(call => call.options);
+  assert.equal(launches.length, 1);
+  assert.deepEqual(launches[0].request, { file: STORE_ALIAS, args: '' });
+  assert.equal(launches[0].options.env.CODEX_CLI_PATH, LOCAL + '\\LinkDeck\\test-adapter.exe');
+  assert.equal(launches[0].options.env.CLIENT_TOKEN, undefined);
+});
+
+test('Windows shared restart refuses a debug-only desktop after launch', async () => {
+  const f = windowsFixture();
+  await assert.rejects(f.controller.connect(undefined, true), /桌面尚未连接指定的共享后台/);
+});
 
 test('Windows App direct mode asks the App to close, then starts it with loopback debugging', async () => {
   const f = windowsFixture();

@@ -4,9 +4,11 @@
 
 macOS 的 ChatGPT 26.1209.21633 会在旧接口的首次配置读取时返回 `"mcp-request" is not implemented in Electron`。遇到这个错误，在 LinkDeck Client 的 Codex 设置中点击 **重启并连接新版 Codex**。请先等本机任务完成。后台连接验证通过后点击 **保存并重连**。
 
-Client 使用桌面自带的 CLI 启动本机 daemon，或复用已运行的服务。桌面与 Client 通过仅当前用户可访问的 Unix socket 连接。Client 核对桌面进程的实际连接、后台进程 ID 和 Codex Home。状态读取只检查文件与进程。桌面断开后，Client 会撤销远程写入能力。共享连接使用 LinkDeck 自己的协议身份，模型网关仍执行其客户端准入策略。
+macOS 上，Client 使用桌面自带的 CLI 启动本机 daemon，或复用已运行的服务。Windows 原生桌面遇到同一错误时使用同一个按钮。首次启用时，Client 在当前用户目录用 Windows 自带的 .NET Framework 编译器生成启动器，并通过桌面的 `CODEX_CLI_PATH` 启动选项接入。桌面继续提供 CLI 参数和配置。启动器把桌面的标准输入输出接入后台，配置检查、登录和退出登录命令直接交给原 CLI。Windows 的 Microsoft Store 安装继续通过包的应用执行别名启动。
 
-在临时 Codex Home 和隔离桌面实例中，使用本机模拟模型验证了中文项目中新建、同一会话重连和续聊、审批取消、重复提交失效以及退出桌面后撤销写入。线上模型网关和 Windows 新版尚待验证。Windows 旧版继续使用下述消息桥。
+Windows 后台由官方 CLI 创建仅当前用户可访问的 socket，LinkDeck 通过官方 `app-server proxy` 连接。Client 核对桌面完成初始化的记录、进程关系、后台 PID 和 Codex Home。状态读取只检查文件与进程。桌面断开后，Client 会撤销远程写入能力。共享连接使用 LinkDeck 自己的协议身份，模型网关仍执行其客户端准入策略。
+
+在 Mac 上用隔离桌面实例和模拟模型分别验证了共享服务和标准输入输出适配，包括中文项目中新建、同一会话重连续聊、流式回复、审批取消、重复提交失效和退出桌面后撤销写入。Windows 传输按桌面安装包及公开 CLI 源码核对，并用模拟进程测试了重启流程。Windows 原生启动器、Store 启动以及线上模型网关尚未实机验收。Windows 旧版继续使用下述消息桥。
 
 在已安装 LinkDeck 开发依赖的 Windows 测试机上，从仓库根目录运行 `node --import=tsx scripts/probe-codex-proxy.mjs`。脚本查找桌面自带的 CLI，也可在命令末尾指定该 CLI 的绝对路径。它在临时目录启动独立后台，经官方 `app-server proxy` 连接两次，核对后台 PID、Codex Home 和项目归属，结束后清理临时目录。输出的 `sameBackend` 和 `projectReadAfterReconnect` 反映 CLI 代理能力。桌面接入、流式回复和审批还需在 Windows 桌面实例中单独验证。
 

@@ -16,7 +16,7 @@ export async function buildClient() {
   // used in development rather than relying on a checkout-relative asset path.
   const browserRecorder = await readFile(new URL('../umd/record.min.js', import.meta.resolve('@rrweb/record')), 'utf8');
   await build({
-    entryPoints: { main: 'client/main.ts', 'agy-sidecar': 'client/agy/sidecar/main.ts' },
+    entryPoints: { main: 'client/main.ts', 'agy-sidecar': 'client/agy/sidecar/main.ts', 'codex-stdio': 'client/codex/stdio-worker.ts' },
     outdir: 'dist/client', outExtension: { '.js': '.mjs' }, bundle: true,
     platform: 'node', format: 'esm', target: 'node22',
     external: ['electron', 'node-pty'],

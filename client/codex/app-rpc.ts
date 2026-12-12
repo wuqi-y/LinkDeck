@@ -4,10 +4,24 @@ import { object } from '../../shared/agents.ts';
 import { JsonRpc, type RpcEvents } from './rpc.ts';
 import { rendererBridgeExpression } from './app-renderer.ts';
 import { openAppRenderer, verifyAppRuntime } from './app-discovery.ts';
-import { connectedDesktopService, DesktopRpc } from './discovery.ts';
+import { connectedDesktopService, DesktopRpc, processTable } from './discovery.ts';
+import { windowsStdioPeer } from './windows-stdio.ts';
+import { openCliProxy } from './cli-proxy.ts';
 
 /** Select once per connection. A failed write never switches transports. */
 export async function desktopTransport(home: string, events: RpcEvents) {
+  if (process.platform === 'win32') {
+    const peer = await windowsStdioPeer(home, await processTable());
+    if (!peer) return new AppBridgeRpc(events);
+    return new DesktopRpc('unix://', home, events, {
+      expectedPid: peer.pid,
+      makeSocket: () => openCliProxy(peer.cli, peer.socketPath, { ...process.env, CODEX_HOME: home }),
+      verifyPeer: async () => {
+        const current = await windowsStdioPeer(home, await processTable(), [peer.desktopPid]);
+        return current?.pid === peer.pid && current.started === peer.started && current.socketPath === peer.socketPath;
+      },
+    });
+  }
   const service = await connectedDesktopService(home);
   if (service) {
     return new DesktopRpc('unix://' + service.socketPath, home, events, {
