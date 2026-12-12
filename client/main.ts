@@ -46,8 +46,8 @@ else bootstrap().catch(error => { console.error(errorMessage(error)); dialog.sho
 
 async function bootstrap() {
   await app.whenReady();
-  // Windows groups taskbar entries and tray notifications by this ID.
-  if (process.platform === 'win32') app.setAppUserModelId('com.linkdeck.client');
+  // Only installed windows should group with the NSIS shortcut. Development runs under electron.exe.
+  if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'com.linkdeck.client' : 'com.linkdeck.client.dev');
   app.dock?.setIcon(iconPath);
   const devUrl = process.env.REMOTE_SSH_DEV_UI === '1' ? desktopDevelopmentUrl(process.env.REMOTE_SSH_DEV_URL || '') : undefined;
   const preload = path.join(root, devUrl ? 'dist/dev/preload.cjs' : 'dist/desktop/preload.cjs');
