@@ -1,4 +1,5 @@
 import type { AgyItem } from '../antigravity/store.ts';
+import { AGY_PROJECTLESS } from '../../shared/agy.ts';
 const ns = 'http://www.w3.org/2000/svg';
 export function icon(name: string, extra = '') {
   const svg = document.createElementNS(ns, 'svg'), use = document.createElementNS(ns, 'use');
@@ -128,7 +129,12 @@ export function projectTree(container: HTMLElement, open: (item: AgyItem) => voi
         return b.metrics.overallMax - a.metrics.overallMax;
       });
     const projects = document.createDocumentFragment();
+    const recent = document.createDocumentFragment();
     for (const { key, group, chats } of sortedGroups) {
+      if (key === AGY_PROJECTLESS.id) {
+        for (const chat of chats) recent.append(row(chat));
+        continue;
+      }
       projectCount++;
       const block = document.createElement('div'), head = document.createElement('div');
       block.className = 'group'; head.className = 'group-heading';
@@ -162,6 +168,7 @@ export function projectTree(container: HTMLElement, open: (item: AgyItem) => voi
     container.replaceChildren();
     if (pluginCount) container.append(section('插件', pluginCount, plugins));
     if (projectCount) container.append(section('项目', projectCount, projects));
+    if (recent.childElementCount) container.append(section('最近', recent.childElementCount, recent));
     return Boolean(container.childElementCount);
   }
   return (entries: AgyItem[], search: string, selectedId: string) => {

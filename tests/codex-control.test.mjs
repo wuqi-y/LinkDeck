@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodexControl, mergeUserInputRows, publicItem } from '../client/codex/control.ts';
 import { codexProjectId } from '../client/codex/store.ts';
+import { CODEX_PROJECTLESS } from '../shared/codex.ts';
 const a = '12345678-1234-1234-1234-123456789abc', b = '22345678-1234-1234-1234-123456789abc';
 
-async function fixture(t) {
+async function fixture(t, recentOnly = false) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'codex-control-')));
   t.after(() => rm(home, { force: true, recursive: true }));
   const root = join(home, 'project'), other = join(home, 'private'); await mkdir(root); await mkdir(other);
@@ -39,7 +40,7 @@ async function fixture(t) {
     respond: (id, result) => responses.push({ id, result }), reject: (id, message) => rejected.push({ id, message }),
     close: () => events.disconnected(new Error('closed')),
   };
-  const control = new CodexControl(home, [project.id], () => {}, callbacks => { events = callbacks; return rpc; });
+  const control = new CodexControl(home, [recentOnly ? CODEX_PROJECTLESS.id : project.id], () => {}, callbacks => { events = callbacks; return rpc; });
   t.after(() => control.close());
   await control.start(); await control.refresh([project], [{ id: a }]); calls.length = 0;
   return { control, calls, responses, rejected, threads, loaded, turns, items, events, project, thread, root, other, home,
@@ -49,6 +50,25 @@ const eventually = async action => {
   for (let i = 0; i < 100; i++) { if (await action()) return; await new Promise(resolve => setTimeout(resolve, 2)); }
   assert.fail('expected asynchronous request was not delivered');
 };
+
+test('a projectless share resumes and writes the original thread and revokes it when membership changes', async t => {
+  const f = await fixture(t, true);
+  const saved = { id: a, cwd: f.root, projectId: CODEX_PROJECTLESS.id };
+  f.loaded.clear();
+  await f.control.refresh([], [saved]);
+  f.hook(method => { if (method === 'thread/resume') f.loaded.add(a); });
+  await f.control.takeover(saved);
+  const live = await f.control.refresh([], [saved]);
+  assert.equal(live.get(a).projectId, CODEX_PROJECTLESS.id);
+  await f.control.message(a, '继续');
+  assert.equal(f.calls.find(call => call.method === 'turn/start').params.threadId, a);
+  await assert.rejects(f.control.fileRoot(a), /未共享项目目录/);
+  f.thread.projectId = 'private';
+  await assert.rejects(f.control.message(a, '已移出', 'turn-one'), /移出共享项目/);
+  await f.control.refresh([], []);
+  await assert.rejects(f.control.message(a, '已撤销'), /未由指定/);
+  assert.equal(f.calls.some(call => call.method === 'turn/steer'), false);
+});
 
 test('async questions attached to assistant messages appear as answerable requests while the turn keeps running', async t => {
   const f = await fixture(t);

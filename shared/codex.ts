@@ -1,3 +1,6 @@
+// Shares recent chats and the desktop's default Codex output directory.
+export const CODEX_PROJECTLESS = { id: 'codex.projectless', name: '未选择项目的会话' } as const;
+
 /** Endpoints are local configuration, never supplied by the remote browser. */
 export function localCodexUrl(value: string): string {
   if (value === 'app://') return value;

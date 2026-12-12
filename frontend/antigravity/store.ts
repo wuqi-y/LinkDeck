@@ -1,4 +1,5 @@
 import { createStore } from 'zustand/vanilla';
+import { AGY_PROJECTLESS } from '../../shared/agy.ts';
 import { createChannel, type ChannelEnvironment } from '../state/channel.ts';
 import { errorMessage } from '../../shared/errors.ts';
 import { readPreference, writePreference } from '../ui/preferences.ts';
@@ -88,7 +89,7 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
   };
   const loadQueue = async () => {
     const state = store.getState();
-    if (!state.attached || state.selected?.kind !== 'chat' || state.sending || state.queueWorking) return;
+    if (!state.attached || state.selected?.kind !== 'chat' || (!state.selected.writable && state.selected.projectId === AGY_PROJECTLESS.id) || state.sending || state.queueWorking) return;
     const gen = generation, request = ++queueRequest;
     try {
       const value = await call<QueuedMessage[]>('queue');

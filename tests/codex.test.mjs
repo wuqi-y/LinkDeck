@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import * as zlib from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm, symlink, rename, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,6 +9,7 @@ import { join, toNamespacedPath } from 'node:path';
 import { codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, codexRolloutUserInputs, CODEX_ROLLOUT_STALE_MS } from '../client/codex/store.ts';
 import { codexRow } from '../client/codex/transcript.ts';
 import { CodexHost } from '../client/codex/host.ts';
+import { CODEX_PROJECTLESS } from '../shared/codex.ts';
 const a = '12345678-1234-1234-1234-123456789abc', b = '22345678-1234-1234-1234-123456789abc';
 const event = item => ({ type: 'event_msg', timestamp: '2026-12-03T10:00:00Z', payload: { type: 'item_completed', item } });
 const user = text => event({ type: 'UserMessage', content: [{ type: 'text', text }] });
@@ -176,6 +178,58 @@ test('Codex discovers App projects and scopes SQL parameters exactly', async t =
   assert.deepEqual(await codexThreads(f.home, [f.id]), []);
 });
 
+test('recent chats open without sharing any project, including legacy IDs and Windows namespaced paths', async t => {
+  const f = await fixture(t), catalog = await appCatalog(f), events = [];
+  f.change('DELETE FROM project_roots');
+  f.change('ALTER TABLE threads ADD COLUMN thread_source TEXT');
+  f.change('UPDATE threads SET thread_source = ?, cwd = ? WHERE id = ?', 'user', toNamespacedPath(f.root), a);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({ 'projectless-thread-ids': [b] }));
+  const outputRoot = join(f.home, 'Documents', 'Codex');
+  const output = join(outputRoot, '2026-12-10', 'hua-y', 'outputs');
+  await mkdir(output, { recursive: true });
+  const html = join(output, 'pelican-ride.html');
+  await writeFile(html, '<p>output</p>');
+  const host = new CodexHost([CODEX_PROJECTLESS.id], event => events.push(event), () => {}, f.home, { codexWriteEnabled: false, codexOutputRoot: outputRoot });
+  t.after(() => host.close());
+  await host.start();
+  assert.deepEqual(events[0].items.map(item => [item.id, item.projectId, item.operations]), [
+    [b, CODEX_PROJECTLESS.id, ['history', 'file']], [a, CODEX_PROJECTLESS.id, ['history', 'file']],
+  ]);
+  const call = (op, args = {}) => host.handle({ requestId: op, sessionId: a, op, args });
+  await call('history');
+  assert.deepEqual(events.at(-1).value?.messages.map(row => row.text), ['你好', '完成'], events.at(-1).error);
+  await call('file', { path: html, view: 'preview' });
+  assert.equal(Buffer.from(events.at(-1).value.data, 'base64').toString(), '<p>output</p>');
+  await call('file', { path: html });
+  assert.equal(events.at(-1).value.content, '<p>output</p>');
+  await writeFile(join(f.root, 'private.txt'), 'private');
+  await call('file', { path: join(f.root, 'private.txt') });
+  assert.ok(events.at(-1).error);
+  await call('file', { path: 'private.txt' });
+  assert.ok(events.at(-1).error);
+  catalog.change('UPDATE local_thread_catalog SET missing_candidate = 1');
+  await call('file', { path: html, view: 'preview' });
+  assert.match(events.at(-1).error, /移出共享范围/);
+  await call('history');
+  assert.match(events.at(-1).error, /移出共享项目/);
+  catalog.change('UPDATE local_thread_catalog SET missing_candidate = 0');
+  f.change('UPDATE threads SET project_id = ? WHERE id = ?', 'app-one', a);
+  await call('history');
+  assert.match(events.at(-1).error, /移出共享项目/);
+});
+
+test('a user chat under a saved root belongs to that project unless explicitly marked projectless', async t => {
+  const f = await fixture(t);
+  await appCatalog(f);
+  f.change('ALTER TABLE threads ADD COLUMN thread_source TEXT');
+  f.change('UPDATE threads SET thread_source = ?, originator = ? WHERE id = ?', 'user', 'codex-tui', a);
+  assert.deepEqual(await codexThreads(f.home, [CODEX_PROJECTLESS.id]), []);
+  const rows = await codexThreads(f.home, [f.id, CODEX_PROJECTLESS.id]);
+  assert.deepEqual(rows.map(t => [t.id, t.projectId]), [[a, f.id]]);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({ 'projectless-thread-ids': [a] }));
+  assert.deepEqual((await codexThreads(f.home, [f.id, CODEX_PROJECTLESS.id])).map(t => [t.id, t.projectId]), [[a, CODEX_PROJECTLESS.id]]);
+});
+
 test('Windows Codex host lists and reads sessions whose indexes use different spellings of the shared path', { skip: process.platform !== 'win32' }, async t => {
   const f = await fixture(t), catalog = await appCatalog(f), events = [];
   f.change('UPDATE threads SET cwd = ?, rollout_path = ?, originator = NULL WHERE id = ?',
@@ -233,7 +287,8 @@ test('desktop clipboard images are previewable only through the shared chat that
   t.after(() => rm(screenshot));
   await appendFile(f.path(a), JSON.stringify(event({ type: 'UserMessage', content: [{ type: 'local_image', path: screenshot }] })) + '\n');
   f.change('UPDATE threads SET cwd = ? WHERE id = ?', f.root, b);
-  const host = new CodexHost([f.id], event => events.push(event), () => {}, f.home);
+  await writeFile(join(f.home, '.codex-global-state.json'), JSON.stringify({ 'projectless-thread-ids': [a] }));
+  const host = new CodexHost([f.id, CODEX_PROJECTLESS.id], event => events.push(event), () => {}, f.home);
   t.after(() => host.close());
   await host.start();
   const call = async (sessionId, op, args) => {
@@ -262,6 +317,22 @@ test('Codex never exposes model reasoning, injected messages, credential metadat
   assert.equal(codexRow(legacy, 0), null);
   assert.equal(codexRow(legacy, 0, 'legacy').text, 'legacy');
   assert.equal(codexRow(user('duplicate'), 0, 'legacy'), null);
+});
+
+test('compressed rollouts keep the same pages and validate the session header', { skip: !zlib.zstdCompressSync }, async t => {
+  const f = await fixture(t), [thread] = await codexThreads(f.home, [f.id]);
+  const file = f.path(a);
+  await appendFile(file, Array.from({ length: 120 }, () => JSON.stringify(user('x'.repeat(1100))) + '\n').join(''));
+  const latest = await codexHistory(f.home, thread, {});
+  assert.ok(latest.before > 0);
+  const older = await codexHistory(f.home, thread, { before: latest.before });
+  await writeFile(file + '.zst', zlib.zstdCompressSync(await readFile(file)));
+  await rm(file);
+  const compressed = await codexHistory(f.home, thread, {});
+  assert.deepEqual(compressed.messages, latest.messages);
+  assert.equal(compressed.before, latest.before);
+  assert.deepEqual((await codexHistory(f.home, thread, { before: compressed.before })).messages, older.messages);
+  await assert.rejects(codexHistory(f.home, { ...thread, cwd: f.other }, {}), /不匹配/);
 });
 
 test('history rejects symlinks, a forged project header and a mismatched rollout ID', async t => {

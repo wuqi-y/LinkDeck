@@ -139,7 +139,7 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
         signal.throwIfAborted();
         path.textContent = displayPath(value.path);
         body.classList.add('file-content-preview');
-        notice.textContent = format!.kind === 'html' ? 'HTML 静态预览：仅内嵌样式和资源，不加载脚本或外部文件'
+        notice.textContent = format!.kind === 'html' ? 'HTML 预览'
           : format!.kind === 'markdown' ? 'Markdown 预览（图片资源不会自动读取）'
             : format!.kind === 'image' ? '双指捏合或双击缩放，放大后可拖动查看' : '本地文件预览';
         await mountPreview(body, value, signal, report, dismiss);

@@ -8,7 +8,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { readJsonlPage, samePath } from '../storage/jsonl.ts';
 import { readPreview } from '../files/read.ts';
 import { transcriptRow } from './transcript.ts';
-import { AGY_IMAGE_NAME, AGY_IMAGE_PREFIX, UUID } from '../../shared/agy.ts';
+import { AGY_IMAGE_NAME, AGY_IMAGE_PREFIX, AGY_PROJECTLESS, UUID } from '../../shared/agy.ts';
 import { configDir } from './paths.ts';
 export { configDir, dataDir } from './paths.ts';
 
@@ -21,7 +21,7 @@ export async function projects(dir = configDir) {
   for (const file of files) {
     if (!file.isFile() || !file.name.endsWith('.json')) continue;
     const project = JSON.parse(await readFile(join(base, file.name), 'utf8'));
-    if (project.sidecar || !project.id || project.id.length > 160 || !project.name) continue;
+    if (project.sidecar || !project.id || project.id === AGY_PROJECTLESS.id || project.id.length > 160 || !project.name) continue;
     const roots = [];
     for (const resource of project.projectResources?.resources || []) {
       const uri = resource.gitFolder?.folderUri || resource.folderUri;
@@ -30,6 +30,10 @@ export async function projects(dir = configDir) {
     result.push({ id: project.id, name: project.name.slice(0, 200), roots });
   }
   return result.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function agySharingChoices(dir = configDir) {
+  return [...(await projects(dir)).map(({ id, name }) => ({ id, name })), AGY_PROJECTLESS];
 }
 
 export async function conversations(base: string, projectIds: string[]): Promise<ConversationSummary[]> {

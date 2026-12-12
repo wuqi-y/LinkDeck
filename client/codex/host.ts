@@ -1,11 +1,11 @@
 import { checkAgentCall, errorMessage } from '../../shared/agents.ts';
 import type { AgentHost, AgentItem, AgentEvent, AgentCall } from '../../shared/agents.ts';
 import {
-  codexHome, codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, codexRolloutUserInputs,
+  codexHome, codexProjects, codexThreads, codexHistory, codexRolloutActive, codexRolloutUserInputs,
   type CodexThread, type RolloutProbeEntry, type RolloutUserInputCacheEntry,
 } from './store.ts';
 import { readLocalFile, readGitSummary } from '../files/read.ts';
-import { CODEX_IMAGE_PREFIX, codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
+import { CODEX_IMAGE_PREFIX, CODEX_PROJECTLESS, codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { CodexControl, mergeUserInputRows } from './control.ts';
 import type { AgentStatus } from '../agents/manager.ts';
@@ -15,6 +15,14 @@ import { CodexClipboardImages } from './clipboard-images.ts';
 
 const CATALOG_POLL_MS = 4000;
 export const CODEX_READ_ONLY = 'Codex 桌面历史 · 仅查看；启用 App 直连并在 Client 允许远程操作后可继续会话';
+function savedOperations(recent: boolean, connected: boolean): AgentItem['operations'] {
+  const ops: AgentItem['operations'] = ['history', 'file'];
+  if (connected) {
+    ops.push('takeover');
+    if (!recent) ops.push('fork');
+  }
+  return ops;
+}
 export class CodexHost implements AgentHost {
   private closed = false;
   private timer?: ReturnType<typeof setTimeout>;
@@ -29,8 +37,10 @@ export class CodexHost implements AgentHost {
   private userInputCache = new Map<string, RolloutUserInputCacheEntry>();
   private savedThreads = new Map<string, CodexThread>();
   private clipboardImages = new CodexClipboardImages();
+  private readonly outputRoot?: string;
   constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: AgentStatus,
-    private home = codexHome, access: Partial<CodexAccess> = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
+    private home = codexHome, access: Partial<CodexAccess> & { codexOutputRoot?: string } = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
+    this.outputRoot = access.codexOutputRoot;
     const config = codexAccess(access);
     if (config.codexWriteEnabled) {
       // A replacement transport must respect sessions explicitly released by this host.
@@ -51,7 +61,7 @@ export class CodexHost implements AgentHost {
     if (this.closed) return;
     // Revoke write capabilities immediately; do not wait for the next catalog poll.
     for (const item of this.items.values()) {
-      item.writable = false; item.operations = item.kind === 'chat' ? ['history', 'file'] : [];
+      item.writable = false; item.operations = item.kind === 'chat' ? savedOperations(item.projectId === CODEX_PROJECTLESS.id, false) : [];
       item.runStatus = 'disconnected';
     }
     this.publish({ type: 'agent-catalog', items: [...this.items.values()], detail: (this.control?.detail || CODEX_READ_ONLY).slice(0, 800) });
@@ -101,27 +111,31 @@ export class CodexHost implements AgentHost {
         }));
       }
       const items: AgentItem[] = saved.map(thread => {
-        const project = projects.find(p => p.root === thread.cwd)!;
+        const recent = thread.projectId === CODEX_PROJECTLESS.id;
+        const project = recent ? CODEX_PROJECTLESS : projects.find(p => p.id === thread.projectId)!;
         return { id: thread.id, title: thread.title, project: project.name, projectId: project.id,
-          kind: 'chat' as const, writable: false, operations: ['history', 'file', ...(this.control?.ready ? ['takeover', 'fork'] as const : [])] as AgentItem['operations'],
+          kind: 'chat' as const, writable: false, operations: savedOperations(recent, Boolean(this.control?.ready)),
           ...(rolloutStatus.get(thread.id) && { runStatus: 'active' }),
           updatedAt: thread.updatedAt };
       });
       if (this.control?.ready) {
         for (const thread of live?.values() || []) {
-          const project = projects.find(p => p.root === thread.cwd)!;
+          const recent = thread.projectId === CODEX_PROJECTLESS.id;
+          const project = recent ? CODEX_PROJECTLESS : projects.find(p => p.id === thread.projectId)!;
           const index = items.findIndex(item => item.id === thread.id);
           const updatedAt = thread.updatedAt ?? (index >= 0 ? items[index].updatedAt : undefined);
           const item: AgentItem = { id: thread.id, kind: 'chat', title: thread.title, project: project.name, projectId: project.id,
             writable: thread.writable, runStatus: thread.status,
             ...(updatedAt !== undefined && Number.isSafeInteger(updatedAt) && { updatedAt }),
-            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue', 'upload', 'compact', 'archive', 'mcp', 'status'] as const : ['takeover', 'fork'] as const)] };
+            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue', 'upload', 'compact', 'archive', 'mcp', 'status'] as const : recent ? ['takeover'] as const : ['takeover', 'fork'] as const)] };
           if (index < 0) items.push(item); else items[index] = item;
         }
       }
       if (this.control) for (const project of projects.filter(p => this.ids.includes(p.id))) items.unshift({ id: project.id, kind: 'project',
         title: '新建 Codex 会话', project: project.name, projectId: project.id, writable: this.control.ready, operations: this.control.ready ? ['create', 'models', 'upload', 'mcp', 'status'] : [] });
       if (items.length > 512) throw new Error('Codex 共享目录超过 512 项，请减少共享项目');
+      const position = new Map(projects.map((project, index) => [project.id, index]));
+      items.sort((a, b) => (position.get(a.projectId!) ?? projects.length) - (position.get(b.projectId!) ?? projects.length));
       if (this.closed) return;
       this.items = new Map(items.map(item => [item.id, item]));
       const detail = this.control?.detail || CODEX_READ_ONLY;
@@ -148,6 +162,10 @@ export class CodexHost implements AgentHost {
       if (control && ['create', 'message', 'steer', 'stop', 'respond', 'activity', 'takeover', 'fork', 'release', 'models', 'queue', 'dequeue', 'upload', 'compact', 'archive', 'mcp', 'status'].includes(call.op)) {
         const action = async () => {
           // The browser cannot supply a cwd, endpoint, sandbox override or arbitrary RPC.
+          if (write && item.projectId === CODEX_PROJECTLESS.id && call.op !== 'takeover') {
+            const saved = (await codexThreads(this.home, [CODEX_PROJECTLESS.id])).find(t => t.id === item.id);
+            if (!saved || saved.cwd !== this.savedThreads.get(item.id)?.cwd) throw new Error('会话已移出共享范围');
+          }
           if (call.op === 'models') return control.models();
           if (call.op === 'mcp') return control.mcpStatus();
           if (call.op === 'status') return control.threadStatus(item.id);
@@ -166,7 +184,7 @@ export class CodexHost implements AgentHost {
           if (call.op === 'takeover' || call.op === 'fork') {
             // Re-read authoritative membership at click time; stale catalogs cannot grant access.
             const saved = (await codexThreads(this.home, this.ids)).find(t => t.id === item.id);
-            if (!saved) throw new Error('会话已移出共享项目');
+            if (!saved || saved.projectId !== item.projectId) throw new Error('会话已移出共享项目');
             return call.op === 'takeover' ? control.takeover(saved) : control.fork(saved);
           }
           if (call.op === 'release') return control.release(item.id);
@@ -180,7 +198,7 @@ export class CodexHost implements AgentHost {
               if (qaRows.length) activity.messages = mergeUserInputRows(activity.messages, qaRows);
             }
             activity.messages = await this.clipboardImages.referenceRows(item.id, activity.messages);
-            if (!call.args.cursor) {
+            if (!call.args.cursor && item.projectId !== CODEX_PROJECTLESS.id) {
               const root = await control.fileRoot(item.id).catch(() => '');
               if (root) activity.git = await this.cachedGit(root);
             }
@@ -207,12 +225,19 @@ export class CodexHost implements AgentHost {
       }
       const thread = (await codexThreads(this.home, this.ids)).find(t => t.id === call.sessionId);
       const clipboard = call.op === 'file' && String(call.args.path).startsWith(CODEX_IMAGE_PREFIX);
+      if (call.op === 'file' && item.projectId === CODEX_PROJECTLESS.id) {
+        if (thread?.projectId !== item.projectId) throw new Error('会话已移出共享范围');
+        // The desktop supplies the default output folder. A recent chat's cwd can be unrelated.
+        const value = clipboard ? await this.clipboardImages.preview(item.id, call.args)
+          : await readLocalFile(this.outputRoot ? [this.outputRoot] : [], call.args);
+        this.result(call.requestId, value); return;
+      }
       if (call.op === 'file' && control?.ready && item.operations.includes('activity')) {
         // Files this browser attached open alongside project files (no Git diff).
         const roots = [await control.fileRoot(item.id), ...(call.args.view !== 'diff' ? [this.files.root] : [])];
         this.result(call.requestId, clipboard ? await this.clipboardImages.preview(item.id, call.args) : await readLocalFile(roots, call.args)); return;
       }
-      if (!thread || !this.ids.includes(codexProjectId(thread.cwd))) throw new Error('会话已移出共享项目');
+      if (!thread || thread.projectId !== item.projectId) throw new Error('会话已移出共享项目');
       if (call.op === 'history') {
         const page = await codexHistory(this.home, thread, call.args);
         if (page.messages) page.messages = await this.clipboardImages.referenceRows(item.id, page.messages);

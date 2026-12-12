@@ -1,6 +1,8 @@
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { relative, isAbsolute, sep, resolve } from 'node:path';
+import * as zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import type { CodexFileChangeSummary, CodexImage, CodexQuestionAnswer } from '../../shared/codex.ts';
 export interface HistoryRow {
   offset: number;
@@ -37,31 +39,42 @@ export async function readJsonlPage<Row extends { offset: number | string; role:
     const stat = await fd.stat();
     if (!stat.isFile()) throw new Error('会话记录不是普通文件');
     if (!samePath(await realpath(file), target)) throw new Error('会话记录路径在读取时发生变化');
+    let contents: Buffer | undefined;
+    if (file.endsWith('.zst')) {
+      if (!zlib.zstdDecompress) throw new Error('当前 Node 版本无法读取 Zstandard 压缩的会话');
+      const limit = 128 * 1024 * 1024;
+      if (stat.size > limit) throw new Error('压缩会话过大，请在桌面端查看');
+      contents = await promisify(zlib.zstdDecompress)(await fd.readFile(), { maxOutputLength: limit });
+    }
+    // Cursors always refer to uncompressed JSONL bytes, including after Codex compresses a log.
+    const length = contents?.length ?? stat.size;
+    const read = async (size: number, position: number) => {
+      if (contents) return contents.subarray(position, position + size);
+      const bytes = Buffer.alloc(size);
+      const { bytesRead } = await fd.read(bytes, 0, size, position);
+      return bytes.subarray(0, bytesRead);
+    };
     if (validate) {
-      let size = Math.min(stat.size, 64 * 1024);
+      let size = Math.min(length, 64 * 1024);
       for (;;) {
-        const bytes = Buffer.alloc(size);
-        const { bytesRead } = await fd.read(bytes, 0, size, 0);
-        const data = bytes.subarray(0, bytesRead), newline = data.indexOf(10);
+        const data = await read(size, 0), newline = data.indexOf(10);
         if (newline >= 0) { validate(JSON.parse(data.toString('utf8', 0, newline))); break; }
-        if (bytesRead < size || size >= stat.size || size >= MAX_RECORD_BYTES) throw new Error('会话记录元数据不完整或过大');
-        size = Math.min(size * 2, stat.size, MAX_RECORD_BYTES);
+        if (data.length < size || size >= length || size >= MAX_RECORD_BYTES) throw new Error('会话记录元数据不完整或过大');
+        size = Math.min(size * 2, length, MAX_RECORD_BYTES);
       }
     }
     const version = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
     if (!args.before && args.version === version) return { unchanged: true, version };
-    const end = Math.min(args.before ?? stat.size, stat.size);
+    const end = Math.min(args.before ?? length, length);
     let start = Math.max(0, end - PAGE_BYTES), chunk: Buffer, offset: number;
     for (;;) {
       const readStart = Math.max(0, start - 1);
-      const bytes = Buffer.alloc(end - readStart);
-      const { bytesRead } = await fd.read(bytes, 0, bytes.length, readStart);
-      chunk = bytes.subarray(0, bytesRead);
+      chunk = await read(end - readStart, readStart);
       offset = start === 0 ? 0 : chunk.indexOf(10) + 1;
       if (start === 0 || (offset > 0 && chunk.indexOf(10, offset) >= 0)) { start = readStart; break; }
-      if (bytes.length >= MAX_RECORD_BYTES) throw new Error('单条会话记录超过 8 MiB，请在桌面端查看');
+      if (end - readStart >= MAX_RECORD_BYTES) throw new Error('单条会话记录超过 8 MiB，请在桌面端查看');
       // Leave one byte for checking whether the first record crosses a boundary.
-      start = Math.max(0, end - Math.min(MAX_RECORD_BYTES - 1, bytes.length * 2));
+      start = Math.max(0, end - Math.min(MAX_RECORD_BYTES - 1, (end - readStart) * 2));
     }
     const messages: Row[] = [];
     const before = start + offset || null;

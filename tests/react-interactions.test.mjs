@@ -198,10 +198,12 @@ test('Antigravity projectTree sorts running and most recent projects and chats t
   const { projectTree } = await import('../frontend/renderers/agy-tree.ts');
   const container = dom.document.createElement('div');
   dom.document.body.append(container);
-  const render = projectTree(container, () => {});
+  let opened;
+  const render = projectTree(container, item => { opened = item.id; });
   const now = Date.now();
   render([
     { deviceId: 'mac', id: 'p-empty', project: 'EmptyAgy', projectId: 'p-empty', title: 'New', kind: 'project', writable: true },
+    { deviceId: 'mac', id: 'standalone', project: '未选择项目的会话', projectId: 'outside-of-project', title: 'Standalone', kind: 'chat', writable: false },
     { deviceId: 'mac', id: 'p-old', project: 'OldAgy', projectId: 'p-old', title: 'New', kind: 'project', writable: true },
     { deviceId: 'mac', id: 'c-old', project: 'OldAgy', projectId: 'p-old', title: 'Old Chat', kind: 'chat', writable: true, updatedAt: now - 10_000_000 },
     { deviceId: 'mac', id: 'p-recent', project: 'RecentAgy', projectId: 'p-recent', title: 'New', kind: 'project', writable: true },
@@ -215,6 +217,10 @@ test('Antigravity projectTree sorts running and most recent projects and chats t
   assert.deepEqual(projects, ['RunningAgy', 'RecentAgy', 'OldAgy', 'EmptyAgy']);
   const runChats = [...container.querySelector('.group .sessions').querySelectorAll('.row .name')].map(el => el.textContent);
   assert.deepEqual(runChats, ['Running Older', 'Idle Newer']);
+  const recent = container.lastElementChild;
+  assert.equal(recent.querySelector('.section-label').textContent, '最近');
+  recent.querySelector('.row').click();
+  assert.equal(opened, 'standalone');
 });
 
 test('terminal long-press stops on leaving its button even inside the toolbar', async t => {

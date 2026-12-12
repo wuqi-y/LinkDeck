@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, NavLink } from 'react-router';
 import type { AgentItem } from '../../shared/agents.ts';
+import { CODEX_PROJECTLESS } from '../../shared/codex.ts';
 import { useWorkspaceState } from '../state/context.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { relativeTime } from '../renderers/agy-tree.ts';
@@ -43,16 +44,7 @@ function sidebarProjects(items: AgentItem[]) {
       const chats = project.items.filter(i => i.kind !== 'project').sort(compareCodexChats);
       return [key, { ...project, items: [...creates, ...chats] }];
     })
-    .sort(([, a], [, b]) => {
-      const aChats = a.items.filter(i => i.kind !== 'project');
-      const bChats = b.items.filter(i => i.kind !== 'project');
-      const aRunMax = aChats.reduce((max, c) => (isCodexRunning(c) ? Math.max(max, c.updatedAt || 0) : max), -1);
-      const bRunMax = bChats.reduce((max, c) => (isCodexRunning(c) ? Math.max(max, c.updatedAt || 0) : max), -1);
-      if ((aRunMax >= 0) !== (bRunMax >= 0)) return Number(bRunMax >= 0) - Number(aRunMax >= 0);
-      if (aRunMax >= 0 && bRunMax >= 0 && aRunMax !== bRunMax) return bRunMax - aRunMax;
-      if ((aChats.length > 0) !== (bChats.length > 0)) return Number(bChats.length > 0) - Number(aChats.length > 0);
-      return b.updatedAt - a.updatedAt;
-    });
+    .sort(([a], [b]) => Number(a === CODEX_PROJECTLESS.id) - Number(b === CODEX_PROJECTLESS.id));
 }
 
 function SessionRow({ device, item }: { device: string; item: AgentItem }) {
@@ -227,7 +219,6 @@ export function CodexSidebar({
       )}
 
       <div className="cx-sidebar-scroll">
-        <h2 className="cx-section-label">项目</h2>
         {!devices.length && (
           <p className="cx-sidebar-empty" role="status">
             等待客户端上线
@@ -243,7 +234,8 @@ export function CodexSidebar({
           return (
             <section key={device.id} className="cx-device-group" aria-label={device.name}>
               {codexDevices.length > 1 && <h3 className="cx-device-name">{device.name}</h3>}
-              {!codex?.items.length && devices.length > 0 && <p className="cx-sidebar-empty">尚未共享 Codex 项目</p>}
+              {codex?.items.some(item => item.projectId !== CODEX_PROJECTLESS.id) && <h2 className="cx-section-label">项目</h2>}
+              {!codex?.items.length && devices.length > 0 && <p className="cx-sidebar-empty">尚未共享 Codex 项目或会话</p>}
               {codex &&
                 sidebarProjects(codex.items).map(([key, project]) => {
                   const matches = project.items.filter(matchesQuery);
@@ -251,11 +243,12 @@ export function CodexSidebar({
                   const id = `${device.id}/codex/${key}`;
                   const create = project.items.find(item => item.kind === 'project');
                   const chats = matches.filter(item => item.kind !== 'project');
-                  const open = Boolean(q) || (chats.length ? !collapsed.has(id) : expanded.has(id));
+                  const recent = key === CODEX_PROJECTLESS.id;
+                  const open = recent || Boolean(q) || (chats.length ? !collapsed.has(id) : expanded.has(id));
                   const shown = expanded.has(id) || q ? chats : chats.slice(0, 5);
                   return (
-                    <section className="cx-project-group" key={key}>
-                      <div className="cx-project-row">
+                    <section className={recent ? 'cx-recent-group' : 'cx-project-group'} key={key}>
+                      {recent ? <h2 className="cx-section-label">最近</h2> : <div className="cx-project-row">
                         <button
                           type="button"
                           className="cx-project-toggle"
@@ -277,7 +270,7 @@ export function CodexSidebar({
                             <Icon name="plus" size={15} />
                           </Link>
                         )}
-                      </div>
+                      </div>}
                       {open && (
                         <>
                           {shown.length > 0 && (
@@ -322,7 +315,7 @@ export function CodexWelcome() {
         <Icon name="codex" size={38} />
       </div>
       <h1>今天想完成什么？</h1>
-      <p>选择一个 Codex 项目，直接开始对话或查看共享历史。</p>
+      <p>选择项目开始对话，或从侧栏打开共享的会话。</p>
       {projects.length ? (
         <div className="cx-welcome-projects">
           {projects.map(({ device, item }) => (
@@ -335,7 +328,7 @@ export function CodexWelcome() {
           ))}
         </div>
       ) : (
-        <p className="cx-welcome-muted">从左侧项目栏选择聊天，或在电脑上的 LinkDeck 客户端勾选要共享的 Codex 项目。</p>
+        <p className="cx-welcome-muted">在电脑上的 LinkDeck 客户端可选择要共享的项目或无项目会话。</p>
       )}
     </section>
   );

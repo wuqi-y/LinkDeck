@@ -333,7 +333,7 @@ export function CodexConversation() {
               <ErrorNotice message={error} />
               {attached && before !== null && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
               {attached && item?.operations.includes('history') && (
-                <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={openFile} call={workspace.call} />
+                <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={item.operations.includes('file') ? openFile : undefined} call={item.operations.includes('file') ? workspace.call : undefined} />
               )}
               {attached && item?.operations.includes('history') && !loadingHistory && !messages.length && !error && (
                 <p className="cx-empty">此会话暂无可展示的记录。</p>

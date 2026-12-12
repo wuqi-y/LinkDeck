@@ -83,12 +83,11 @@ function tablePreview(body: HTMLElement, text: string, mime: string) {
 
 function htmlPreview(body: HTMLElement, text: string, signal: AbortSignal, report: Report) {
   const frame = document.createElement('iframe');
-  frame.title = 'HTML 静态预览';
+  frame.title = 'HTML 预览';
   frame.className = 'file-preview-html';
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.referrerPolicy = 'no-referrer';
-  // A separate response policy permits document styles without weakening the
-  // app's CSP. Only its trusted bootstrap runs; user scripts/network are denied.
+  // The preview has its own response policy and cannot access the workspace DOM.
   frame.src = '/file-frame';
   let sent = false;
   const timeout = setTimeout(() => report('HTML 预览加载超时，请重试'), 15000);

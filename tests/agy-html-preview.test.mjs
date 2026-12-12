@@ -3,31 +3,23 @@ import assert from 'node:assert/strict';
 import { stripTypeScriptTypes } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
-import { DOMParser, parseHTML } from 'linkedom';
+import { parseHTML } from 'linkedom';
 import { mountPreview } from '../frontend/renderers/agy-file-preview.ts';
 
-test('HTML bootstrap accepts only its parent and preserves styles while removing executable markup', async () => {
-  const { document } = parseHTML('<!doctype html><html><head></head><body></body></html>');
-  Object.defineProperty(document, 'URL', { value: 'https://terminal.example/file-frame' });
-  const messages = [];
+test('HTML bootstrap hands the original interactive document to the parser only for its parent', async () => {
+  const fileHtml = '<!doctype html><script src="https://example.org/animation.js"></script><button onclick="play()">Play</button>';
+  const writes = [], messages = [];
+  const document = { URL: 'https://terminal.example/file-frame', open: () => writes.push('open'),
+    write: html => writes.push(html), close: () => writes.push('close') };
   const parent = { postMessage: value => messages.push(value) };
   let receive;
-  const window = { addEventListener: (_type, callback) => { receive = callback; }, removeEventListener: () => {} };
-  runInNewContext(stripTypeScriptTypes(await readFile(new URL('../web/file-frame.ts', import.meta.url), 'utf8'), { mode: 'strip' }), { document, parent, window, URL, DOMParser });
-  const fileHtml = '<html><head><style>p {color:red}</style><meta http-equiv="refresh" content="0;url=https://example.invalid">'
-    + '<script>parent.hacked=true</script><base href="https://example.invalid/"><link rel="stylesheet" href="x.css"></head>'
-    + '<body onload="alert(1)"><p>Real document</p><img src="data:image/png;base64,AA==" onerror="alert(1)">'
-    + '<iframe src="https://example.invalid"></iframe><object data="x"></object><form action="/api/logout"></form>'
-    + '<svg><script>alert(1)</script><a href="javascript:alert(1)">link</a></svg></body></html>';
+  const window = { addEventListener: (_, callback) => { receive = callback; }, removeEventListener: () => {} };
+  runInNewContext(stripTypeScriptTypes(await readFile(new URL('../web/file-frame.ts', import.meta.url), 'utf8'), { mode: 'strip' }), { document, parent, window, URL });
   receive({ source: {}, origin: 'https://terminal.example', data: { fileHtml } });
-  receive({ source: parent, origin: 'https://evil.invalid', data: { fileHtml } });
-  assert.equal(document.querySelector('p'), null);
+  receive({ source: parent, origin: 'https://other.example', data: { fileHtml } });
+  assert.deepEqual(writes, []);
   receive({ source: parent, origin: 'https://terminal.example', data: { fileHtml } });
-  assert.equal(document.querySelector('p').textContent, 'Real document');
-  assert.match(document.querySelector('style').textContent, /color:red/);
-  assert.equal(document.querySelector('script, iframe, object, form, base, link, meta[http-equiv]'), null);
-  assert.equal(document.querySelector('[onload], [onerror], a[href]'), null);
-  assert.equal(document.querySelector('img').getAttribute('src'), 'data:image/png;base64,AA==');
+  assert.deepEqual(writes, ['open', fileHtml, 'close']);
   assert.deepEqual(messages.map(message => Object.keys(message)[0]), ['fileReady', 'fileRendered']);
 });
 

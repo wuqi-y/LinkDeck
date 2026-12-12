@@ -4,6 +4,7 @@ import { createElement, StrictMode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { CodexPage } from '../frontend/codex/CodexPage.tsx';
 import { CodexSidebar } from '../frontend/codex/CodexSidebar.tsx';
+import { CODEX_PROJECTLESS } from '../shared/codex.ts';
 import { CodexSession } from '../frontend/codex/CodexSession.tsx';
 import { CodexConversation } from '../frontend/codex/CodexConversation.tsx';
 import { WorkspaceContext } from '../frontend/state/context.tsx';
@@ -425,6 +426,7 @@ test('Codex welcome sorts projects by latest chat while the sidebar prioritizes 
           detail: '',
           items: [
             { id: 'empty-proj', kind: 'project', project: 'EmptyProj', projectId: 'p-empty', title: 'New', writable: true, operations: ['create'] },
+            { id: 'standalone', kind: 'chat', project: CODEX_PROJECTLESS.name, projectId: CODEX_PROJECTLESS.id, title: 'Standalone', writable: false, operations: ['history'] },
             { id: 'old-proj', kind: 'project', project: 'OldProj', projectId: 'p-old', title: 'New', writable: true, operations: ['create'] },
             { id: 'old-chat', kind: 'chat', project: 'OldProj', projectId: 'p-old', title: 'Old Idle', writable: false, operations: ['history'], updatedAt: now - 120_000 },
             { id: 'recent-proj', kind: 'project', project: 'RecentProj', projectId: 'p-recent', title: 'New', writable: true, operations: ['create'] },
@@ -441,9 +443,12 @@ test('Codex welcome sorts projects by latest chat while the sidebar prioritizes 
   const welcomeProjects = [...dom.document.querySelectorAll('.cx-welcome-card > span')].map(el => el.textContent);
   assert.deepEqual(welcomeProjects, ['RecentProj', 'RunningProj', 'OldProj', 'EmptyProj']);
   const projectNames = [...dom.document.querySelectorAll('.cx-project-toggle > span')].map(el => el.textContent);
-  assert.deepEqual(projectNames, ['RunningProj', 'RecentProj', 'OldProj', 'EmptyProj']);
-  const runChats = [...dom.document.querySelector('.cx-project-group').querySelectorAll('.cx-thread-title')].map(el => el.textContent);
-  assert.deepEqual(runChats, ['Active Older', 'Idle Newer']);
+  assert.deepEqual(projectNames, ['EmptyProj', 'OldProj', 'RecentProj', 'RunningProj']);
+  const recent = dom.document.querySelector('.cx-recent-group');
+  assert.equal(recent.querySelector('h2').textContent, '最近');
+  assert.equal(recent.querySelector('a').getAttribute('href'), '/codex/mac/standalone');
+  const runChats = [...dom.document.querySelectorAll('.cx-project-group')].at(-1).querySelectorAll('.cx-thread-title');
+  assert.deepEqual([...runChats].map(el => el.textContent), ['Active Older', 'Idle Newer']);
 });
 
 test('mobile sidebar opens both clipped and fitting titles directly without tooltip preview', async t => {

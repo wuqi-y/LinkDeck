@@ -76,7 +76,7 @@ export function createHandler({ files, publicOrigin = '', frontend, sites }: { f
       }
       if (path === '/file-frame') {
         response.setHeader('X-Frame-Options', 'SAMEORIGIN');
-        response.setHeader('Content-Security-Policy', "sandbox allow-scripts; default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+        response.setHeader('Content-Security-Policy', "sandbox allow-scripts; frame-ancestors 'self'");
       }
       if (request.method === 'GET' && path === '/healthz') return reply(response, 200, { ok: true });
       if (request.method === 'GET' && (isPagePath(path) || path.startsWith('/workspace/'))) {

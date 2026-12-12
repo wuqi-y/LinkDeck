@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { object, errorMessage } from '../../shared/agents.ts';
 import { requireString } from '../../shared/protocol.ts';
+import { CODEX_PROJECTLESS } from '../../shared/codex.ts';
 import type {
   CodexActivity, CodexCollaborationMode, CodexCommandAction, CodexCreateResult, CodexFileChangeSummary,
   CodexMcpServerStatus, CodexMessage, CodexModelInfo, CodexModelsResponse, CodexQueuedMessage,
@@ -25,7 +26,7 @@ export interface SendOptions { model?: string; effort?: string; attachments?: St
 export { samePath };
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 type Metadata = {
-  id: string; cwd: string; title: string; status: string; writable: boolean;
+  id: string; projectId: string; cwd: string; title: string; status: string; writable: boolean;
   model: string | null; reasoningEffort: string | null; gitBranch: string | null;
   updatedAt?: number;
 };
@@ -237,6 +238,7 @@ export class CodexControl {
   private failed = false;
   private closed = false;
   private projects: CodexProject[] = [];
+  private projectless = new Map<string, string>();
   private threads = new Map<string, Metadata>();
   private unstarted = new Set<string>();
   private initialRead = new Set<string>();
@@ -326,17 +328,27 @@ export class CodexControl {
     const flags = status.type === 'active' && Array.isArray(status.activeFlags) ? status.activeFlags : [];
     return flags.includes('waitingOnApproval') ? 'waitingOnApproval' : flags.includes('waitingOnUserInput') ? 'waitingOnUserInput' : String(status.type);
   }
+  private threadScope(thread: Record<string, unknown>) {
+    if (typeof thread.cwd !== 'string') return;
+    const cwd = this.projectless.get(id(thread.id));
+    // A recent chat grants access to this thread only. Its cwd is not a shared folder.
+    if (cwd !== undefined) return thread.projectId == null && samePath(thread.cwd, cwd)
+      ? { id: CODEX_PROJECTLESS.id, root: cwd } : undefined;
+    const project = this.sharedProject(thread.cwd);
+    return project && (thread.projectId == null || thread.projectId === project.appProjectId) ? project : undefined;
+  }
   private async metadata(value: unknown): Promise<Metadata> {
     const thread = object(value), cwd = requireString(thread.cwd, '会话目录', 8192);
-    const project = await this.project(cwd);
-    if (thread.projectId != null && thread.projectId !== project.appProjectId) throw new Error('会话已移出共享项目');
+    const project = this.threadScope(thread);
+    if (!project) throw new Error('会话已移出共享项目');
+    if (project.id !== CODEX_PROJECTLESS.id) await this.project(cwd);
     const status = object(thread.status);
     const parsedStatus = this.parseThreadStatus(status);
     const gitInfo = thread.gitInfo && typeof thread.gitInfo === 'object' && !Array.isArray(thread.gitInfo) ? object(thread.gitInfo) : null;
     const rawTime = typeof thread.recencyAt === 'number' && Number.isFinite(thread.recencyAt) ? thread.recencyAt
       : typeof thread.updatedAt === 'number' && Number.isFinite(thread.updatedAt) ? thread.updatedAt : undefined;
     const updatedAt = rawTime !== undefined && rawTime > 0 ? Math.trunc(rawTime < 1e12 ? rawTime * 1000 : rawTime) : undefined;
-    return { id: id(thread.id), cwd: project.root, title: (display(thread.name) || display(thread.preview) || 'Codex 会话').slice(0, 256),
+    return { id: id(thread.id), projectId: project.id, cwd: project.root, title: (display(thread.name) || display(thread.preview) || 'Codex 会话').slice(0, 256),
       status: parsedStatus,
       writable: thread.canAcceptDirectInput === true && ['idle', 'active', 'systemError'].includes(String(status.type)),
       model: typeof thread.model === 'string' && thread.model ? thread.model : null,
@@ -377,6 +389,7 @@ export class CodexControl {
     if (!this.ready) return new Map<string, Metadata>();
     const loaded = await this.loaded(), next = new Map<string, Metadata>();
     const candidates = new Set([...saved.map(t => t.id), ...this.created]);
+    this.projectless = new Map(saved.filter(t => t.projectId === CODEX_PROJECTLESS.id && this.ids.includes(t.projectId)).map(t => [t.id, t.cwd]));
     for (const threadId of candidates) {
       if (this.released.has(threadId) || !loaded.has(threadId)) { this.joined.delete(threadId); continue; }
       if (this.unstarted.has(threadId) && this.threads.has(threadId)) {
@@ -386,8 +399,7 @@ export class CodexControl {
       const result = await this.readThread(threadId);
       const raw = object(result.thread);
       // A moved thread is revoked without taking other authorized projects offline.
-      const project = typeof raw.cwd === 'string' ? this.sharedProject(raw.cwd) : undefined;
-      if (!project || raw.projectId != null && raw.projectId !== project.appProjectId) continue;
+      if (!this.threadScope(raw)) continue;
       const thread = await this.metadata(raw);
       if (thread.id !== threadId) throw new Error('app-server 会话 ID 不匹配');
       next.set(threadId, thread);
@@ -656,8 +668,11 @@ export class CodexControl {
     try { await this.execute(thread.id, () => this.message(thread.id, text, undefined, options)); return { sessionId: thread.id, sent: true }; }
     catch (error) { return { sessionId: thread.id, sent: false, error: errorMessage(error) }; }
   }
-  async takeover(saved: Pick<CodexThread, 'id' | 'cwd'>) {
-    this.assertReady(); id(saved.id); await this.project(saved.cwd);
+  async takeover(saved: Pick<CodexThread, 'id' | 'cwd' | 'projectId'>) {
+    this.assertReady(); id(saved.id);
+    if (saved.projectId === CODEX_PROJECTLESS.id) {
+      if (!this.ids.includes(saved.projectId) || this.projectless.get(saved.id) !== saved.cwd) throw new Error('会话已移出共享项目');
+    } else await this.project(saved.cwd);
     // Joining a shared desktop session must preserve its runtime configuration.
     // Supplying sandbox or approval overrides here would change the desktop's task.
     let result: Record<string, unknown>;
@@ -672,7 +687,8 @@ export class CodexControl {
     const thread = await this.metadata(result.thread);
     if (thread.id !== saved.id || thread.cwd !== saved.cwd || !thread.writable) throw new Error('无法加入此会话；请确认桌面与 Client 连接同一共享服务，且该会话允许直接输入');
     this.released.delete(thread.id);
-    this.created.add(thread.id); this.threads.set(thread.id, thread); this.joined.add(thread.id);
+    if (thread.projectId !== CODEX_PROJECTLESS.id) this.created.add(thread.id);
+    this.threads.set(thread.id, thread); this.joined.add(thread.id);
     return { sessionId: thread.id };
   }
   async fork(saved: Pick<CodexThread, 'id' | 'cwd'>) {
@@ -1010,7 +1026,11 @@ export class CodexControl {
     });
     rows!.set(rowId, { ...row, qa, status: 'completed', completedAt: Date.now() });
   }
-  async fileRoot(threadId: string) { return (await this.authorize(threadId)).cwd; }
+  async fileRoot(threadId: string) {
+    const thread = await this.authorize(threadId);
+    if (thread.projectId === CODEX_PROJECTLESS.id) throw new Error('此会话未共享项目目录');
+    return thread.cwd;
+  }
   close() {
     this.detail = 'Codex 写入已断开';
     this.closed = true; this.available = false; this.requests.clear(); this.asyncQuestions.clear(); this.incoming.clear();

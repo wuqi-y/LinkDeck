@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { connectionIssue, type WindowsWindowAction } from '../shared/desktop.ts';
-import { codexAccess } from '../shared/codex.ts';
+import { CODEX_PROJECTLESS, codexAccess } from '../shared/codex.ts';
 import { connectInput, savedConfig, trustedPage, desktopDevelopmentUrl, type SavedConfig } from './config.ts';
 import { errorMessage, errorCode } from '../shared/errors.ts';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
@@ -84,9 +84,11 @@ async function bootstrap() {
     serverUrl: saved.serverUrl || process.env.CLIENT_SERVER_URL || 'http://127.0.0.1:8787',
     name: saved.name || os.hostname(),
   };
-  const { configDir, projects } = await import('./agy/store.ts');
+  const { configDir, agySharingChoices } = await import('./agy/store.ts');
   const { sessionsEnabled, setSessionsEnabled } = await import('./agy/sidecar-config.ts');
   const { codexProjects } = await import('./codex/store.ts');
+  const codexOutputRoot = path.join(app.getPath('documents'), 'Codex');
+  const codexChoices = async () => [...(await codexProjects()).map(({ id, name, root }) => ({ id, name, root })), { ...CODEX_PROJECTLESS, root: codexOutputRoot }];
   const { createSharedModeController } = await import('./codex/restart.ts');
   const { installedPlugins } = await import('./agy/plugins.ts');
   // null means first-run defaults. An explicitly saved empty list shares nothing.
@@ -268,7 +270,7 @@ async function bootstrap() {
   function autoConnect() {
     if (!token || !Array.isArray(projectIds) || !Array.isArray(pluginIds)) return false;
     try {
-      connection.start({ ...config, ...codexControl, token, projectIds, pluginIds, codexProjectIds: codexProjectIds ?? [] });
+      connection.start({ ...config, ...codexControl, token, projectIds, pluginIds, codexProjectIds: codexProjectIds ?? [], codexOutputRoot });
       return true;
     } catch (error) {
       connection.update({ detail: `自动连接失败：${errorMessage(error)}` });
@@ -345,7 +347,7 @@ async function bootstrap() {
     try { return await setSessionsEnabled(configDir, enabled); }
     finally { changingSessions = false; }
   });
-  handle('client:codex-projects', async () => (await codexProjects()).map(({ id, name, root }) => ({ id, name, root })));
+  handle('client:codex-projects', codexChoices);
   let savingConnection = false;
   const codexSharedMode = createSharedModeController();
   handle('client:codex-shared-mode', () => codexSharedMode.read());
@@ -374,7 +376,7 @@ async function bootstrap() {
       return state();
     } finally { savingConnection = false; }
   });
-  handle('client:projects', async () => (await projects()).map(({ name, id }) => ({ name, id })));
+  handle('client:projects', () => agySharingChoices());
   handle('client:plugins', async () => (await installedPlugins()).map(({ id, name }) => ({ id, name })));
   handle<unknown>('client:connect', async input => {
     if (savingConnection) throw new Error('连接配置正在保存');
@@ -386,7 +388,7 @@ async function bootstrap() {
       const nextToken = value.token;
       const requested = value.projectIds;
       if (requested.length) {
-        const available = new Set((await projects()).map(p => p.id));
+        const available = new Set((await agySharingChoices()).map(p => p.id));
         if (requested.some(id => !available.has(id))) throw new Error('选中的 Antigravity 项目已不可用');
       }
       const requestedPlugins = value.pluginIds ?? [];
@@ -396,7 +398,7 @@ async function bootstrap() {
       }
       const requestedCodex = value.codexProjectIds ?? [];
       if (requestedCodex.some(id => !codexProjectIds?.includes(id))) {
-        const available = new Set((await codexProjects()).map(p => p.id));
+        const available = new Set((await codexChoices()).map(p => p.id));
         if (requestedCodex.some(id => !available.has(id))) throw new Error('选中的 Codex 项目已不可用');
       }
       const nextCodexControl = codexAccess({ ...value });
@@ -404,7 +406,7 @@ async function bootstrap() {
       codexControl = nextCodexControl;
       codexProjectIds = requestedCodex; pluginIds = requestedPlugins; projectIds = requested;
       config = next; token = nextToken;
-      connection.start({ ...config, ...codexControl, token, projectIds, pluginIds, codexProjectIds });
+      connection.start({ ...config, ...codexControl, token, projectIds, pluginIds, codexProjectIds, codexOutputRoot });
       return state();
     } finally { savingConnection = false; }
   });

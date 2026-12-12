@@ -63,9 +63,7 @@ test('only enumerated assets resolve and arbitrary host files are inaccessible',
   assert.equal(frame.status, 200);
   assert.match(frame.body, /file-frame\.js/);
   const frameCsp = frame.headers['Content-Security-Policy'];
-  assert.match(frameCsp, /sandbox allow-scripts; default-src 'none'; script-src 'self'/);
-  assert.match(frameCsp, /style-src 'unsafe-inline'/);
-  assert.doesNotMatch(frameCsp, /allow-same-origin|connect-src|frame-src|https:/);
+  assert.equal(frameCsp, "sandbox allow-scripts; frame-ancestors 'self'");
   assert.equal((await request(handler, '/file-frame.js')).status, 200);
 });
 

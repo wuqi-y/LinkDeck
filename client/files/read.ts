@@ -3,7 +3,8 @@ interface FileArguments { path: string; view?: 'file' | 'diff' | 'preview'; offs
 import { errorCode, errorMessage } from '../../shared/errors.ts';
 import { constants } from 'node:fs';
 import { open, realpath, readdir } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, posix, win32 } from 'node:path';
+import { windowsPathKey } from './windows-path.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
@@ -40,12 +41,16 @@ export function fileReference(value: string, platform = process.platform) {
 /** Whether `path` sits inside `root`. On Windows `path.relative` treats a leading `/`
  * as absolute, so a junction to `\\server\share` would look like it stayed inside;
  * the prefix check below rejects every path that does not share the root's prefix. */
-function within(root: string, path: string) {
-  const base = root.endsWith(sep) ? root : root + sep;
-  const fold = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
-  if (!fold(path).startsWith(fold(base))) return false;
-  const rel = relative(root, path);
-  return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+export function within(root: string, path: string, platform = process.platform) {
+  const paths = platform === 'win32' ? win32 : posix;
+  if (platform === 'win32') {
+    root = windowsPathKey(root);
+    path = windowsPathKey(path);
+  }
+  const base = root.endsWith(paths.sep) ? root : root + paths.sep;
+  if (!path.startsWith(base)) return false;
+  const rel = paths.relative(root, path);
+  return rel !== '..' && !rel.startsWith('..' + paths.sep) && !paths.isAbsolute(rel);
 }
 
 async function canonicalPath(path: string): Promise<string> {

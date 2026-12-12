@@ -9,7 +9,7 @@ import { errorMessage } from '../../shared/errors.ts';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { installSidecar, sessionsEnabled } from './sidecar-config.ts';
-import { AGY_IMAGE_PREFIX, checkAgyCall } from '../../shared/agy.ts';
+import { AGY_IMAGE_PREFIX, AGY_PROJECTLESS, checkAgyCall } from '../../shared/agy.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { configDir, projects, dataDir, history, conversations, readHistoryImage } from './store.ts';
 import { deliver, endpoint } from './sidecar/ipc.ts';
@@ -76,6 +76,8 @@ export class AgyHost {
       const id = 'project.' + createHash('sha256').update(projectId).digest('hex');
       items.set(id, { kind: 'project', id, project, projectId, title: '新建会话', writable: Boolean(socket?.userTurns) });
     }
+    // The recent group shares transcripts but has no project root or creation entry.
+    if (this.projectIds.includes(AGY_PROJECTLESS.id)) names.set(AGY_PROJECTLESS.id, AGY_PROJECTLESS.name);
     for (const row of await conversations(dataDir, [...names.keys()])) {
       const updatedAt = Date.parse(row.modified);
       items.set(row.id, { id: row.id, kind: 'chat', title: (row.title || row.id).slice(0, 256),
@@ -190,12 +192,14 @@ export class AgyHost {
       const item = this.chats.get(sessionId) ?? this.plugins.items.get(sessionId);
       if (!item || this.closed) throw new Error('共享入口已关闭');
       checkAgyCall(item, op, args);
+      const historyImage = op === 'file' && String(args.path).startsWith(AGY_IMAGE_PREFIX);
+      if (item.projectId === AGY_PROJECTLESS.id && op === 'file' && !historyImage) throw new Error('此会话未共享项目目录');
       let value;
       if (item.kind === 'plugin') value = await this.plugins.call(sessionId, op, args);
       else {
         let chat;
         let project;
-        if (item.kind === 'project' || op === 'file') {
+        if (item.kind === 'project' || op === 'file' && item.projectId !== AGY_PROJECTLESS.id) {
           project = (await projects()).find(p => p.id === item.projectId && this.projectIds.includes(p.id));
           if (!project) throw new Error('共享项目已关闭');
         }
@@ -207,7 +211,7 @@ export class AgyHost {
           // Stored privately on this Mac; a later message references it by ID.
           if (!await sessionsEnabled(configDir)) throw new Error('LinkDeck 桌面端已关闭「允许手机新建和续聊」');
           value = await uploads.chunk(args);
-        } else if (op === 'file' && String(args.path).startsWith(AGY_IMAGE_PREFIX)) {
+        } else if (historyImage) {
           if (!chat || args.view !== 'preview') throw new Error('会话图片只支持在所属会话中预览');
           value = await readHistoryImage(dataDir, chat.id, String(args.path), args);
         } else if (op === 'file') {

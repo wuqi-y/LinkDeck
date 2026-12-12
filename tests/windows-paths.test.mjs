@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileReference, shortPathMatch } from '../client/files/read.ts';
+import { fileReference, shortPathMatch, within } from '../client/files/read.ts';
+import { sameCodexPath } from '../client/codex/paths.ts';
 import { diskName, UploadStore } from '../client/files/upload.ts';
 import { samePath } from '../client/storage/jsonl.ts';
 import { antigravityUserData } from '../client/agy/usage.ts';
@@ -26,6 +27,22 @@ test('Windows file references accept drive letters but still reject URL schemes'
   // A drive letter stays a URL scheme on macOS, as before.
   assert.throws(() => fileReference('C:\\work\\a.ts', 'darwin'), /文件路径无效/);
   assert.equal(fileReference('~\\notes.md', 'darwin').path, '~\\notes.md');
+});
+
+test('Codex matches mixed drive separators without changing literal namespace paths', () => {
+  assert.ok(sameCodexPath('C:/Work\\Repo', '\\\\?\\c:\\work\\repo', 'win32'));
+  assert.ok(!sameCodexPath('C:/Work/Repo', '\\\\?\\C:\\Work/Repo', 'win32'));
+  assert.ok(!sameCodexPath('C:/Work/Repo.', '\\\\?\\C:\\Work\\Repo.', 'win32'));
+  assert.ok(!sameCodexPath('C:/Work/Repo', 'C:\\Work\\Repo', 'darwin'));
+});
+
+test('Windows file containment handles namespace spelling on either side of the boundary', () => {
+  const root = 'C:\\Users\\Me\\Documents\\Codex', file = root + '\\outputs\\demo.html';
+  assert.ok(within(root, '\\\\?\\' + file.toLowerCase(), 'win32'));
+  assert.ok(within('\\\\?\\' + root, file.replaceAll('\\', '/'), 'win32'));
+  for (const outside of [root + '-other\\demo.html', root + '\\..\\private.txt', 'D:\\demo.html', '\\\\server\\share\\demo.html']) {
+    assert.ok(!within('\\\\?\\' + root, outside, 'win32'));
+  }
 });
 
 test('short paths match either separator and any case on Windows only', () => {
