@@ -1,6 +1,6 @@
 {
   "name": "remote-ssh",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "iTerm2 remote sessions: Electron client, WebSocket relay, mobile web",
   "packageManager": "pnpm@11.18.0",

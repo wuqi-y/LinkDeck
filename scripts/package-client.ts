@@ -16,7 +16,7 @@ const metadata = JSON.parse(await readFile('package.json', 'utf8'));
 const signing = target.platform === 'mac' ? macSigning() : undefined;
 console.log(`打包 LinkDeck ${metadata.version}：${target.platform} / ${target.arches.join(', ')}${signing ? ` / ${signing.stable ? 'Developer ID' : 'ad-hoc 自签名'}` : ''}`);
 run(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit']);
-run(process.execPath, ['--import=tsx', 'scripts/build.ts', '--client']);
+run(process.execPath, ['--import=tsx', '--env-file-if-exists=.env', 'scripts/build.ts', '--client']);
 
 for (const arch of target.arches) {
   const staging = resolve('dist/package', `${target.platform}-${arch}`);
