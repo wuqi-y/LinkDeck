@@ -483,6 +483,11 @@ export class Relay {
       const item = device.agents.get(provider)?.items.find(s => s.id === viewer.sessionId);
       if (!item || message.sessionId !== item.id || message.deviceId !== device.id || (!legacy && message.provider !== provider)) throw new Error('共享入口已改变');
       write = checkAgentCall(item, message.op, message.args);
+      // Windows hosts announce PowerShell. Their path resolver would prepend
+      // another drive to a Markdown URL pathname such as /C:/Users/...
+      if (message.op === 'file' && device.terminal === 'powershell' && /^\/[a-z]:[\\/]/i.test(message.args.path)) {
+        message.args.path = message.args.path.slice(1);
+      }
       command = { type: device.legacyAgy && provider === 'agy' ? 'agy-call' : 'agent-call', provider, op: message.op, args: message.args || {} };
     } else if (!agent && message.type === 'input') {
       write = true;

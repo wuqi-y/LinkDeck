@@ -47,6 +47,27 @@ function fixture(t) {
   return { relay, socket, device, catalog, view };
 }
 
+test('relay removes the URL pathname slash only for Windows drive file requests', t => {
+  const f = fixture(t);
+  f.catalog('codex', [{ ...item, writable: false, operations: ['file'] }]);
+  const page = f.view('codex');
+  const path = '/C:/Users/杨/Documents/Codex/2026-12-12/svg-html-skill/outputs/pelican.html';
+  const preview = { path, view: 'preview', offset: 0 };
+  const status = terminal => f.relay.handleDevice(f.device, raw({ type: 'status', status: 'ready', terminal }));
+  const forward = (requestId, args) => {
+    page.call('file', { requestId, args });
+    return f.socket.last('agent-call').args;
+  };
+  status('shell');
+  assert.deepEqual(forward('mac', preview), preview);
+  status('powershell');
+  assert.deepEqual(forward('windows', preview), { ...preview, path: path.slice(1) });
+  assert.deepEqual(forward('source', { path: '/d:\\src\\app.ts#L2' }), { path: 'd:\\src\\app.ts#L2' });
+  for (const [i, value] of ['C:/work/a.ts', 'file:///C:/work/a.ts', '//server/share/a.ts', '/src/a.ts'].entries()) {
+    assert.equal(forward('other-' + i, { path: value }).path, value);
+  }
+});
+
 test('providers with the same session ID have separate leases and cannot forge results', t => {
   const f = fixture(t), a = f.view('agy'), b = f.view('example');
   a.call('message', { acquire: true });
