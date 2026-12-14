@@ -1,12 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transcriptRow } from '../client/agy/transcript.ts';
-import { respondInteraction, stepActivity } from '../client/agy/sidecar/message.ts';
+import { forkConversation, respondInteraction, stepActivity } from '../client/agy/sidecar/message.ts';
 import { trajectoryActivity } from '../client/agy/trajectory.ts';
 import { AgyHost } from '../client/agy/host.ts';
 
 const id = '01234567-89ab-4def-8abc-0123456789ab';
 const runtime = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:12345', ANTIGRAVITY_CSRF_TOKEN: 'fixture' };
+
+test('AGY forks the selected native step in the source workspace and verifies the returned branch', async () => {
+  const forkId = '11234567-89ab-4def-8abc-0123456789ab';
+  const args = { id, projectId: 'p', stepIndex: 7 };
+  const calls = [];
+  const request = async (url, init) => {
+    const method = url.split('/').at(-1);
+    calls.push([method, JSON.parse(init.body)]);
+    if (method === 'GetConversationMetadata') return Response.json({ metadata: { projectId: 'p', workspaceUris: ['file:///p'] } });
+    return Response.json({ newCascadeId: forkId, newProjectId: 'p', forkedAtStepIndex: 7 });
+  };
+  assert.deepEqual(await forkConversation(args, runtime, request), { id: forkId });
+  assert.deepEqual(calls, [['GetConversationMetadata', { conversationId: id }], ['ForkConversation', {
+    sourceCascadeId: id, forkAtStepIndex: 7, targetForkWorkspace: 'FORK_TARGET_CURRENT_WORKSPACE', sourceWorkspaceUris: ['file:///p'],
+  }]]);
+  await assert.rejects(forkConversation({ ...args, stepIndex: -1 }, runtime, request), /步骤/);
+  await assert.rejects(forkConversation({ ...args, projectId: 'other' }, runtime, request), /共享项目/);
+  assert.equal(calls.length, 3);
+  await assert.rejects(forkConversation({ ...args, stepIndex: 9 }, runtime, request), /不一致/);
+});
 
 test('transcripts preserve the official task plan and focus as display data', () => {
   const plan = [{ title: 'Inspect source', status: 'done' }, { title: 'Verify behavior', status: 'in_progress' }];

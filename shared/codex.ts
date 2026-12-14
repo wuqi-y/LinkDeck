@@ -60,7 +60,18 @@ export interface CodexFileChangeSummary {
   deletions: number;
 }
 export interface CodexImage { path?: string }
+export interface CodexMemoryCitation {
+  entries: { path: string; lineStart: number; lineEnd: number; note: string }[];
+  threadIds: string[];
+}
+export interface CodexHookRun {
+  id: string;
+  eventName: string;
+  status: string;
+  durationMs?: number;
+}
 export const CODEX_IMAGE_PREFIX = 'codex-image:';
+export const CODEX_INLINE_PREFIX = CODEX_IMAGE_PREFIX + 'inline/';
 export interface CodexMessage {
   id: string;
   role: string;
@@ -78,8 +89,10 @@ export interface CodexMessage {
   callId?: string;
   qa?: CodexQuestionAnswer[];
   answers?: Record<string, string[]>;
-  /** User-attached images: local paths are previewable; inline images only counted. */
+  /** Local attachments and embedded images share the chunked preview API. */
   images?: CodexImage[];
+  memoryCitation?: CodexMemoryCitation;
+  hookRun?: CodexHookRun;
   /** Turn that produced the row; history rows without one are segmented by user messages. */
   turnId?: string;
   /** Assistant message phase as reported by the model; absent means unknown. */

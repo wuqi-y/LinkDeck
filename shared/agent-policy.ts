@@ -27,7 +27,12 @@ export function validateAgentOperation(item: { kind: string; writable?: boolean 
     return false;
   }
   // Loading a saved chat also acquires a write lease, even before it becomes writable.
-  if (item.kind === 'chat' && ['takeover', 'fork', 'release', 'compact', 'archive'].includes(String(op))) {
+  if (item.kind === 'chat' && op === 'fork') {
+    if (Object.keys(args).some(key => key !== 'lastTurnId')) throw new Error('分支参数无效');
+    if (args.lastTurnId !== undefined) requireString(args.lastTurnId, '分支轮次', 200);
+    return true;
+  }
+  if (item.kind === 'chat' && ['takeover', 'release', 'compact', 'archive'].includes(String(op))) {
     if (Object.keys(args).length) throw new Error('会话控制操作不接受额外参数');
     if (['release', 'compact', 'archive'].includes(String(op)) && !item.writable) throw new Error('当前入口无法执行此会话控制操作');
     return true;

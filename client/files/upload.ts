@@ -11,7 +11,7 @@ const MAX_PENDING = 64;
 // Next to the Client's Electron profile (gitignored), outside the OS temp purge.
 const defaultRoot = fileURLToPath(new URL('../../.client-data/uploads', import.meta.url));
 
-function imageMagic(head: Buffer): string | null {
+export function imageMagic(head: Buffer): string | null {
   if (head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
   if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg';
   if (head.subarray(0, 6).toString('latin1') === 'GIF87a' || head.subarray(0, 6).toString('latin1') === 'GIF89a') return 'image/gif';

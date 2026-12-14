@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileReference, shortPathMatch, within } from '../client/files/read.ts';
+import { fileReference, readLocalFile, shortPathMatch, within } from '../client/files/read.ts';
 import { sameCodexPath } from '../client/codex/paths.ts';
 import { diskName, UploadStore } from '../client/files/upload.ts';
 import { samePath } from '../client/storage/jsonl.ts';
@@ -23,10 +23,26 @@ test('Windows file references accept drive letters but still reject URL schemes'
   assert.deepEqual(fileReference('C:\\work\\app\\src\\main.ts:12', 'win32'), { path: 'C:\\work\\app\\src\\main.ts', line: 12, endLine: 12 });
   assert.deepEqual(fileReference('d:/work/app.ts#L3-L5', 'win32'), { path: 'd:/work/app.ts', line: 3, endLine: 5 });
   assert.equal(fileReference('file:///C:/work/My%20App/a.ts', 'win32').path, 'C:\\work\\My App\\a.ts');
+  assert.deepEqual(fileReference('/E:/前端/说明.md#L2-L4', 'win32'), { path: 'E:/前端/说明.md', line: 2, endLine: 4 });
+  assert.equal(fileReference('/E:/前端/说明.md', 'darwin').path, '/E:/前端/说明.md');
   for (const value of ['https://example.com/a.ts', 'vscode:extension', 'C:relative.ts']) assert.throws(() => fileReference(value, 'win32'), /文件路径无效/);
   // A drive letter stays a URL scheme on macOS, as before.
   assert.throws(() => fileReference('C:\\work\\a.ts', 'darwin'), /文件路径无效/);
   assert.equal(fileReference('~\\notes.md', 'darwin').path, '~\\notes.md');
+});
+
+test('Windows Markdown drive links open shared files and distinguish missing files from unshared paths', { skip: process.platform !== 'win32' }, async t => {
+  const dir = await temporary(t);
+  const root = join(dir, '前端');
+  await mkdir(root);
+  const file = join(root, '绑定流程.md');
+  await writeFile(file, '# 绑定流程');
+  const path = '/' + file.replaceAll('\\', '/');
+  const preview = await readLocalFile([root], { path, view: 'preview' });
+  assert.equal(Buffer.from(preview.data, 'base64').toString(), '# 绑定流程');
+  assert.equal((await readLocalFile([root], { path })).content, '# 绑定流程');
+  await assert.rejects(readLocalFile([root], { path: path + '.missing' }), /^Error: 文件不存在$/);
+  await assert.rejects(readLocalFile([root], { path: '/' + import.meta.filename.replaceAll('\\', '/') }), /^Error: 文件不在共享项目目录内$/);
 });
 
 test('Codex matches mixed drive separators without changing literal namespace paths', () => {

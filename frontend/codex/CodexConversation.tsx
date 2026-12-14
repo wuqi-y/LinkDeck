@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 import { useWorkspace, useWorkspaceState } from '../state/context.tsx';
 import { emptyHistory, mergeHistory } from '../state/history.ts';
+import { cached, remember, withFileCache } from '../state/conversation-cache.ts';
 import { errorMessage } from '../../shared/agents.ts';
 import { fileViewer } from '../renderers/agy-file-viewer.ts';
 import { ErrorNotice } from '../components/ErrorNotice.tsx';
@@ -50,6 +51,12 @@ interface Viewer {
 export function CodexConversation() {
   const { deviceId, sessionId } = useParams();
   const workspace = useWorkspace();
+  const navigate = useNavigate();
+  const forkRequest = useRef(false);
+  const [forkPending, setForkPending] = useState(false);
+  const attached = useWorkspaceState(s => s.attached && s.selection?.deviceId === deviceId && s.selection?.sessionId === sessionId);
+  const cacheScope = useMemo(() => ['codex', deviceId ?? '', sessionId ?? ''], [deviceId, sessionId]);
+  const fileCall = useMemo(() => withFileCache(workspace.call, () => cacheScope), [workspace, cacheScope, attached]);
   const content = useRef<HTMLDivElement>(null);
   const { preserveScroll, awayFromBottom, scrollToBottom } = useConversationScroll(content, `${deviceId}/codex/${sessionId}`);
   const [composerTarget, setComposerTarget] = useState<HTMLDivElement | null>(null);
@@ -84,12 +91,12 @@ export function CodexConversation() {
 
   useEffect(() => {
     if (!fileDialogRef.current) return;
-    viewerRef.current = fileViewer(fileDialogRef.current, workspace.call, setFileError);
+    viewerRef.current = fileViewer(fileDialogRef.current, fileCall, setFileError);
     return () => {
       viewerRef.current?.dispose();
       viewerRef.current = null;
     };
-  }, [workspace]);
+  }, [fileCall]);
 
   const openFile = useCallback((path: string, view?: 'file' | 'diff' | 'preview') => {
     setFileError('');
@@ -113,13 +120,29 @@ export function CodexConversation() {
   }, [inspectorOpen]);
 
   const devices = useWorkspaceState(s => s.devices);
-  const attached = useWorkspaceState(s => s.attached && s.selection?.deviceId === deviceId && s.selection?.sessionId === sessionId);
   const connection = useWorkspaceState(s => s.connection);
   const connectionError = useWorkspaceState(s => s.error);
   const owned = useWorkspaceState(s => s.owned);
+  const busy = useWorkspaceState(s => s.busy);
   const device = devices.find(d => d.id === deviceId);
   const agent = device?.agents.find(a => a.id === 'codex');
   const item = agent?.items.find(s => s.id === sessionId);
+  const forkHistory = async (lastTurnId: string) => {
+    if (forkRequest.current) return;
+    const selection = workspace.store.getState().selection;
+    forkRequest.current = true;
+    setForkPending(true);
+    setFileError('');
+    try {
+      const result = await workspace.call<{ sessionId: string; error?: string }>('fork', { lastTurnId });
+      if (workspace.store.getState().selection === selection) navigate(codexPath(deviceId!, result.sessionId), { state: result.error ? { error: result.error } : null });
+    } catch (error) {
+      if (workspace.store.getState().selection === selection) setFileError(errorMessage(error));
+    } finally {
+      forkRequest.current = false;
+      setForkPending(false);
+    }
+  };
   const project = agent?.items.find(
     entry => entry.kind === 'project' && (item?.projectId ? entry.projectId === item.projectId : entry.project === item?.project),
   );
@@ -140,6 +163,8 @@ export function CodexConversation() {
       ...(row.qa && { qa: row.qa }),
       ...(row.answers && { answers: row.answers }),
       ...(row.images && { images: row.images }),
+      ...(row.memoryCitation && { memoryCitation: row.memoryCitation }),
+      ...(row.hookRun && { hookRun: row.hookRun }),
       ...(typeof row.at === 'number' && Number.isFinite(row.at) && { completedAt: row.at }),
     })),
     [messages],
@@ -169,8 +194,10 @@ export function CodexConversation() {
   const requestRevision = useRef(0);
 
   const updateHistory = (value: unknown, older = false) => {
+    const previous = snapshot.current;
     snapshot.current = mergeHistory(snapshot.current, value, older);
     setHistory(snapshot.current);
+    if (previous !== snapshot.current) void remember([...cacheScope, 'history'], { ...snapshot.current, inlineImages: true }).catch(err => setFileError(errorMessage(err)));
   };
 
   const [error, setError] = useState('');
@@ -190,6 +217,18 @@ export function CodexConversation() {
     requestRevision.current++;
     setError('');
     setReading(false);
+    let active = true;
+    void cached<typeof emptyHistory & { inlineImages?: boolean }>([...cacheScope, 'history']).then(saved => {
+      if (active && saved && snapshot.current === emptyHistory) {
+        // A pre-upgrade page can contain image placeholders even when its log
+        // version is current. Re-page it online, but keep it visible offline.
+        const needsImages = !saved.inlineImages && saved.messages.some(row => row.images?.some(image => !image.path));
+        if (needsImages && attached) return;
+        snapshot.current = saved;
+        setHistory(saved);
+      }
+    }).catch(err => { if (active) setFileError(errorMessage(err)); });
+    return () => { active = false; };
   }, [deviceId, sessionId, attached, item?.operations.includes('history')]);
 
   useEffect(() => {
@@ -332,8 +371,10 @@ export function CodexConversation() {
               )}
               <ErrorNotice message={error} />
               {attached && before !== null && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
-              {attached && item?.operations.includes('history') && (
-                <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null} onOpenFile={item.operations.includes('file') ? openFile : undefined} call={item.operations.includes('file') ? workspace.call : undefined} />
+              {((attached && item?.operations.includes('history')) || (!attached && messages.length > 0)) && (
+                <CodexTranscript rows={historyRows} activeTurnId={historyRunning ? '__history_active__' : null}
+                  onOpenFile={openFile} call={fileCall} onFork={item?.operations.includes('fork') ? forkHistory : undefined}
+                  forkDisabled={!attached || forkPending || busy && !owned} />
               )}
               {attached && item?.operations.includes('history') && !loadingHistory && !messages.length && !error && (
                 <p className="cx-empty">此会话暂无可展示的记录。</p>
@@ -388,7 +429,7 @@ export function CodexConversation() {
           projectName={item?.project || '工作空间'}
           deviceName={device?.name || '离线'}
           attached={attached}
-          canReadFile={Boolean(attached && item?.operations.includes('file'))}
+          canReadFile={Boolean(deviceId && sessionId)}
           detail={agent?.detail}
           data={effectiveInspectorData}
           onOpenFile={openFile}

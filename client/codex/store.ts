@@ -206,7 +206,7 @@ export async function codexHistory(home: string, thread: CodexThread, args: { be
   const sessions = toNamespacedPath(join(home, 'sessions'));
   const file = toNamespacedPath(resolve(thread.rollout));
   if (![thread.id + '.jsonl', thread.id + '.jsonl.zst'].some(suffix => basename(file).endsWith(suffix))) throw new Error('会话记录与会话 ID 不匹配');
-  const read = (path: string) => readJsonlPage(sessions, path, args, (value, offset) => codexRow(value, offset, thread.historyMode, thread.cwd), metadata => {
+  const read = (path: string) => readJsonlPage(sessions, path, args, (value, offset, end) => codexRow(value, offset, thread.historyMode, thread.cwd, end), metadata => {
     const record = metadata as { type?: string; payload?: { id?: string; cwd?: string } } | null;
     if (record?.type !== 'session_meta' || record.payload?.id !== thread.id || typeof record.payload.cwd !== 'string'
       || !sameCodexPath(record.payload.cwd, thread.cwd)) throw new Error('会话记录与授权项目不匹配');

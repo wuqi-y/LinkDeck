@@ -44,7 +44,11 @@ function sidebarProjects(items: AgentItem[]) {
       const chats = project.items.filter(i => i.kind !== 'project').sort(compareCodexChats);
       return [key, { ...project, items: [...creates, ...chats] }];
     })
-    .sort(([a], [b]) => Number(a === CODEX_PROJECTLESS.id) - Number(b === CODEX_PROJECTLESS.id));
+    .sort(([keyA, a], [keyB, b]) => {
+      // The standalone chats section stays below all projects regardless of activity.
+      const sectionDiff = Number(keyA === CODEX_PROJECTLESS.id) - Number(keyB === CODEX_PROJECTLESS.id);
+      return sectionDiff || b.updatedAt - a.updatedAt;
+    });
 }
 
 function SessionRow({ device, item }: { device: string; item: AgentItem }) {

@@ -2,7 +2,7 @@ import { errorMessage } from '../../../shared/errors.ts';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { ipcDir, pipeName, privateDirectory, publishPipe, submissionTimeout } from './ipc.ts';
-import { cancelCascade, createConversation, deleteQueuedMessage, modelOptions, probeRuntime, queuedMessages, respondInteraction, sendMessage, stepActivity } from './message.ts';
+import { cancelCascade, createConversation, deleteQueuedMessage, forkConversation, modelOptions, probeRuntime, queuedMessages, respondInteraction, sendMessage, stepActivity } from './message.ts';
 
 await privateDirectory(true);
 const server = createServer(socket => {
@@ -21,8 +21,9 @@ const server = createServer(socket => {
       let value;
       if (message.ping === true) {
         await probeRuntime();
-        value = { userTurns: true, create: true, media: true, interactions: true, dataDir: process.env.ANTIGRAVITY_APP_DATA_DIR };
+        value = { userTurns: true, create: true, media: true, interactions: true, fork: true, dataDir: process.env.ANTIGRAVITY_APP_DATA_DIR };
       } else if (message.op === 'create') value = await createConversation(message);
+      else if (message.op === 'fork') value = await forkConversation(message);
       else if (message.op === 'message') value = await sendMessage(message);
       else if (message.op === 'stop') value = await cancelCascade(message);
       else if (message.op === 'respond') value = await respondInteraction(message);

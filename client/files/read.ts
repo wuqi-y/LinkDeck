@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep, posix, win
 import { windowsPathKey } from './windows-path.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { validateAgentOperation } from '../../shared/agent-policy.ts';
@@ -26,6 +26,8 @@ export function fileReference(value: string, platform = process.platform) {
   const line = match ? Number(match[1] || match[3]) : undefined;
   const endLine = match ? Number(match[2] || match[4] || line) : undefined;
   let path = match ? value.slice(0, match.index) : value;
+  // Codex Markdown can use a URL pathname (/E:/...) without the file:// scheme.
+  if (windows && /^\/[a-z]:[\\/]/i.test(path)) path = path.slice(1);
   if (path.startsWith('file://')) {
     const url = new URL(path);
     if (url.search || url.hash) throw new Error('文件路径无效');
@@ -130,7 +132,8 @@ async function resolveFile(roots: string[], path: string, allowMissing: boolean)
     }
     if (matches.size > 1) throw new Error('多个共享目录中存在同名文件，请使用完整路径');
   }
-  if (!matches.size) throw new Error('文件不存在或不在共享项目目录内');
+  if (!canonicalRoots.size) throw new Error('共享项目目录不存在');
+  if (!matches.size) throw new Error(missing.size ? '文件不存在' : '文件不在共享项目目录内');
   return matches.values().next().value!;
 }
 
@@ -243,12 +246,23 @@ export async function readPreview(path: string, args: Pick<FileArguments, 'offse
   } finally { await fd.close(); }
 }
 
+// Temp is a read-only source for explicit paths. Never search it for short
+// project names or run Git there. resolveFile checks the real path as well.
+function temporaryRoots() {
+  if (process.platform === 'darwin') return [tmpdir()];
+  if (process.platform !== 'win32') return [];
+  const local = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+  const temp = join(local, 'Temp');
+  return windowsPathKey(temp) === windowsPathKey(tmpdir()) ? [temp] : [temp, tmpdir()];
+}
+
 export async function readLocalFile(roots: string[], args: Record<string, unknown>) {
   validateAgentOperation({ kind: 'chat', writable: false }, 'file', args);
   const input = args as unknown as FileArguments;
   const ref = fileReference(input.path);
   const view = input.view || 'file';
-  const file = await resolveFile(roots, ref.path, view === 'diff');
+  const readRoots = view !== 'diff' && isAbsolute(ref.path) ? [...roots, ...temporaryRoots()] : roots;
+  const file = await resolveFile(readRoots, ref.path, view === 'diff');
   if (view === 'preview') return { ...await readPreview(file.path, input), ...(ref.line && { line: ref.line, endLine: ref.endLine }) };
   let content, exists = true;
   try { content = await readText(file.path, view === 'diff' && previewFormat(file.path)?.text === false); }

@@ -5,7 +5,7 @@ import type { AgentCaller } from './types.ts';
 const CONCURRENT_PREVIEWS = 3;
 
 export function mountTimelineImages(timeline: HTMLElement, root: HTMLElement, call: AgentCaller) {
-  const images = new Map<HTMLButtonElement, { controller?: AbortController; url?: string }>();
+  const images = new Map<HTMLButtonElement, { controller?: AbortController; url?: string; failed?: boolean }>();
   const waiting = new Set<HTMLButtonElement>();
   let active = 0;
 
@@ -16,6 +16,7 @@ export function mountTimelineImages(timeline: HTMLElement, root: HTMLElement, ca
     const placeholder = button.querySelector('span')!;
     const unavailable = (error: unknown) => {
       if (signal.aborted) return;
+      entry.failed = true;
       if (entry.url) { URL.revokeObjectURL(entry.url); delete entry.url; }
       placeholder.textContent = '图片无法加载';
       button.title = errorMessage(error);
@@ -63,8 +64,9 @@ export function mountTimelineImages(timeline: HTMLElement, root: HTMLElement, ca
   }
 
   return {
-    sync() {
-      for (const button of images.keys()) if (!timeline.contains(button)) remove(button);
+    sync(retryFailed = false) {
+      // Reconnection retries misses while preserving successfully loaded thumbnails.
+      for (const [button, entry] of images) if (!timeline.contains(button) || (retryFailed && entry.failed)) remove(button);
       for (const button of timeline.querySelectorAll<HTMLButtonElement>('.agy-user-image')) {
         if (images.has(button)) continue;
         images.set(button, {});

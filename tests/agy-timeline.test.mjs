@@ -102,6 +102,14 @@ test('running turns display their real focus and checklist alongside the visible
   assert.equal(timeline.querySelector('.reply-actions'), null);
 });
 
+test('live input pairs with an unindexed saved copy but keeps earlier identical messages and images', () => {
+  const previous = { role: '你', text: '继续', offset: 0, at: 100 };
+  const saved = { ...previous, offset: 40, at: 200, images: ['agy-image/a.png'] };
+  const live = { start: 4, end: 5, rows: [{ role: '你', text: '继续', index: 4, offset: 'live-4', at: 200 }] };
+  const merged = mergeLiveRows([previous, saved], live);
+  assert.deepEqual(merged, [previous, { ...saved, index: 4 }]);
+});
+
 test('live snapshots replace only their step window and never duplicate persisted messages', async () => {
 
   assert.equal(typeof mergeLiveRows, 'function');

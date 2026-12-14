@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react';
 import { ATTACHMENT_CHUNK_BYTES, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, isImageMime, type AttachmentRef, type UploadResult } from '../../shared/attachments.ts';
 import { errorMessage } from '../../shared/errors.ts';
 
@@ -35,10 +35,11 @@ function fileName(file: File) {
 }
 
 /** Collects files from paste, drop or a picker and uploads them to the host in order. */
-export function useAttachments(call: Caller) {
+export function useAttachments(call: Caller, scope = '', canUpload = true) {
   const [items, setItems] = useState<Attachment[]>([]);
   const [notice, setNotice] = useState('');
   const queue = useRef(Promise.resolve());
+  const waiting = useRef<Attachment[]>([]);
   const alive = useRef(true);
   // Source of truth for the upload loop: it must see an added file before React re-renders.
   const current = useRef<Attachment[]>([]);
@@ -48,23 +49,31 @@ export function useAttachments(call: Caller) {
   }, []);
 
   // StrictMode runs this cleanup once on mount; re-arm so uploads are not skipped forever.
-  useEffect(() => {
+  useLayoutEffect(() => {
     alive.current = true;
+    setItems([]);
+    setNotice('');
     return () => {
       alive.current = false;
       for (const item of current.current) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      current.current = [];
+      waiting.current = [];
+      queue.current = Promise.resolve();
     };
-  }, []);
+  }, [scope]);
 
   const patch = (localId: string, change: Partial<Attachment>) => {
     if (alive.current) update(list => list.map(item => item.localId === localId ? { ...item, ...change } : item));
   };
 
-  const upload = async (item: Attachment, file: File) => {
+  const upload = async (item: Attachment) => {
+    const { file } = item;
     try {
       for (let offset = 0; offset < file.size; offset += ATTACHMENT_CHUNK_BYTES) {
         if (!alive.current || !current.current.some(entry => entry.localId === item.localId)) return;
         const bytes = new Uint8Array(await file.slice(offset, offset + ATTACHMENT_CHUNK_BYTES).arrayBuffer());
+        // Agy can switch the active upload destination while the file is being read.
+        if (!alive.current || !current.current.some(entry => entry.localId === item.localId)) return;
         const result = await call<UploadResult>('upload', { uploadId: item.uploadId, name: item.name, mime: item.mime, size: item.size, offset, data: base64(bytes) });
         patch(item.localId, { sent: result.received, ...(result.complete && { status: 'ready' }) });
       }
@@ -73,35 +82,42 @@ export function useAttachments(call: Caller) {
     }
   };
 
+  useLayoutEffect(() => {
+    if (!canUpload) return;
+    for (const item of waiting.current.splice(0)) queue.current = queue.current.then(() => upload(item));
+  }, [items, canUpload, call]);
+
   const add = useCallback((files: Iterable<File>) => {
     const list = [...files];
     if (!list.length) return;
     const room = MAX_ATTACHMENTS - current.current.length;
-    const accepted: [Attachment, File][] = [];
+    const accepted: Attachment[] = [];
     const problems: string[] = [];
     for (const file of list) {
       if (accepted.length >= room) { problems.push(`最多 ${MAX_ATTACHMENTS} 个附件`); break; }
       if (!file.size) { problems.push(`${file.name || '文件'} 为空`); continue; }
       if (file.size > MAX_ATTACHMENT_BYTES) { problems.push(`${file.name} 超过 ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`); continue; }
       const image = isImageMime(file.type);
-      accepted.push([{
+      accepted.push({
         localId: crypto.randomUUID(), uploadId: crypto.randomUUID(), name: fileName(file), mime: file.type, size: file.size, image,
         ...(image && { previewUrl: URL.createObjectURL(file) }), file, sent: 0, status: 'uploading',
-      }, file]);
+      });
     }
     setNotice(problems.join('；'));
     if (!accepted.length) return;
-    update(items => [...items, ...accepted.map(([item]) => item)]);
-    for (const [item, file] of accepted) queue.current = queue.current.then(() => upload(item, file));
-  }, [call, update]);
+    waiting.current.push(...accepted);
+    update(items => [...items, ...accepted]);
+  }, [update]);
 
   const remove = useCallback((localId: string) => {
     const gone = current.current.find(item => item.localId === localId);
     if (gone?.previewUrl) URL.revokeObjectURL(gone.previewUrl);
+    waiting.current = waiting.current.filter(item => item.localId !== localId);
     update(list => list.filter(item => item.localId !== localId));
   }, [update]);
 
   const clear = useCallback(() => {
+    waiting.current = [];
     for (const item of current.current) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
     update(() => []);
     setNotice('');

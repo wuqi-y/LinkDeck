@@ -89,8 +89,6 @@ export function WorkspaceRoutes() {
   useLayoutEffect(() => {
     document.title = path === '/agy' ? 'LinkDeck · Antigravity' : isCodex ? 'LinkDeck · Codex' : path === '/' ? 'LinkDeck · 我的客户端' : 'LinkDeck · 远程终端';
   }, [isCodex, path]);
-  // `/` lists the saved devices. The workspaces show the one picked there and
-  // send a fresh page load back to the list.
   return <RouteTransition><Routes><Route path="/" element={<HomePage />} />
     <Route path="/terminal" element={<RequireDevice><TerminalPage /></RequireDevice>} />
     <Route path="/agy" element={<RequireDevice><AntigravityPage /></RequireDevice>} />

@@ -1,5 +1,5 @@
 import type { SidecarCall } from '../types.ts';
-export interface Endpoint { path: string; userTurns: boolean; media?: boolean; interactions?: boolean }
+export interface Endpoint { path: string; userTurns: boolean; media?: boolean; interactions?: boolean; fork?: boolean }
 import { errorCode } from '../../../shared/errors.ts';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -26,7 +26,7 @@ export async function privateDirectory(create = false, dir = ipcDir, platform = 
   if (!st.isDirectory()) throw new Error('续聊扩展目录必须仅当前用户可访问');
   // Windows reports neither a POSIX owner nor mode bits; the directory sits in
   // the user's profile, whose ACL already limits it to that user.
-  if (platform !== 'win32' && (st.uid !== process.getuid!() || (st.mode & 0o077))) throw new Error('续聊扩展目录必须仅当前用户可访问');
+  if (platform !== 'win32' && (!process.getuid || st.uid !== process.getuid() || (st.mode & 0o077))) throw new Error('续聊扩展目录必须仅当前用户可访问');
 }
 
 export function pipeName() { return `\\\\.\\pipe\\remote-ssh-agy-${randomUUID()}`; }
@@ -88,18 +88,23 @@ export async function candidates(dir = ipcDir, platform = process.platform) {
 export async function endpoint(dataDir: string): Promise<Endpoint | null> {
   try { await privateDirectory(); }
   catch (e) { if (errorCode(e) === 'ENOENT') return null; throw e; }
-  let legacy, failure;
+  let writable, legacy, failure;
   for (const path of await candidates()) {
     try {
-      const capabilities = await exchange<{ dataDir?: string; userTurns?: boolean; media?: boolean; interactions?: boolean }>(path, { ping: true }, 2500);
+      const capabilities = await exchange<Partial<Endpoint> & { dataDir?: string }>(path, { ping: true }, 2500);
       if (capabilities?.dataDir && !samePath(capabilities.dataDir, dataDir)) continue;
-      if (capabilities?.userTurns) return { path, userTurns: true, media: capabilities.media === true, interactions: capabilities.interactions === true };
-      legacy = { path, userTurns: false };
+      if (capabilities?.userTurns) {
+        const socket = { path, userTurns: true, media: capabilities.media === true, interactions: capabilities.interactions === true, fork: capabilities.fork === true };
+        // The old supervisor process may still be listening during an upgrade.
+        if (socket.fork) return socket;
+        writable ??= socket;
+      } else legacy = { path, userTurns: false };
     } catch (error) {
       // A stale `.pipe` file of an exited sidecar points at a pipe that no longer exists.
       if (!['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(errorCode(error) || '')) failure = error;
     }
   }
+  if (writable) return writable;
   if (legacy) return legacy;
   if (failure) throw failure;
   return null;

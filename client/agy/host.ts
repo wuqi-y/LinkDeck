@@ -39,6 +39,8 @@ export class AgyHost {
   private signature = '';
   private lastPublished = 0;
   private chatHealth?: AgentHealth;
+  private sidecarInstalled = false;
+  private canFork = false;
   private usageRequest: ReturnType<typeof localUsage> | null = null;
   private usageRefreshing = false;
   private usageRefreshAt = 0;
@@ -61,12 +63,17 @@ export class AgyHost {
       chatDetail = '在 LinkDeck 桌面端的「Agent」面板中打开「允许手机新建和续聊」';
       if (await sessionsEnabled(configDir)) {
         health = 'recovering';
-        await installSidecar(configDir);
+        // A packaged client and a development client can share one AGY profile.
+        // Rewriting its manifest on every poll repeatedly restarts the extension.
+        if (!this.sidecarInstalled) {
+          await installSidecar(configDir);
+          this.sidecarInstalled = true;
+        }
         socket = await endpoint(dataDir);
         if (socket?.userTurns) health = 'writable';
         if (!socket) chatDetail = '开关已开启，等待本机 Antigravity 连接扩展';
         else chatDetail = socket.userTurns ? '可新建和继续会话' : '开关已开启，正在等待 Antigravity 加载更新后的会话扩展';
-      }
+      } else this.sidecarInstalled = false;
     } catch (error) {
       health = 'recovering';
       chatDetail = '会话扩展连接失败：' + errorMessage(error);
@@ -84,6 +91,7 @@ export class AgyHost {
         project: names.get(row.projectId)!, projectId: row.projectId, updatedAt, writable: Boolean(socket?.userTurns), runStatus: row.runStatus });
     }
     this.chats = items;
+    this.canFork = Boolean(socket?.userTurns && socket.fork);
     this.chatDetail = chatDetail;
     this.chatHealth = health;
   }
@@ -133,10 +141,10 @@ export class AgyHost {
     if (items.length > 512) detail += ' · 共享入口超过 512 个，仅展示前 512 个';
     const catalog = items.slice(0, 512).map(({ id, kind, title, project, projectId, updatedAt, writable, runStatus }) => ({ id, kind, title, project, projectId, updatedAt, writable, runStatus }));
     const reports = [...this.plugins.reports.values()];
-    const signature = JSON.stringify([catalog, detail, reports]);
+    const signature = JSON.stringify([catalog, detail, reports, this.canFork]);
     // Periodically resend the snapshot so a stale Web catalog can converge even without local edits.
     if (this.signature === signature && Date.now() - this.lastPublished < CATALOG_RESYNC_MS) return;
-    if (this.publish({ type: 'agy-catalog', items: catalog, chatDetail: this.chatDetail.slice(0, 800) }) === false) {
+    if (this.publish({ type: 'agy-catalog', items: catalog, chatDetail: this.chatDetail.slice(0, 800), canFork: this.canFork }) === false) {
       throw new Error('中转连接不可用');
     }
     this.lastPublished = Date.now();
@@ -192,8 +200,10 @@ export class AgyHost {
       const item = this.chats.get(sessionId) ?? this.plugins.items.get(sessionId);
       if (!item || this.closed) throw new Error('共享入口已关闭');
       checkAgyCall(item, op, args);
+      if (op === 'fork' && (!item.writable || typeof args.lastTurnId !== 'string' || !/^(0|[1-9]\d{0,9})$/.test(args.lastTurnId))) {
+        throw new Error('当前会话不可分叉或回复步骤无效');
+      }
       const historyImage = op === 'file' && String(args.path).startsWith(AGY_IMAGE_PREFIX);
-      if (item.projectId === AGY_PROJECTLESS.id && op === 'file' && !historyImage) throw new Error('此会话未共享项目目录');
       let value;
       if (item.kind === 'plugin') value = await this.plugins.call(sessionId, op, args);
       else {
@@ -215,11 +225,11 @@ export class AgyHost {
           if (!chat || args.view !== 'preview') throw new Error('会话图片只支持在所属会话中预览');
           value = await readHistoryImage(dataDir, chat.id, String(args.path), args);
         } else if (op === 'file') {
-          // Roots come from local sharing configuration.
-          const roots = [...project!.roots];
-          if (chat) roots.push(join(dataDir, 'brain', chat.id));
+          // Projectless chats can only use the default temporary file reader here.
+          const roots = [...(project?.roots ?? [])];
+          if (project && chat) roots.push(join(dataDir, 'brain', chat.id));
           // Files this browser attached open like project files (no Git diff).
-          if (args.view !== 'diff') roots.push(uploads.root);
+          if (project && args.view !== 'diff') roots.push(uploads.root);
           value = await readLocalFile(roots, args);
         } else if (op === 'usage') {
           // Concurrent viewers share one native refresh. Polling only reads local
@@ -243,6 +253,11 @@ export class AgyHost {
           if (attachments.length) payload.attachments = attachments;
           if (op === 'create') Object.assign(payload, { projectId: item.projectId, text: args.text, model: args.model });
           else if (op === 'message') Object.assign(payload, { lastInput: chat?.lastInput, text: args.text, model: args.model, delivery: args.delivery });
+          else if (op === 'fork') {
+            if (!socket.fork) throw new Error('当前 AGY 扩展已切换到旧版本，请检查是否同时运行了多个版本的 LinkDeck');
+            payload.stepIndex = Number(args.lastTurnId);
+            payload.projectId = item.projectId;
+          }
           else if (op === 'models' && chat) payload.lastInput = chat.lastInput;
           else if (op === 'dequeue') payload.messageId = String(args.messageId);
           else if (op === 'respond') {

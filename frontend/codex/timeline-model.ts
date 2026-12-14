@@ -1,4 +1,4 @@
-import type { CodexCommandAction, CodexItemKind, CodexMessage, CodexTurnInfo } from '../../shared/codex.ts';
+import type { CodexCommandAction, CodexHookRun, CodexItemKind, CodexMessage, CodexTurnInfo } from '../../shared/codex.ts';
 
 /**
  * Pure transcript model mirroring the Codex App: rows split into turns, tool
@@ -33,6 +33,7 @@ export interface TurnView {
   final: CodexMessage | null;
   plan: CodexMessage | null;
   edits: TurnFileEdit[];
+  hooks: CodexHookRun[];
   running: boolean;
   stopped: boolean;
   /** Work is folded behind the elapsed-time toggle. */
@@ -211,6 +212,7 @@ export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, la
     // The streaming thought is shown as the live status rather than a row.
     // Finished/interrupted turns never keep a question in the pending spinner state.
     const turnRows = allRows
+      .filter(row => !row.hookRun)
       .filter(row => rowKind(row) !== 'reasoning' || !(active && running(row)))
       .map(row => (!active && rowKind(row) === 'userInput' && row.status === 'inProgress' ? { ...row, status: 'completed' } : row));
     let lead = 0;
@@ -227,6 +229,7 @@ export function buildTurns(rows: CodexMessage[], activeTurnId: string | null, la
     const completedAt = active ? undefined : info?.completedAt ?? (ends.length ? Math.max(...ends) : undefined);
     return {
       id, lead: turnRows.slice(0, lead), work: groupEntries(workRows), final, plan, edits: summarizeTurnEdits(allRows), running: active, stopped,
+      hooks: [...new Map(allRows.flatMap(row => row.hookRun ? [[row.hookRun.id, row.hookRun] as const] : [])).values()],
       folded: Boolean(final) && !stopped && workRows.length > 0, thinking,
       ...(startedAt !== undefined && { startedAt }),
       ...(completedAt !== undefined && { completedAt }),

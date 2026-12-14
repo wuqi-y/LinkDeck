@@ -17,6 +17,8 @@ export interface HistoryRow {
   qa?: CodexQuestionAnswer[];
   answers?: Record<string, string[]>;
   images?: CodexImage[];
+  memoryCitation?: import('../../shared/codex.ts').CodexMemoryCitation;
+  hookRun?: import('../../shared/codex.ts').CodexHookRun;
 }
 const PAGE_BYTES = 96 * 1024;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
@@ -27,7 +29,7 @@ export function samePath(a: string, b: string, platform = process.platform) {
 }
 
 /** Cursor units are bytes, so older pages remain stable as a live log grows. */
-export async function readJsonlPage<Row extends { offset: number | string; role: string }>(root: string, file: string, args: { before?: number; version?: string }, row: (value: unknown, offset: number) => Row | null | undefined | '' | 0, validate?: (metadata: unknown) => void) {
+export async function readJsonlPage<Row extends { offset: number | string; role: string }>(root: string, file: string, args: { before?: number; version?: string }, row: (value: unknown, offset: number, end: number) => Row | null | undefined | '' | 0, validate?: (metadata: unknown) => void) {
   const base = await realpath(root), target = await realpath(file);
   const rel = relative(resolve(root), resolve(file));
   // path.relative treats a leading `/` as absolute on Windows, so a junction to a
@@ -84,7 +86,7 @@ export async function readJsonlPage<Row extends { offset: number | string; role:
       if (next < 0) break; // An incomplete append is not a corrupt record.
       const text = chunk.toString('utf8', position, next);
       if (text.trim()) {
-        const message = row(JSON.parse(text), start + position);
+        const message = row(JSON.parse(text), start + position, start + next + 1);
         if (message) { total += Buffer.byteLength(JSON.stringify(message)); messages.push(message); }
       }
       position = next + 1;

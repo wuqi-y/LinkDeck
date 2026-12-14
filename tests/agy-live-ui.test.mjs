@@ -4,11 +4,105 @@ import { createElement } from 'react';
 import { MemoryRouter } from 'react-router';
 import { agyPage } from './helpers/antigravity.mjs';
 import { reactDom } from './helpers/react-dom.mjs';
-import { renderTimeline } from '../frontend/renderers/agy-timeline.ts';
+import { mergeLiveRows, renderTimeline } from '../frontend/renderers/agy-timeline.ts';
 import { AgyQuestionPanel } from '../frontend/antigravity/AgyQuestionPanel.tsx';
 import { AntigravityPage } from '../frontend/antigravity/AntigravityPage.tsx';
 import { createAntigravity } from '../frontend/antigravity/store.ts';
 import { Socket, environment } from './helpers/transport.mjs';
+
+test('AGY updates the fork action when the connected extension changes capabilities', async t => {
+  const dom = await reactDom(t), client = createAntigravity(environment(new Socket()));
+  await dom.render(createElement(MemoryRouter, null, createElement(AntigravityPage, { client })));
+  const chat = { id: 'a', deviceId: 'mac', kind: 'chat', writable: true, title: 'Chat' };
+  const rows = [{ role: 'agy', offset: 100, index: 7, text: '第一轮' }];
+  const update = operations => dom.act(async () => client.store.setState({ selected: { ...chat, operations }, rows, attached: true }));
+  await update(['message']);
+  assert.ok(dom.document.querySelector('.copy-reply'));
+  assert.equal(dom.document.querySelector('.fork-reply'), null);
+  await update(['message', 'fork']);
+  assert.ok(dom.document.querySelector('.fork-reply'));
+  await update(undefined);
+  assert.equal(dom.document.querySelector('.fork-reply'), null);
+});
+
+test('AGY forks once at an older answer and opens the matching catalog entry', async t => {
+  const ui = await agyPage(t, async () => ({ id: 'chat-b' }));
+  const dom = await reactDom(t);
+  const timeline = dom.document.createElement('div'), progress = dom.document.createElement('div');
+  const source = ui.state().selected;
+  const devices = [{ id: 'mac', name: 'mac', agy: [source] }];
+  ui.client.store.setState({ devices, deviceId: 'mac' });
+  const rows = [{ role: 'agy', index: 7, offset: 100, text: '第一轮' }, { role: '你', index: 8, offset: 200, text: '继续' },
+    { role: 'agy', index: 9, offset: 300, text: '下一轮' }];
+  const draw = options => renderTimeline(timeline, progress, rows, source.runStatus, assert.fail, options);
+  draw({});
+  assert.equal(timeline.querySelector('.fork-reply'), null);
+  draw({ onFork: ui.client.fork, forkDisabled: true });
+  assert.equal(timeline.querySelector('.fork-reply').disabled, true);
+  draw({ onFork: ui.client.fork });
+  const buttons = timeline.querySelectorAll('.fork-reply');
+  assert.equal(buttons.length, 1);
+  buttons[0].click(); buttons[0].click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(ui.sent().map(m => [m.op, m.args, m.acquire]), [['fork', { lastTurnId: '7' }, true]]);
+  assert.equal(ui.state().nextChat, 'chat-b');
+  assert.equal(ui.state().selected.id, 'chat-a');
+  ui.socket.receive({ type: 'catalog', devices: [{ ...devices[0], agy: [source, { ...source, id: 'chat-b' }] }] });
+  assert.equal(ui.state().selected.id, 'chat-b');
+});
+
+test('AGY polling respects reading position during send and follows only at the bottom', async t => {
+  const dom = await reactDom(t), client = createAntigravity(environment(new Socket()));
+  await dom.render(createElement(MemoryRouter, null, createElement(AntigravityPage, { client })));
+  const list = dom.document.querySelector('#messages');
+  // Linkedom has no layout; model a viewport with 600px of scrollable content.
+  Object.assign(list, { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 });
+  const update = patch => dom.act(async () => client.store.setState(patch));
+  const scroll = top => dom.act(async () => {
+    list.scrollTop = top;
+    list.dispatchEvent(new dom.window.Event('scroll'));
+  });
+  await update({ selected: { id: 'a', kind: 'chat', title: 'Chat' }, rows: [{ role: '你', text: '旧消息', offset: 0 }] });
+  await scroll(575);
+  await update({ revision: 1 });
+  assert.equal(list.scrollTop, 575);
+  await scroll(110);
+  await update({ optimistic: { text: '新消息', at: Date.now() } });
+  await update({ revision: 2 });
+  assert.equal(list.scrollTop, 110);
+  await scroll(600);
+  await update({ revision: 3 });
+  assert.equal(list.scrollTop, list.scrollHeight);
+});
+
+test('AGY reconciles new echoes by step despite clock skew, without hiding an intentional repeat', async t => {
+  const ui = await agyPage(t);
+  const previous = { index: 3, offset: 0, role: '你', text: '再来一次', at: Date.now() };
+  ui.client.store.setState({ rows: [previous], end: 100, draft: previous.text });
+  await ui.client.submit(true);
+  assert.ok(ui.state().optimistic, 'an earlier identical turn is not the echo');
+  const echo = { ...previous, index: 5, offset: 'live-5', at: Date.now() - 60_000 };
+  const live = { start: 5, end: 6, rows: [echo] };
+  ui.socket.handler = async () => ({ unchanged: true, live });
+  await ui.client.refresh();
+  assert.equal(ui.state().optimistic, null);
+  ui.socket.handler = async () => ({ version: '1:200:1', end: 200, before: null, messages: [previous, { ...echo, offset: 100 }], live });
+  await ui.client.refresh();
+  const dom = await reactDom(t);
+  const timeline = dom.document.createElement('div');
+  const { rows, optimistic } = ui.state();
+  renderTimeline(timeline, dom.document.createElement('div'), mergeLiveRows(rows, ui.state().live), '', assert.fail, { optimistic });
+  assert.equal(timeline.querySelectorAll('.user-bubble').length, 2);
+});
+
+test('AGY reconciles an unindexed saved echo with different line endings and host clock', async t => {
+  const ui = await agyPage(t);
+  ui.client.store.setState({ draft: '第一行\n第二行', end: 100 });
+  ui.socket.handler = async op => op === 'history' ? { version: '1:200:1', end: 200, before: null,
+    messages: [{ role: '你', offset: 100, text: '第一行\r\n第二行', at: Date.now() - 60_000 }] } : {};
+  await ui.client.submit(true);
+  assert.equal(ui.state().optimistic, null);
+});
 
 test('unchanged transcript still replaces streaming text without resetting the paging cursor', async t => {
   const ui = await agyPage(t);

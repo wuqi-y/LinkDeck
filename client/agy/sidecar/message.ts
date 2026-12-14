@@ -259,6 +259,29 @@ export async function sendMessage(message: SidecarCall, env = process.env, reque
   return { id };
 }
 
+export async function forkConversation({ id, projectId, stepIndex }: SidecarCall, env = process.env, request = fetch) {
+  if (!id || !UUID.test(id) || !projectId) throw new Error('分叉来源会话无效');
+  if (typeof stepIndex !== 'number' || !Number.isSafeInteger(stepIndex) || stepIndex < 0 || stepIndex > 0x7fffffff) {
+    throw new Error('分叉回复步骤无效');
+  }
+  const source = await service(languageServer + 'GetConversationMetadata', { conversationId: id }, env, request, 5000);
+  const { metadata } = await source.json();
+  if (metadata?.projectId !== projectId) throw new Error('会话已移出共享项目');
+  // The transcript's step_index is the native trajectory position, even on older pages.
+  const response = await service(languageServer + 'ForkConversation', {
+    sourceCascadeId: id, forkAtStepIndex: stepIndex, targetForkWorkspace: 'FORK_TARGET_CURRENT_WORKSPACE',
+    sourceWorkspaceUris: metadata.workspaceUris,
+  }, env, request);
+  const { newCascadeId, newProjectId, forkedAtStepIndex } = await response.json();
+  if (typeof newCascadeId !== 'string' || !UUID.test(newCascadeId) || newCascadeId === id) {
+    throw new Error('未确认分叉会话 ID，请在 Antigravity 中查看结果');
+  }
+  if ((newProjectId && newProjectId !== projectId) || (forkedAtStepIndex != null && Number(forkedAtStepIndex) !== stepIndex)) {
+    throw new Error('分叉结果与所选项目或回复不一致，请在 Antigravity 中查看新会话 ' + newCascadeId);
+  }
+  return { id: newCascadeId };
+}
+
 export async function createConversation(message: SidecarCall, env = process.env, request = fetch) {
   const projectId = requireString(message.projectId, '项目 ID', 160);
   const attachments = validateSubmission('create', message);

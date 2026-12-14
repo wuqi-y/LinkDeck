@@ -528,6 +528,17 @@ svg { flex-shrink: 0; }
 .cx-msg-user .cx-msg-actions { position: absolute; top: 100%; right: 4px; margin-top: 2px; opacity: 0; transition: opacity 120ms ease; }
 .cx-msg-user:hover .cx-msg-actions, .cx-msg-user:focus-within .cx-msg-actions { opacity: 1; }
 .cx-msg-actions .icon-button { width: 26px; height: 26px; }
+.cx-message-menu .popover-panel { left: 0; right: auto; min-width: 200px; padding: 6px; border-radius: 16px; transform-origin: top left; }
+.cx-message-menu .popover-panel button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; color: var(--cx-text); font-size: 13px; text-align: left; border: 0; border-radius: 10px; background: transparent; cursor: pointer; }
+.cx-message-menu .popover-panel button:hover { background: var(--cx-surface); }
+.cx-message-menu .popover-panel button:disabled { opacity: .45; cursor: default; }
+.cx-msg-actions time { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.cx-message-details { color: var(--cx-text); }
+.cx-memory-list { padding-left: 20px; overflow-wrap: anywhere; }
+.cx-memory-list li + li { margin-top: 16px; }
+.cx-memory-list p { margin: 6px 0; }
+.cx-hook-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cx-hook-table th, .cx-hook-table td { padding: 10px 6px; text-align: left; overflow-wrap: anywhere; }
 
 .cx-msg-assistant { padding: 4px 0 14px; }
 .cx-markdown > :first-child { margin-top: 0; }

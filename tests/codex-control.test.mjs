@@ -491,6 +491,33 @@ test('forks are assigned to the authorized App project and a partial assignment 
   assert.equal(f.calls.some(c => c.method === 'turn/start'), false);
 });
 
+test('message forks preserve the selected turn boundary and never start a turn', async t => {
+  const f = await fixture(t);
+  f.hook(method => {
+    if (method === 'thread/fork') { const thread = { ...f.thread, id: b }; f.threads.set(b, thread); f.loaded.add(b); return { thread }; }
+    if (method === 'thread/metadata/update') return {};
+  });
+  await f.control.fork({ id: a, cwd: f.root }, 'chosen-turn');
+  assert.equal(f.calls.find(call => call.method === 'thread/fork').params.lastTurnId, 'chosen-turn');
+  assert.equal(f.calls.some(call => call.method === 'turn/start'), false);
+});
+
+test('public memory metadata survives item conversion and hook statistics survive turn completion', async t => {
+  const memoryCitation = { entries: [{ path: 'MEMORY.md', lineStart: 2, lineEnd: 4, note: 'context' }], threadIds: [] };
+  assert.deepEqual(publicItem({ id: 'answer', type: 'agentMessage', text: 'Done', memoryCitation }, 'one').memoryCitation, memoryCitation);
+  const f = await fixture(t);
+  f.items.set(a, [
+    { turnId: 'one', item: { id: 'a', type: 'agentMessage', text: 'First', phase: 'final_answer' } },
+    { turnId: 'two', item: { id: 'b', type: 'agentMessage', text: 'Second', phase: 'final_answer' } },
+  ].reverse());
+  f.events.notification('hook/completed', { threadId: a, turnId: 'one', run: { id: 'hook', eventName: 'Stop', status: 'completed', durationMs: 12, entries: [{ text: 'PRIVATE' }] } });
+  f.events.notification('turn/completed', { threadId: a, turn: { id: 'one', status: 'completed' } });
+  const activity = await f.control.activity(a);
+  assert.equal(activity.messages[0].hookRun.durationMs, 12);
+  assert.deepEqual(activity.messages.map(row => row.turnId), ['one', 'one', 'two']);
+  assert.doesNotMatch(JSON.stringify(activity), /PRIVATE/);
+});
+
 test('first metadata reads tolerate a bounded rollout flush without resending a turn', async t => {
   const f = await fixture(t);
   await f.control.create(f.project.id, 'hello');

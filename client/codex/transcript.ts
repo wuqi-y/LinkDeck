@@ -1,6 +1,8 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { CodexFileChangeSummary, CodexImage, CodexQuestionAnswer } from '../../shared/codex.ts';
 import { samePath, type HistoryRow } from '../storage/jsonl.ts';
+import { messageMemory, publicHookRun } from '../../shared/codex-message-metadata.ts';
+import { inlineImage } from './inline-images.ts';
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -13,14 +15,14 @@ function visibleText(content: unknown): string {
   }).join('\n');
 }
 
-export function codexInputImages(content: unknown): CodexImage[] {
+export function codexInputImages(content: unknown, recordEnd?: number): CodexImage[] {
   if (!Array.isArray(content)) return [];
   return content.flatMap(entry => {
     const part = record(entry);
     if (part?.type === 'local_image' || part?.type === 'localImage') {
       return typeof part.path === 'string' && part.path.length <= 4096 && !/[\0\r\n]/.test(part.path) && isAbsolute(part.path) ? [{ path: part.path }] : [{}];
     }
-    return part?.type === 'image' ? [{}] : [];
+    return part?.type === 'image' ? [inlineImage(part.image_url ?? part.url, recordEnd)] : [];
   }).slice(0, 20);
 }
 
@@ -186,7 +188,7 @@ function parseRequestUserInputOutput(payload: Record<string, unknown>, offset: n
 
 // Only user-visible events are exported. response_item/turn_context/session_meta
 // can contain injected instructions, encrypted reasoning and account metadata.
-export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'paginated' = 'paginated', cwd?: string): HistoryRow | null {
+export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'paginated' = 'paginated', cwd?: string, recordEnd?: number): HistoryRow | null {
   const event = record(value), payload = record(event?.payload);
   if (!event || !payload) return null;
   const at = typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : NaN;
@@ -194,12 +196,20 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
     return parseRequestUserInputCall(payload, offset, at) || parseRequestUserInputOutput(payload, offset, at);
   }
   if (event.type !== 'event_msg') return null;
+  const hookRun = payload.type === 'hook_completed' || payload.type === 'hook_started' ? publicHookRun(payload.run) : undefined;
+  if (hookRun && typeof payload.turn_id === 'string') return { offset, role: '钩子', kind: 'tool', text: '', turnId: payload.turn_id, hookRun };
   const turnId = mode === 'paginated' && typeof payload.turn_id === 'string' && payload.turn_id ? payload.turn_id.slice(0, 200) : undefined;
   let role = '', text = '', phase: 'commentary' | 'final_answer' | undefined;
+  let memoryValue: unknown;
   let images: CodexImage[] = [];
   if (mode === 'legacy' && payload.type === 'user_message' && typeof payload.message === 'string') {
     role = '你'; text = payload.message;
-    if (Array.isArray(payload.local_images)) images = codexInputImages(payload.local_images.slice(0, 20).map(path => ({ type: 'local_image', path })));
+    const local = Array.isArray(payload.local_images) ? payload.local_images : [];
+    const embedded = Array.isArray(payload.images) ? payload.images : [];
+    images = codexInputImages([
+      ...local.slice(0, 20).map(path => ({ type: 'local_image', path })),
+      ...embedded.slice(0, 20).map(url => ({ type: 'image', url })),
+    ], recordEnd);
   }
   else if (mode === 'legacy' && payload.type === 'agent_message' && typeof payload.message === 'string') { role = 'Codex'; text = payload.message; }
   else if (mode === 'paginated' && payload.type === 'item_completed') {
@@ -219,10 +229,11 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
         ...(Number.isFinite(at) && { at }),
       };
     }
-    if (item.type === 'UserMessage') { role = '你'; text = visibleText(item.content); images = codexInputImages(item.content); }
+    if (item.type === 'UserMessage') { role = '你'; text = visibleText(item.content); images = codexInputImages(item.content, recordEnd); }
     else if (item.type === 'AgentMessage' && item.phase !== 'analysis') {
       role = 'Codex';
       text = visibleText(item.content);
+      memoryValue = item.memory_citation;
       if (item.phase === 'commentary' || item.phase === 'final_answer') phase = item.phase;
     } else if (item.type === 'Reasoning' && Array.isArray(item.summary)) {
       const summary = item.summary.filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join('\n\n');
@@ -242,6 +253,8 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
     } else if (item.type === 'ContextCompaction') { role = '系统'; text = '上下文已自动压缩'; }
   }
   if (!role || (!text && !images.length)) return null;
+  const memory = role === 'Codex' ? messageMemory(text, memoryValue) : undefined;
+  text = memory?.text ?? text;
   return {
     offset,
     role,
@@ -249,6 +262,7 @@ export function codexRow(value: unknown, offset: number, mode: 'legacy' | 'pagin
     ...(images.length && { images }),
     ...(turnId && { turnId }),
     ...(phase && { phase }),
+    ...(memory?.memoryCitation && { memoryCitation: memory.memoryCitation }),
     ...(Number.isFinite(at) && { at }),
   };
 }

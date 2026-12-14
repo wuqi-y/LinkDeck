@@ -7,9 +7,9 @@ function memory(initial = {}) {
   return { data, getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)), removeItem: key => data.delete(key) };
 }
 
-test('saved devices live in localStorage while the chosen device stays in memory', () => {
-  const storage = memory(); let now = 100;
-  const vault = createVault(storage, () => now);
+test('reload restores only the device selected in this tab', () => {
+  const storage = memory(), tab = memory(); let now = 100;
+  const vault = createVault(storage, () => now, tab);
   vault.save({ id: '111 111 111', password: 'mac-password', name: ' Mac ' });
   vault.save({ id: '222222222', password: 'win-password' });
   assert.deepEqual(vault.store.getState().devices.map(d => [d.id, d.name]), [['111111111', 'Mac'], ['222222222', '']]);
@@ -20,11 +20,21 @@ test('saved devices live in localStorage while the chosen device stays in memory
   assert.deepEqual(vault.credentials('active'), [{ deviceId: '222222222', password: 'win-password' }]);
   assert.equal(vault.credentials('all').length, 2);
   assert.doesNotMatch(storage.data.get(VAULT_KEY), /active/);
-  // A reload (a new vault on the same storage) returns to the device list.
-  const reloaded = createVault(storage);
+  assert.deepEqual([...tab.data.values()], ['222222222']);
+  const reloaded = createVault(storage, Date.now, tab);
   assert.equal(reloaded.store.getState().devices.length, 2);
-  assert.equal(reloaded.store.getState().active, null);
-  assert.deepEqual(reloaded.credentials('active'), []);
+  assert.equal(reloaded.store.getState().active, '222222222');
+  assert.deepEqual(reloaded.credentials('active'), vault.credentials('active'));
+  const other = createVault(storage, Date.now, memory());
+  assert.equal(other.store.getState().active, null);
+  other.activate('111111111');
+  assert.equal(createVault(storage, Date.now, tab).store.getState().active, '222222222');
+  reloaded.activate(null);
+  assert.equal(createVault(storage, Date.now, tab).store.getState().active, null);
+  reloaded.activate('222222222');
+  other.remove('222222222');
+  assert.equal(createVault(storage, Date.now, tab).store.getState().active, null);
+  assert.equal(tab.data.size, 0);
 });
 
 test('updating, renaming and deleting one or all devices', () => {

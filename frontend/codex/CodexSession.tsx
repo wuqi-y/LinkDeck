@@ -29,7 +29,9 @@ import { CodexQuestionPanel, PlanImplementPanel } from './CodexQuestionPanel.tsx
 import type { CodexSlashCommand } from './CodexSlashMenu.tsx';
 import { rowKind } from './timeline-model.ts';
 import type { CodexInspectorData } from './CodexInspector.tsx';
-import { useAttachments } from '../ui/attachments.ts';
+import { useComposerDraft } from '../ui/composer-draft.ts';
+import { saveSent } from '../ui/SentHistory.tsx';
+import { cached, remember, withFileCache } from '../state/conversation-cache.ts';
 import { readModelChoice, validChoice, writeModelChoice, type ModelChoice } from './model-preference.ts';
 
 const statuses: Record<string, string> = {
@@ -160,6 +162,15 @@ export function CodexSession({
   const devices = useWorkspaceState(s => s.devices);
   const seed = location.state as { draft?: string; error?: string } | null;
   const sessionKey = `${deviceId}/${sessionId}`;
+  const fileCall = useMemo(() => withFileCache(workspace.call, () => ['codex', deviceId, sessionId]), [workspace, deviceId, sessionId, attached]);
+  const [cachedRows, setCachedRows] = useState<CodexActivity['messages']>([]);
+  useEffect(() => {
+    let active = true;
+    void cached<CodexActivity['messages']>(['codex', deviceId, sessionId, 'activity']).then(rows => {
+      if (active && rows) setCachedRows(rows);
+    }).catch(err => { if (active) setError(errorMessage(err)); });
+    return () => { active = false; };
+  }, [deviceId, sessionId]);
   const cachedModels = getCachedDeviceModels(workspace, deviceId);
   const [draft, setDraft] = useState(seed?.draft || '');
   const [error, setError] = useState(seed?.error || '');
@@ -180,7 +191,8 @@ export function CodexSession({
 
   const input = useRef<HTMLTextAreaElement>(null);
   const restoreFocus = useRef(false);
-  const attachments = useAttachments(workspace.call);
+  const attachments = useComposerDraft({ provider: 'codex', deviceId, sessionId, text: draft, setText: setDraft,
+    call: workspace.call, canUpload: Boolean(attached && item?.writable && item.operations.includes('upload') && (!busy || owned)) });
 
   useLayoutEffect(() => {
     const element = input.current;
@@ -284,6 +296,10 @@ export function CodexSession({
           cursor: previous.messages.length ? previous.cursor : value.cursor,
         };
         setActivity(snapshot.current);
+        if (JSON.stringify(previous.messages) !== JSON.stringify(snapshot.current.messages)) {
+          setCachedRows(snapshot.current.messages);
+          void remember(['codex', deviceId, sessionId, 'activity'], snapshot.current.messages).catch(err => setError(errorMessage(err)));
+        }
         if (value.model) setCachedSessionModel(workspace, sessionKey, { model: value.model, effort: value.reasoningEffort || '' });
         setReadError('');
         if (!planModeDirty && value.collaborationMode) setPlanMode(value.collaborationMode === 'plan');
@@ -357,6 +373,8 @@ export function CodexSession({
         cursor: page.cursor,
       };
       setActivity(snapshot.current);
+      setCachedRows(snapshot.current.messages);
+      void remember(['codex', deviceId, sessionId, 'activity'], snapshot.current.messages).catch(err => setError(errorMessage(err)));
       return true;
     } catch (err) {
       if (mounted.current && generation === epoch.current) setReadError(errorMessage(err));
@@ -371,7 +389,7 @@ export function CodexSession({
       ? `/agents/${[deviceId, 'codex', nextId].map(encodeURIComponent).join('/')}`
       : codexPath(deviceId, nextId);
 
-  const act = async (op: AgentOperation, args: Record<string, unknown>) => {
+  const act = async (op: AgentOperation, args: Record<string, unknown>, fromComposer = false) => {
     if (actionPending.current) return false;
     const selection = workspace.store.getState().selection;
     actionPending.current = true;
@@ -380,9 +398,15 @@ export function CodexSession({
     if (op === 'message' || op === 'steer') onSend?.();
     try {
       const value = await workspace.call<CodexCreateResult>(op, args);
+      if (op === 'message' || op === 'steer' || (op === 'create' && value.sent)) {
+        const key = JSON.stringify(['codex', deviceId, op === 'create' ? value.sessionId : sessionId]);
+        await saveSent(key, String(args.text ?? ''), args.attachments ? attachments.items : [])
+          .catch(err => { if (mounted.current) setError('已提交，本地记录保存失败：' + errorMessage(err)); });
+      }
       if (!mounted.current || workspace.store.getState().selection !== selection) return false;
-      if (['create', 'message', 'steer'].includes(op)) attachments.clear();
       if (op === 'create') {
+        await attachments.finish(value.sent ? undefined : value.sessionId);
+        if (!mounted.current || workspace.store.getState().selection !== selection) return false;
         navigate(targetRoute(value.sessionId), {
           state: value.sent ? null : { draft, error: `会话已创建；首条消息未确认：${value.error || '请在本机核对后再发送'}` },
         });
@@ -390,7 +414,8 @@ export function CodexSession({
         navigate(targetRoute(value.sessionId), { state: { draft, ...(value.error && { error: value.error }) } });
       } else if (op === 'release') {
         workspace.release();
-      } else if (op === 'message' || op === 'steer') {
+      } else if (fromComposer) {
+        attachments.clear();
         setDraft('');
         restoreFocus.current = true;
       }
@@ -408,12 +433,12 @@ export function CodexSession({
   const connecting = Boolean(opening && !attached);
   const writable = Boolean(attached && item?.writable);
   const displayWritable = Boolean(item?.writable && (attached || connecting));
-  const blocked = pending || !writable || (busy && !owned);
+  const blocked = pending || attachments.loading || !writable || (busy && !owned);
   const active = Boolean(activity.turnId);
   const creating = item?.kind === 'project';
   const canTakeover = Boolean(item?.operations.includes('takeover'));
   const controlBlocked = !attached || pending || (busy && !owned);
-  const canCompose = creating || canTakeover || item?.operations.includes('message') || Boolean(draft);
+  const canCompose = creating || canTakeover || item?.operations.includes('message') || Boolean(draft) || attachments.items.length > 0;
   const canAttach = Boolean(item?.operations.includes('upload'));
   const ready = attachments.refs;
   const canSend = !blocked && (Boolean(draft.trim()) || ready.length > 0) && !attachments.uploading && !attachments.failed
@@ -449,9 +474,9 @@ export function CodexSession({
     }
     if (active) {
       if (canQueue) {
-        void act('message', { text: draft, delivery: 'queue', ...withFiles });
+        void act('message', { text: draft, delivery: 'queue', ...withFiles }, true);
       } else {
-        void act('steer', { text: draft, expectedTurnId: activity.turnId, ...withFiles });
+        void act('steer', { text: draft, expectedTurnId: activity.turnId, ...withFiles }, true);
       }
       return;
     }
@@ -461,7 +486,7 @@ export function CodexSession({
       ...(sendChoice?.model && { model: sendChoice.model }),
       ...(sendChoice?.effort && { effort: sendChoice.effort }),
       ...modePayload(),
-    });
+    }, true);
   };
 
   const projectItem = useMemo(() => {
@@ -623,7 +648,7 @@ export function CodexSession({
         canSend={canSend}
         writable={writable}
         displayWritable={displayWritable}
-        pending={pending}
+        pending={pending || attachments.loading}
         busyOther={busy && !owned}
         status={status}
         error={error}
@@ -659,10 +684,12 @@ export function CodexSession({
           <LoadingStatus variant="stage" message={attached ? '正在读取会话内容…' : '正在打开 Codex 会话…'} />
         </div>
       )}
-      {canRead && attached && (
+      {((canRead && attached) || (cachedRows.length > 0 && !item?.operations.includes('history'))) && (
         <>
           {activity.cursor && <LoadOlder className="cx-load-older" load={older} loading={reading} />}
-          <CodexTranscript rows={activity.messages} activeTurnId={activity.turnId} lastTurn={activity.lastTurn} onOpenFile={onOpenFile} call={workspace.call} />
+          <CodexTranscript rows={activity === empty ? cachedRows : activity.messages} activeTurnId={activity.turnId} lastTurn={activity.lastTurn}
+            onOpenFile={onOpenFile} call={fileCall} forkDisabled={controlBlocked}
+            onFork={item?.operations.includes('fork') ? turnId => act('fork', { lastTurnId: turnId }) : undefined} />
         </>
       )}
       {canTakeover && (

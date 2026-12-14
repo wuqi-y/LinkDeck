@@ -13,6 +13,8 @@ export interface Message {
   qa?: CodexQuestionAnswer[];
   answers?: Record<string, string[]>;
   images?: CodexImage[];
+  memoryCitation?: import('../../shared/codex.ts').CodexMemoryCitation;
+  hookRun?: import('../../shared/codex.ts').CodexHookRun;
 }
 export interface History { messages: Message[]; before: number | null; end: number; version: string }
 export const emptyHistory: History = { messages: [], before: null, end: 0, version: '' };

@@ -8,6 +8,9 @@ import { tmpdir } from 'node:os';
 import { join, toNamespacedPath } from 'node:path';
 import { codexProjects, codexThreads, codexHistory, codexProjectId, codexRolloutActive, codexRolloutUserInputs, CODEX_ROLLOUT_STALE_MS } from '../client/codex/store.ts';
 import { codexRow } from '../client/codex/transcript.ts';
+import { publicItem } from '../client/codex/control.ts';
+import { CodexInlineImages } from '../client/codex/inline-images.ts';
+import { FILE_CHUNK_BYTES } from '../shared/file-types.ts';
 import { CodexHost } from '../client/codex/host.ts';
 import { CODEX_PROJECTLESS } from '../shared/codex.ts';
 const a = '12345678-1234-1234-1234-123456789abc', b = '22345678-1234-1234-1234-123456789abc';
@@ -202,8 +205,7 @@ test('recent chats open without sharing any project, including legacy IDs and Wi
   assert.equal(Buffer.from(events.at(-1).value.data, 'base64').toString(), '<p>output</p>');
   await call('file', { path: html });
   assert.equal(events.at(-1).value.content, '<p>output</p>');
-  await writeFile(join(f.root, 'private.txt'), 'private');
-  await call('file', { path: join(f.root, 'private.txt') });
+  await call('file', { path: import.meta.filename });
   assert.ok(events.at(-1).error);
   await call('file', { path: 'private.txt' });
   assert.ok(events.at(-1).error);
@@ -279,7 +281,7 @@ test('history exports visible messages, preserves UTF-8 byte cursors and exclude
   assert.equal(partial.end, latest.end);
 });
 
-test('desktop clipboard images are previewable only through the shared chat that attached them', async t => {
+test('desktop clipboard references stay scoped while local temporary paths follow the platform read policy', async t => {
   const f = await fixture(t), events = [];
   const screenshot = join(await realpath(tmpdir()), `codex-clipboard-${randomUUID()}.png`);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=', 'base64');
@@ -301,9 +303,73 @@ test('desktop clipboard images are previewable only through the shared chat that
   const preview = await call(a, 'file', { path: image.path, view: 'preview' });
   assert.equal(preview.value.mime, 'image/png');
   assert.deepEqual(Buffer.from(preview.value.data, 'base64'), png);
-  assert.ok((await call(a, 'file', { path: screenshot, view: 'preview' })).error);
+  const direct = await call(a, 'file', { path: screenshot, view: 'preview' });
+  if (['win32', 'darwin'].includes(process.platform)) assert.deepEqual(Buffer.from(direct.value.data, 'base64'), png);
+  else assert.ok(direct.error);
   assert.ok((await call(b, 'file', { path: image.path, view: 'preview' })).error);
   assert.ok((await call(a, 'file', { path: image.path, view: 'file' })).error);
+});
+
+test('Codex inline history images survive client restarts and only allow scoped, versioned previews', async t => {
+  const f = await fixture(t), events = [];
+  const bytes = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(4 * FILE_CHUNK_BYTES, 42)]);
+  const image = { type: 'image', image_url: 'data:image/png;base64,' + bytes.toString('base64') };
+  await appendFile(f.path(a), JSON.stringify(event({ type: 'UserMessage', content: [image] })) + '\n');
+  f.change('UPDATE threads SET cwd = ? WHERE id = ?', f.root, b);
+  const createHost = () => new CodexHost([f.id], e => events.push(e), () => {}, f.home);
+  let host = createHost();
+  t.after(() => host.close());
+  await host.start();
+  const call = async (sessionId, op, args) => {
+    await host.handle({ requestId: 'inline', sessionId, op, args });
+    return events.at(-1);
+  };
+  const page = (await call(a, 'history', {})).value;
+  assert.ok(JSON.stringify(page).length < 2048);
+  const row = page.messages.at(-1);
+  assert.equal(row.text, '');
+  const path = row.images[0].path;
+  assert.match(path, /^codex-image:inline\/\d+\/[a-f0-9]{64}\/image\.png$/);
+  host.close();
+  await appendFile(f.path(a), JSON.stringify(assistant('done')) + '\n');
+  host = createHost();
+  await host.start();
+  const args = { path, view: 'preview' };
+  const first = (await call(a, 'file', args)).value;
+  assert.equal(first.size, bytes.length);
+  assert.deepEqual(Buffer.from(first.data, 'base64'), bytes.subarray(0, FILE_CHUNK_BYTES));
+  const tail = (await call(a, 'file', { ...args, offset: 4 * FILE_CHUNK_BYTES, version: first.version })).value;
+  assert.deepEqual(Buffer.from(tail.data, 'base64'), bytes.subarray(4 * FILE_CHUNK_BYTES));
+  assert.ok((await call(a, 'file', { ...args, version: '0'.repeat(64) })).error);
+  assert.ok((await call(a, 'file', { ...args, view: 'file' })).error);
+  assert.ok((await call(b, 'file', args)).error);
+});
+
+test('Codex inline live and legacy images preserve bytes and reject remote or mislabeled input', async () => {
+  const url = 'data:image/png;base64,iVBORw0KGgo=';
+  const live = publicItem({ id: 'u', type: 'userMessage', content: [{ type: 'image', url }, { type: 'text', text: '看图' }] }, 'turn');
+  const legacy = codexRow({ type: 'event_msg', payload: { type: 'user_message', message: '', images: [url] } }, 0, 'legacy', undefined, 100);
+  const cache = new CodexInlineImages();
+  cache.remember(a, [live, legacy]);
+  assert.equal(live.text, '看图');
+  for (const row of [live, legacy]) {
+    const args = { path: row.images[0].path, view: 'preview' };
+    assert.equal((await cache.preview(a, args)).data, 'iVBORw0KGgo=');
+    await assert.rejects(cache.preview(b, args));
+  }
+  for (let i = 0; i < 512; i++) {
+    const data = Buffer.from('89504e470d0a1a0a' + i.toString(16).padStart(4, '0'), 'hex');
+    cache.remember(a, [publicItem({ id: 'u' + i, type: 'userMessage', content: [{ type: 'image', url: 'data:image/png;base64,' + data.toString('base64') }] }, 'turn')]);
+  }
+  let source;
+  const restored = await cache.preview(a, { path: live.images[0].path, view: 'preview' }, {
+    live: async value => { source = value; return live; },
+  });
+  assert.deepEqual(source, { turnId: 'turn', itemId: 'u' });
+  assert.equal(restored.data, 'iVBORw0KGgo=');
+  for (const image_url of ['https://example.org/photo.png', url.replace('png', 'jpeg'), url + '!']) {
+    assert.deepEqual(codexRow(event({ type: 'UserMessage', content: [{ type: 'image', image_url }] }), 0).images, [{}]);
+  }
 });
 
 test('Codex never exposes model reasoning, injected messages, credential metadata or duplicate event formats', () => {
@@ -317,6 +383,22 @@ test('Codex never exposes model reasoning, injected messages, credential metadat
   assert.equal(codexRow(legacy, 0), null);
   assert.equal(codexRow(legacy, 0, 'legacy').text, 'legacy');
   assert.equal(codexRow(user('duplicate'), 0, 'legacy'), null);
+});
+
+test('memory citations survive saved history while assistant text retains its length limit', () => {
+  const citation = '<oai-mem-citation>\n<citation_entries>\nMEMORY.md:2-4|note=[引用说明]\n</citation_entries>\n</oai-mem-citation>';
+  const expected = { entries: [{ path: 'MEMORY.md', lineStart: 2, lineEnd: 4, note: '引用说明' }], threadIds: [] };
+  const saved = codexRow(assistant('完成\n' + citation), 42);
+  assert.equal(saved.text, '完成');
+  assert.equal(saved.phase, 'final_answer');
+  assert.deepEqual(saved.memoryCitation, expected);
+  const legacy = codexRow({ type: 'event_msg', payload: { type: 'agent_message', message: '完成\n' + citation } }, 0, 'legacy');
+  assert.deepEqual(legacy.memoryCitation, expected);
+  assert.equal(legacy.text, '完成');
+  const long = event({ type: 'AgentMessage', content: [{ type: 'Text', text: 'x'.repeat(70_000) }], memory_citation: expected });
+  const bounded = codexRow(long, 0);
+  assert.match(bounded.text, /^x{64000}\n\[内容过长/);
+  assert.deepEqual(bounded.memoryCitation, expected);
 });
 
 test('compressed rollouts keep the same pages and validate the session header', { skip: !zlib.zstdCompressSync }, async t => {
@@ -347,7 +429,7 @@ test('history rejects symlinks, a forged project header and a mismatched rollout
 
 test('Codex host rechecks project authorization, enforces read-only and scopes file access', async t => {
   const f = await fixture(t), events = [];
-  await writeFile(join(f.root, 'hello.txt'), 'shared'); await writeFile(join(f.other, 'secret.txt'), 'private');
+  await writeFile(join(f.root, 'hello.txt'), 'shared');
   const host = new CodexHost([f.id], event => events.push(event), () => {}, f.home);
   t.after(() => host.close()); await host.start();
   assert.deepEqual(events[0].items[0].operations, ['history', 'file']);
@@ -355,7 +437,7 @@ test('Codex host rechecks project authorization, enforces read-only and scopes f
   const call = (op, args = {}) => host.handle({ requestId: 'request', sessionId: a, op, args });
   await call('message', { text: 'execute' }); assert.match(events.at(-1).error, /无法投递/);
   await call('file', { path: 'hello.txt' }); assert.equal(events.at(-1).value.content, 'shared');
-  await call('file', { path: join(f.other, 'secret.txt') }); assert.ok(events.at(-1).error);
+  await call('file', { path: import.meta.filename }); assert.ok(events.at(-1).error);
   f.change('UPDATE threads SET cwd = ? WHERE id = ?', f.other, a);
   await call('history'); assert.match(events.at(-1).error, /移出共享项目/);
   host.close(); const count = events.length; await call('history'); assert.equal(events.length, count);

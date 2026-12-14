@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { useStore } from 'zustand';
 import { createAntigravity, type Antigravity } from './store.ts';
 import { AntigravityView, type AntigravityViewBindings } from './AntigravityView.tsx';
@@ -21,24 +21,50 @@ import { useIsMobile } from '../ui/viewport.ts';
 import { usePresence } from '../ui/presence.ts';
 import { useLeftEdgeSwipe, useSwipeDismiss } from '../ui/gesture.ts';
 import { errorMessage } from '../../shared/errors.ts';
-import { pastedFiles, useAttachments } from '../ui/attachments.ts';
+import { pastedFiles } from '../ui/attachments.ts';
+import { useComposerDraft } from '../ui/composer-draft.ts';
+import { saveSent } from '../ui/SentHistory.tsx';
 import { AttachButton, AttachmentTray } from '../components/AttachmentTray.tsx';
 import { LoadingStatus } from '../components/LoadingStatus.tsx';
 import { LoadOlder } from '../components/LoadOlder.tsx';
 import { DeviceSwitcher } from '../devices/DeviceSwitcher.tsx';
 import { useDeviceAccess } from '../devices/access.tsx';
 
+// scrollTop can be fractional; a small upward scroll still means the user is reading.
+function atBottom(list: HTMLElement) {
+  return list.scrollHeight - list.scrollTop - list.clientHeight <= 1;
+}
+
 // Each DOM renderer owns only its empty content slot. React owns the page,
 // lifecycle and controls; the Zustand store owns all transport/business state.
 export function AntigravityPage({ client: supplied }: { client?: Antigravity }) {
+  const location = useLocation();
   const [client] = useState(() => supplied || createAntigravity(undefined, Object.fromEntries(new URLSearchParams(location.search))));
   const state = useStore(client.store), navigate = useNavigate();
+  const current = state.selected;
+  useEffect(() => {
+    // Keep the requested session in the URL until the device catalog arrives.
+    if (!current || !state.attached) return;
+    const params = new URLSearchParams(location.search);
+    if (state.browsing) {
+      params.delete('device');
+      params.delete('session');
+    } else {
+      params.set('device', current.deviceId);
+      params.set('session', current.id);
+    }
+    if (params.toString() !== location.search.slice(1)) {
+      navigate({ search: params.toString(), hash: location.hash }, { replace: true });
+    }
+  }, [current?.deviceId, current?.id, state.attached, state.browsing, location.search, location.hash, navigate]);
   const connection = useStore(client.channel.store, s => s.connection);
   const mobile = useIsMobile(799), desktop = !mobile, wide = useMedia('(min-width: 1100px)');
   const portraitSheet = useMedia('(max-width: 799px)');
   const { theme, toggle } = useTheme('#f0f1f5', '#20222a');
-  const files = useAttachments(client.call);
-  useEffect(() => { files.clear(); }, [state.selected?.id, files.clear]);
+  const selected = state.selected?.kind === 'plugin' ? null : state.selected;
+  const files = useComposerDraft({ provider: 'agy', deviceId: selected?.deviceId ?? '', sessionId: selected?.id ?? '',
+    text: state.draft, setText: draft => client.store.setState({ draft }), call: client.call,
+    canUpload: Boolean(state.attached && selected?.writable && !state.busy) });
   const [sidebar, setSidebar] = useState(() => readPreference('remote-ssh-agy-sidebar') !== 'collapsed');
   const [overview, setOverview] = useState(wide), [pinned, setPinned] = useState(wide);
   const [searchOpen, setSearchOpen] = useState(false), [query, setQuery] = useState(''), [alt, setAlt] = useState(false);
@@ -79,6 +105,9 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     return { device, target, model, tree, queue, file, images, dispose() { device.dispose(); target.dispose(); model.dispose(); queue.dispose(); file.dispose(); images.dispose(); disposeTimeline(find('timeline'), find('progress')); } };
   }
   useLayoutEffect(() => { const value = mountAdapters(); adapters.current = value; return () => { value.dispose(); adapters.current = null; }; }, [client]);
+  useLayoutEffect(() => {
+    if (state.attached) adapters.current!.images.sync(true);
+  }, [state.attached]);
   const plugin = state.selected?.kind === 'plugin', draft = state.selected?.kind === 'project', chat = state.selected?.kind === 'chat';
   const overviewOpen = chat && overview;
   const overviewPresence = usePresence(overviewOpen, 210);
@@ -91,19 +120,25 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     onDismiss: () => setOverview(false),
   });
   const running = chat && (state.selected?.runStatus === 'CASCADE_RUN_STATUS_RUNNING' || state.sending || !!state.optimistic);
-  const locked = !state.attached || !state.selected?.writable || state.busy || state.sending || state.queueWorking || !!state.nextChat;
+  const locked = files.loading || !state.attached || !state.selected?.writable || state.busy || state.sending || state.forking || state.queueWorking || !!state.nextChat;
   const targets = state.catalog.filter(i => i.kind === 'project');
   const canAttach = !plugin && !locked && Boolean(state.selected);
   const hasInput = Boolean(state.draft.trim()) || files.refs.length > 0;
   const filesBlocked = files.uploading || files.failed;
   const send = (now: boolean) => {
-    if (filesBlocked) return;
-    void client.submit(now, null, files.refs).then(sent => { if (sent) files.clear(); });
+    if (locked || filesBlocked || !selected) return;
+    void client.submit(now, null, files.refs, async id => {
+      await saveSent(JSON.stringify(['agy', selected.deviceId, id]), state.draft, files.items)
+        .catch(err => client.store.setState({ error: '已提交，本地记录保存失败：' + String(err) }));
+      if (draft) await files.finish();
+      const current = client.store.getState().selected;
+      if (current?.deviceId === selected.deviceId && current.id === selected.id) files.clear();
+    });
   };
   const device = state.devices.find(d => d.id === state.deviceId);
   function syncScroll() {
     const list = find('messages'), rail = find('turn-rail'), timeline = find('timeline');
-    setScrollBottom(chat && list.scrollHeight - list.scrollTop - list.clientHeight >= 120);
+    setScrollBottom(chat && !atBottom(list));
     const anchor = list.scrollTop + Math.min(160, list.clientHeight * .35);
     let key = (timeline.firstElementChild as HTMLElement | null)?.dataset.turnKey;
     for (const node of timeline.children) { if ((node as HTMLElement).offsetTop <= anchor) key = (node as HTMLElement).dataset.turnKey; else break; }
@@ -131,17 +166,19 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
     const changed = lastDraw.current.selected !== identity;
     if (changed) { adapters.current!.file.close(); timeline.replaceChildren(); progress.replaceChildren(); rail.replaceChildren(); delete progress.dataset.sig; delete rail.dataset.sig; }
     const { scrollTop: top, scrollHeight: height } = list;
-    const end = height - top - list.clientHeight < 60;
+    const follow = changed || atBottom(list);
     renderTimeline(timeline, progress, mergeLiveRows(state.rows, state.live), state.selected?.runStatus || '', report, {
       optimistic: state.optimistic, plugins: state.catalog.filter(i => i.kind === 'plugin'), turnRail: rail,
+      onFork: state.selected?.writable && state.selected.operations?.includes('fork') ? client.fork : undefined,
+      forkDisabled: locked,
       onSelectPlugin: i => client.choose(i), onToast: toast, onOpenFile: ref => adapters.current!.file.open(ref),
     });
     adapters.current!.images.sync();
-    if (changed || end || state.optimistic) list.scrollTop = list.scrollHeight;
+    if (follow) list.scrollTop = list.scrollHeight;
     else if (lastDraw.current.older !== state.olderRevision) list.scrollTop = top + list.scrollHeight - height;
     lastDraw.current = { selected: identity, older: state.olderRevision };
     syncScroll();
-  }, [identity, state.rows, state.live, state.optimistic, state.revision, state.olderRevision, state.selected, state.catalog]);
+  }, [identity, state.rows, state.live, state.optimistic, state.revision, state.olderRevision, state.selected, state.catalog, locked]);
   useEffect(() => {
     let active = true;
     setPanel(null); setPluginStatus(plugin ? '打开本机插件面板后可操作' : '');
@@ -188,7 +225,7 @@ export function AntigravityPage({ client: supplied }: { client?: Antigravity }) 
   const selectedModel = state.models?.models.find(m => m.id === state.model) || null;
   const quota = plugin ? null : selectModelQuota(state.usage, selectedModel);
   const status = plugin ? pluginStatus : state.selected && !state.selected.writable ? device?.chatDetail || '在电脑上的 LinkDeck 客户端的「连接配置」中打开「允许手机新建和续聊」'
-    : state.busy ? '另一页面正在操作此会话' : state.sending ? draft ? '正在创建会话…' : '正在发送…' : state.nextChat ? '会话已创建，正在同步…' : '';
+    : state.busy ? '另一页面正在操作此会话' : state.forking ? '正在分叉聊天…' : state.sending ? draft ? '正在创建会话…' : '正在发送…' : state.nextChat ? '会话已创建，正在同步…' : '';
   const sessionWait = !state.error && state.selected && (
     !state.attached ? '正在打开共享入口…' : chat && !state.historyReady ? '正在读取会话记录…' : '');
   const bindings: AntigravityViewBindings = {

@@ -14,15 +14,13 @@ export interface SavedDevice {
 }
 export interface VaultState {
   devices: SavedDevice[];
-  /**
-   * The device the workspace pages show. Held in memory only, so a reload
-   * returns to the device list instead of reconnecting by itself.
-   */
+  /** The device selected in this tab, validated against the saved device list. */
   active: string | null;
   storageError: string;
 }
 type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export const VAULT_KEY = 'linkdeck-devices';
+const ACTIVE_DEVICE_KEY = 'linkdeck-active-device';
 
 function parse(raw: string | null): SavedDevice[] {
   if (!raw) return [];
@@ -44,17 +42,32 @@ function parse(raw: string | null): SavedDevice[] {
   return devices.slice(0, MAX_AUTH_DEVICES);
 }
 
-function browserStorage(): Storage | null {
-  try { return typeof localStorage === 'undefined' ? null : localStorage; }
+function browserStorage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
+  try { return globalThis[kind] ?? null; }
   catch { return null; } // Storage can be denied entirely (private mode, policy).
 }
 
-export function createVault(storage: Storage | null = browserStorage(), now = Date.now) {
+export function createVault(storage: Storage | null = browserStorage('localStorage'), now = Date.now, tab: Storage | null = browserStorage('sessionStorage')) {
   const read = () => {
     try { return { devices: parse(storage?.getItem(VAULT_KEY) ?? null), storageError: storage ? '' : '浏览器禁止本地存储，添加的设备在刷新后不会保留' }; }
     catch { return { devices: [], storageError: '已保存的设备列表已损坏，请重新添加设备' }; }
   };
-  const store = createStore<VaultState>(() => ({ ...read(), active: null }));
+  // Restore synchronously before RequireDevice runs. Only the ID belongs to this tab.
+  const initial = read();
+  let active: string | null = null;
+  try {
+    const id = tab?.getItem(ACTIVE_DEVICE_KEY);
+    if (id && initial.devices.some(device => device.id === id)) active = id;
+    else if (id) tab?.removeItem(ACTIVE_DEVICE_KEY);
+  } catch { initial.storageError ||= '浏览器无法恢复当前标签页的设备，请重新选择'; }
+  const store = createStore<VaultState>(() => ({ ...initial, active }));
+  store.subscribe((next, previous) => {
+    if (next.active === previous.active) return;
+    try {
+      if (next.active) tab?.setItem(ACTIVE_DEVICE_KEY, next.active);
+      else tab?.removeItem(ACTIVE_DEVICE_KEY);
+    } catch { store.setState({ storageError: '浏览器无法保存当前设备，刷新后需要重新选择' }); }
+  });
   const save = (devices: SavedDevice[]) => {
     let storageError = '';
     try {

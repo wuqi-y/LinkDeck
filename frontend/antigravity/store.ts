@@ -1,4 +1,5 @@
 import { createStore } from 'zustand/vanilla';
+import { cached, remember, withFileCache } from '../state/conversation-cache.ts';
 import { AGY_PROJECTLESS } from '../../shared/agy.ts';
 import { createChannel, type ChannelEnvironment } from '../state/channel.ts';
 import { errorMessage } from '../../shared/errors.ts';
@@ -8,7 +9,7 @@ import type { AgentItem, AgentOperation } from '../../shared/agents.ts';
 import type { AskQuestionEntry, ConversationPage, ConversationRow, LiveSnapshot, ModelOptions, QueuedMessage } from '../../shared/conversation.ts';
 import type { Usage } from '../renderers/types.ts';
 
-export interface AgyItem extends Omit<AgentItem, 'operations'> { deviceId: string }
+export interface AgyItem extends Omit<AgentItem, 'operations'> { deviceId: string; operations?: AgentOperation[] }
 export interface AgyDevice { id: string; name: string; agy?: AgyItem[]; chatDetail?: string }
 export interface QueueItem extends QueuedMessage { local?: boolean; sent?: boolean }
 export interface AgyState {
@@ -16,17 +17,37 @@ export interface AgyState {
   attached: boolean; owned: boolean; busy: boolean; browsing: boolean;
   rows: ConversationRow[]; live: LiveSnapshot | null; version: string; end: number; before: number | null;
   historyReady: boolean; loadingOlder: boolean;
-  optimistic: { text: string; at: number } | null; queue: QueueItem[]; queueWorking: boolean;
+  optimistic: { text: string; at: number; afterStep: number; fromOffset: number } | null; queue: QueueItem[]; queueWorking: boolean;
   models: ModelOptions | null; model: string; modelLoading: boolean; modelError: boolean; usage: Usage | null;
-  sending: boolean; stopping: boolean; answering: boolean; nextChat: string; draft: string; error: string; toast: string;
+  sending: boolean; stopping: boolean; answering: boolean; forking: boolean; nextChat: string; draft: string; error: string; toast: string;
   nav: { deviceId: string; id: string }[]; navIndex: number; revision: number; olderRevision: number;
 }
+// Compare against the transcript at send time, not the browser clock: the host
+// can be out of sync, and consecutive turns may intentionally repeat the text.
+function pendingInput(state: AgyState, text: string) {
+  let afterStep = -1;
+  for (const row of [...state.rows, ...(state.live?.rows || [])]) {
+    if (row.index !== undefined) afterStep = Math.max(afterStep, row.index);
+  }
+  return { text, at: Date.now(), afterStep, fromOffset: state.end };
+}
+
+function inputText(text = '') {
+  return text.trim().replace(/\r\n?/g, '\n');
+}
+
+function isEcho(row: ConversationRow, pending: NonNullable<AgyState['optimistic']>) {
+  if (row.role !== '你') return false;
+  const newer = row.index !== undefined ? row.index > pending.afterStep : Number(row.offset) >= pending.fromOffset;
+  return newer && inputText(row.text) === inputText(pending.text);
+}
+
 export function createAntigravity(env?: ChannelEnvironment, entry: { device?: string | null; session?: string | null } = {}) {
   const channel = createChannel(env);
   const store = createStore<AgyState>(() => ({ devices: [], deviceId: '', catalog: [], selected: null, target: '', attached: false, owned: false, busy: false, browsing: true,
     rows: [], live: null, version: '', end: 0, before: null, historyReady: false, loadingOlder: false,
     optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false, usage: null,
-    sending: false, stopping: false, answering: false, nextChat: '', draft: '', error: '', toast: '', nav: [], navIndex: -1, revision: 0, olderRevision: 0 }));
+    sending: false, stopping: false, answering: false, forking: false, nextChat: '', draft: '', error: '', toast: '', nav: [], navIndex: -1, revision: 0, olderRevision: 0 }));
   let generation = 0, reading = false, forceRefresh = false, queueRequest = 0, modelRequest = 0;
   let olderQueued: ((ok: boolean) => void) | undefined;
   let poll: ReturnType<typeof setInterval> | undefined, queueTimer: ReturnType<typeof setInterval> | undefined, usageTimer: ReturnType<typeof setInterval> | undefined, createTimer: ReturnType<typeof setTimeout> | undefined;
@@ -39,14 +60,14 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     channel.failPending('连接或选择已改变，已发出的操作请查看本机结果');
     store.setState({ attached: false, owned: false, busy: false, rows: [], live: null, version: '', end: 0, before: null, historyReady: false, loadingOlder: false,
       optimistic: null, queue: [], queueWorking: false, models: null, model: '', modelLoading: false, modelError: false,
-      sending: false, stopping: false, answering: false, nextChat: '', draft: '', error: '' });
+      sending: false, stopping: false, answering: false, forking: false, nextChat: '', draft: '', error: '' });
   };
-  const call = <T = unknown>(op: AgentOperation, args: Record<string, unknown> = {}): Promise<T> => {
+  const call = withFileCache(<T = unknown>(op: AgentOperation, args: Record<string, unknown> = {}): Promise<T> => {
     const { attached, selected } = store.getState();
     if (!attached || !selected) return Promise.reject(new Error('请先连接共享入口'));
-    try { return channel.call<T>('agy-call', { sessionId: selected.id, deviceId: selected.deviceId, op, args, acquire: ['create', 'message', 'stop', 'dequeue', 'upload', 'respond'].includes(op) }, 'agy-result'); }
+    try { return channel.call<T>('agy-call', { sessionId: selected.id, deviceId: selected.deviceId, op, args, acquire: ['create', 'fork', 'message', 'stop', 'dequeue', 'upload', 'respond'].includes(op) }, 'agy-result'); }
     catch (failure) { return Promise.reject(failure); }
-  };
+  }, () => ['agy', store.getState().deviceId, store.getState().selected?.id ?? '']);
   const modelKey = () => JSON.stringify([store.getState().deviceId, store.getState().selected?.id]);
   const choose = (item: AgyItem | null, browsing = false, record = true) => {
     const previous = store.getState(); clear();
@@ -54,7 +75,16 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     if (record && item && !browsing && (nav[navIndex]?.deviceId !== item.deviceId || nav[navIndex]?.id !== item.id)) {
       nav = [...nav.slice(0, navIndex + 1), { deviceId: item.deviceId, id: item.id }].slice(-40); navIndex = nav.length - 1;
     }
-    store.setState({ selected: item, browsing: browsing || !item, target: item?.kind === 'project' ? item.id : previous.target, nav, navIndex });
+    const sameSession = item && previous.selected?.id === item.id && previous.selected.deviceId === item.deviceId;
+    store.setState({ selected: item, browsing: browsing || !item, target: item?.kind === 'project' ? item.id : previous.target,
+      draft: sameSession ? previous.draft : '', nav, navIndex });
+    if (item?.kind === 'chat') {
+      const gen = generation;
+      void cached<Pick<AgyState, 'rows' | 'live' | 'before' | 'version' | 'end'>>(['agy', item.deviceId, item.id, 'history']).then(saved => {
+        if (saved && generation === gen && !reading && !store.getState().historyReady)
+          store.setState({ ...saved, historyReady: true, revision: store.getState().revision + 1 });
+      }).catch(error);
+    }
     if (channel.store.getState().connection === 'online') {
       try { channel.send(item ? { type: 'attach', provider: 'agy', deviceId: item.deviceId, sessionId: item.id } : { type: 'detach' }); }
       catch (failure) { error(failure); }
@@ -146,13 +176,17 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
         for (const row of earlier.messages || []) messages.set(row.offset, row);
       }
       const rows = [...messages.values()];
-      let optimistic = store.getState().optimistic;
-      if (optimistic && [...rows, ...(live?.rows || [])].some(r => r.role === '你' && r.text?.trim() === optimistic!.text.trim() && (!r.at || r.at >= optimistic!.at - 5000))) optimistic = null;
+      const pending = store.getState().optimistic;
+      const optimistic = pending && !older && [...rows, ...(live?.rows || [])].some(row => isEcho(row, pending)) ? null : pending;
       store.setState({ rows, live, before, optimistic, historyReady: true, version: !older && !page.unchanged ? page.version! : current.version,
         end: !older && !page.unchanged ? page.end! : current.end,
         selected: page.runStatus ? { ...store.getState().selected!, runStatus: page.runStatus } : store.getState().selected,
         revision: store.getState().revision + 1, olderRevision: older ? store.getState().olderRevision + 1 : store.getState().olderRevision,
         ...(page.timingError ? { error: page.timingError } : page.live?.truncated ? { error: '实时记录过大，当前显示最近步骤；较早内容可通过历史记录查看' } : {}) });
+      if (!page.unchanged || JSON.stringify(current.live) !== JSON.stringify(live)) {
+        const { version, end } = store.getState();
+        await remember(['agy', current.selected.deviceId, current.selected.id, 'history'], { rows, live, before, version, end });
+      }
       return true;
     } catch (failure) { if (gen === generation) error(failure); return false; }
     finally {
@@ -218,11 +252,33 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     } else if (message.type === 'detached') { choose(null, true); error(message.reason); }
     else if (message.type === 'error') error(message.error);
   });
+  const openCreated = (id: string, source: AgyState) => {
+    store.setState({ nextChat: id });
+    if (source.model) modelChoices.set(JSON.stringify([source.deviceId, id]), source.model);
+    createTimer = setTimeout(() => { store.setState({ nextChat: '', error: '会话已创建，目录仍在同步，请返回项目列表查看。' }); }, 30000);
+    renderCatalog(store.getState().devices);
+  };
+  const fork = async (stepIndex: number) => {
+    const s = store.getState();
+    if (!s.attached || s.selected?.kind !== 'chat' || !s.selected.writable || s.busy || s.sending || s.forking || s.nextChat) return;
+    const gen = generation;
+    store.setState({ forking: true, error: '' });
+    try {
+      const result = await call<{ id: string }>('fork', { lastTurnId: String(stepIndex) });
+      if (gen !== generation) return;
+      if (!result?.id || result.id === s.selected.id) throw new Error('未收到分叉会话 ID，请在 Antigravity 中查看结果');
+      openCreated(result.id, s);
+    } catch (failure) {
+      if (gen === generation) error(failure);
+    } finally {
+      if (gen === generation) store.setState({ forking: false });
+    }
+  };
   const dropQueue = (id: string) => store.setState({ queue: store.getState().queue.filter(q => q.id !== id) });
   /** Resolves true once the host accepted the message (attachments can then be cleared). */
-  const submit = async (now = false, queued: QueueItem | null = null, attachments: AttachmentRef[] = []): Promise<boolean> => {
+  const submit = async (now = false, queued: QueueItem | null = null, attachments: AttachmentRef[] = [], acknowledged?: (id: string) => Promise<void>): Promise<boolean> => {
     const s = store.getState();
-    if (!s.attached || !s.selected?.writable || s.busy || s.sending || s.queueWorking || s.nextChat) return false;
+    if (!s.attached || !s.selected?.writable || s.busy || s.sending || s.forking || s.queueWorking || s.nextChat) return false;
     const text = queued?.text ?? s.draft;
     const files = queued ? [] : attachments;
     if (!text.trim() && !files.length) return false;
@@ -237,10 +293,12 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
         if (!Array.isArray(current)) throw new Error('本机返回的排队状态无效');
         if (!current.some(q => q.id === queued.id)) { dropQueue(queued.id); store.setState({ toast: '该排队消息已被处理，已同步队列' }); return false; }
       }
-      if (!draft && delivery !== 'queue') store.setState({ optimistic: { text, at: Date.now() } });
-      if (!queued) store.setState({ draft: '' });
+      if (!draft && delivery !== 'queue') store.setState({ optimistic: pendingInput(store.getState(), text) });
       const value = await call<{ id?: string }>(draft ? 'create' : 'message', { text, model: s.model, ...(delivery && { delivery }), ...(files.length && { attachments: files }) });
+      const chatId = draft ? value?.id : s.selected.id;
+      if (chatId) await acknowledged?.(chatId);
       if (gen !== generation) return true;
+      if (chatId && !queued && store.getState().draft === text) store.setState({ draft: '' });
       if (queued) {
         store.setState({ queue: store.getState().queue.map(q => q.id === queued.id ? { ...q, sent: true } : q) });
         try { await call('dequeue', { messageId: queued.id }); if (gen === generation) dropQueue(queued.id); }
@@ -251,9 +309,7 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
       else if (delivery) store.setState({ toast: '已打断当前执行并发送' });
       if (draft) {
         if (!value?.id) throw new Error('未收到新会话 ID，请先在电脑上查看');
-        store.setState({ nextChat: value.id }); modelChoices.set(JSON.stringify([s.deviceId, value.id]), s.model);
-        createTimer = setTimeout(() => { store.setState({ nextChat: '', error: 'Mac 已创建会话，目录仍在同步，请返回项目列表查看。' }); }, 30000);
-        renderCatalog(store.getState().devices);
+        openCreated(value.id, s);
       } else await refresh(false, true);
       return true;
     } catch (failure) {
@@ -262,7 +318,7 @@ export function createAntigravity(env?: ChannelEnvironment, entry: { device?: st
     } finally { if (gen === generation) { store.setState({ sending: false }); if (delivery === 'queue') void loadQueue(); } }
   };
   return {
-    store, channel, call, choose, loadModels, loadQueue, readUsage, syncUsage, refresh, submit,
+    store, channel, call, choose, loadModels, loadQueue, readUsage, syncUsage, refresh, submit, fork,
     dispose() { clear(); channel.stop(); },
     selectModel(model: string) {
       modelChoices.set(modelKey(), model); store.setState({ model });

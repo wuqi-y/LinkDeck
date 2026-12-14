@@ -5,13 +5,14 @@ import {
   type CodexThread, type RolloutProbeEntry, type RolloutUserInputCacheEntry,
 } from './store.ts';
 import { readLocalFile, readGitSummary } from '../files/read.ts';
-import { CODEX_IMAGE_PREFIX, CODEX_PROJECTLESS, codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
+import { CODEX_IMAGE_PREFIX, CODEX_INLINE_PREFIX, CODEX_PROJECTLESS, codexAccess, type CodexAccess, type CodexCollaborationMode, type CodexGitSummary } from '../../shared/codex.ts';
 import { MAX_FRAME_BYTES } from '../../shared/protocol.ts';
 import { CodexControl, mergeUserInputRows } from './control.ts';
 import type { AgentStatus } from '../agents/manager.ts';
 import type { RpcFactory } from './rpc.ts';
 import { uploads, type UploadStore } from '../files/upload.ts';
 import { CodexClipboardImages } from './clipboard-images.ts';
+import { CodexInlineImages } from './inline-images.ts';
 
 const CATALOG_POLL_MS = 4000;
 export const CODEX_READ_ONLY = 'Codex 桌面历史 · 仅查看；启用 App 直连并在 Client 允许远程操作后可继续会话';
@@ -37,6 +38,7 @@ export class CodexHost implements AgentHost {
   private userInputCache = new Map<string, RolloutUserInputCacheEntry>();
   private savedThreads = new Map<string, CodexThread>();
   private clipboardImages = new CodexClipboardImages();
+  private inlineImages = new CodexInlineImages();
   private readonly outputRoot?: string;
   constructor(private ids: string[], private publish: (event: AgentEvent) => void, private status: AgentStatus,
     private home = codexHome, access: Partial<CodexAccess> & { codexOutputRoot?: string } = {}, factory?: RpcFactory, private files: UploadStore = uploads) {
@@ -127,7 +129,7 @@ export class CodexHost implements AgentHost {
           const item: AgentItem = { id: thread.id, kind: 'chat', title: thread.title, project: project.name, projectId: project.id,
             writable: thread.writable, runStatus: thread.status,
             ...(updatedAt !== undefined && Number.isSafeInteger(updatedAt) && { updatedAt }),
-            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue', 'upload', 'compact', 'archive', 'mcp', 'status'] as const : recent ? ['takeover'] as const : ['takeover', 'fork'] as const)] };
+            operations: ['activity', 'file', ...(thread.writable ? ['message', 'steer', 'stop', 'respond', 'release', 'models', 'queue', 'dequeue', 'upload', 'compact', 'archive', 'mcp', 'status', ...(recent ? [] : ['fork'] as const)] as const : recent ? ['takeover'] as const : ['takeover', 'fork'] as const)] };
           if (index < 0) items.push(item); else items[index] = item;
         }
       }
@@ -185,7 +187,7 @@ export class CodexHost implements AgentHost {
             // Re-read authoritative membership at click time; stale catalogs cannot grant access.
             const saved = (await codexThreads(this.home, this.ids)).find(t => t.id === item.id);
             if (!saved || saved.projectId !== item.projectId) throw new Error('会话已移出共享项目');
-            return call.op === 'takeover' ? control.takeover(saved) : control.fork(saved);
+            return call.op === 'takeover' ? control.takeover(saved) : control.fork(saved, call.args.lastTurnId as string | undefined);
           }
           if (call.op === 'release') return control.release(item.id);
           if (call.op === 'compact') return control.compact(item.id);
@@ -197,6 +199,7 @@ export class CodexHost implements AgentHost {
               const qaRows = await codexRolloutUserInputs(this.home, savedThread, this.userInputCache);
               if (qaRows.length) activity.messages = mergeUserInputRows(activity.messages, qaRows);
             }
+            this.inlineImages.remember(item.id, activity.messages);
             activity.messages = await this.clipboardImages.referenceRows(item.id, activity.messages);
             if (!call.args.cursor && item.projectId !== CODEX_PROJECTLESS.id) {
               const root = await control.fileRoot(item.id).catch(() => '');
@@ -224,6 +227,18 @@ export class CodexHost implements AgentHost {
         return;
       }
       const thread = (await codexThreads(this.home, this.ids)).find(t => t.id === call.sessionId);
+      if (call.op === 'file' && String(call.args.path).startsWith(CODEX_INLINE_PREFIX)) {
+        const live = control?.ready && item.operations.includes('activity') ? control : undefined;
+        if (thread?.projectId !== item.projectId) {
+          if (thread || !live || item.projectId === CODEX_PROJECTLESS.id) throw new Error('会话已移出共享范围');
+          await live.fileRoot(item.id);
+        }
+        this.result(call.requestId, await this.inlineImages.preview(item.id, call.args, {
+          history: thread && (async before => (await codexHistory(this.home, thread, { before })).messages ?? []),
+          live: live && (({ turnId, itemId }) => live.imageMessage(item.id, turnId, itemId)),
+        }));
+        return;
+      }
       const clipboard = call.op === 'file' && String(call.args.path).startsWith(CODEX_IMAGE_PREFIX);
       if (call.op === 'file' && item.projectId === CODEX_PROJECTLESS.id) {
         if (thread?.projectId !== item.projectId) throw new Error('会话已移出共享范围');
@@ -240,7 +255,10 @@ export class CodexHost implements AgentHost {
       if (!thread || thread.projectId !== item.projectId) throw new Error('会话已移出共享项目');
       if (call.op === 'history') {
         const page = await codexHistory(this.home, thread, call.args);
-        if (page.messages) page.messages = await this.clipboardImages.referenceRows(item.id, page.messages);
+        if (page.messages) {
+          this.inlineImages.remember(item.id, page.messages);
+          page.messages = await this.clipboardImages.referenceRows(item.id, page.messages);
+        }
         this.result(call.requestId, page); return;
       }
       const value = clipboard ? await this.clipboardImages.preview(item.id, call.args)

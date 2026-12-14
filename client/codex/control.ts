@@ -20,6 +20,7 @@ import { codexInput } from './input.ts';
 import { CodexAsyncQuestions, asyncQuestionReply, parseAsyncQuestionReply } from './async-questions.ts';
 import type { StoredAttachment } from '../files/upload.ts';
 import { codexInputImages, countLines, diffStats, relativeToProject, syntheticDiff } from './transcript.ts';
+import { messageMemory, publicHookRun } from '../../shared/codex-message-metadata.ts';
 
 export interface SendOptions { model?: string; effort?: string; attachments?: StoredAttachment[]; collaborationMode?: CodexCollaborationMode }
 
@@ -101,7 +102,7 @@ function publicItemBody(value: unknown, turnId: string, cwd?: string): CodexMess
   }
   if (item.type === 'agentMessage' && item.phase !== 'analysis') {
     const phase = item.phase === 'commentary' || item.phase === 'final_answer' ? item.phase : undefined;
-    return { id: rowId, role: 'Codex', kind: 'assistant', text: bounded(display(item.text)), ...(phase && { phase }) };
+    return { id: rowId, role: 'Codex', kind: 'assistant', ...messageMemory(bounded(display(item.text)), item.memoryCitation), ...(phase && { phase }) };
   }
   if (item.type === 'reasoning') {
     // STRICT PRIVACY: only public summary is exposed; raw reasoning.content must never leave the host.
@@ -247,6 +248,7 @@ export class CodexControl {
   private incoming = new Map<RpcId, { threadId: string; token: symbol }>();
   private notices = new Map<string, string>();
   private live = new Map<string, Map<string, CodexMessage>>();
+  private hookRuns = new Map<string, Map<string, CodexMessage>>();
   private userInputs = new Map<string, Map<string, CodexMessage>>();
   private reasoningParts = new Map<string, string[]>();
   private tokenUsage = new Map<string, CodexTokenUsage>();
@@ -413,6 +415,7 @@ export class CodexControl {
     for (const [key, request] of this.requests) if (!next.has(request.threadId)) this.requests.delete(key);
     for (const key of this.asyncQuestions.keys()) if (!next.has(key)) this.asyncQuestions.delete(key);
     for (const key of this.userInputs.keys()) if (!next.has(key)) this.userInputs.delete(key);
+    for (const key of this.hookRuns.keys()) if (!next.has(key)) this.hookRuns.delete(key);
     return new Map(next);
   }
   private async authorize(threadId: string, write = false) {
@@ -451,6 +454,14 @@ export class CodexControl {
     const result = await this.rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
     return list(result.data)[0];
   }
+  async imageMessage(threadId: string, turnId: string, itemId: string) {
+    await this.authorize(threadId);
+    const result = await this.rpc.request('thread/items/read', { threadId, turnId, itemIds: [itemId] });
+    const item = list(result.data).map(entry => object(entry.item)).find(item => item.id === itemId && item.type === 'userMessage');
+    const row = item && publicItem(item, turnId);
+    if (!row?.images?.length) throw new Error('原消息中的图片已不可用');
+    return row;
+  }
   async activity(threadId: string, before?: string): Promise<CodexActivity> {
     const thread = await this.authorize(threadId);
     if (thread.writable) await this.join(threadId);
@@ -482,6 +493,12 @@ export class CodexControl {
         const combined = mergeUserInputRows(messages, recordedInputs);
         messages.splice(0, messages.length, ...combined);
       }
+    }
+    // Keep completed hook statistics when the live item buffer is cleared at turn completion.
+    const pageTurns = new Set(messages.map(row => row.turnId));
+    for (const row of this.hookRuns.get(threadId)?.values() || []) if (pageTurns.has(row.turnId)) {
+      const position = messages.findIndex(message => message.turnId === row.turnId);
+      messages.splice(position, 0, row);
     }
     const turnId = turn?.status === 'inProgress' ? requireString(turn.id, '轮次 ID', 200) : null;
     const lastTurn = turn && typeof turn.id === 'string' && turn.id ? {
@@ -541,6 +558,7 @@ export class CodexControl {
     await this.rpc.request('thread/archive', { threadId });
     this.released.add(threadId);
     this.joined.delete(threadId); this.threads.delete(threadId); this.live.delete(threadId);
+    this.hookRuns.delete(threadId);
     this.asyncQuestions.delete(threadId); this.userInputs.delete(threadId);
     this.tokenUsage.delete(threadId); this.turnDiffs.delete(threadId); this.threadModes.delete(threadId);
     for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
@@ -691,10 +709,11 @@ export class CodexControl {
     this.threads.set(thread.id, thread); this.joined.add(thread.id);
     return { sessionId: thread.id };
   }
-  async fork(saved: Pick<CodexThread, 'id' | 'cwd'>) {
+  async fork(saved: Pick<CodexThread, 'id' | 'cwd'>, lastTurnId?: string) {
     this.assertReady(); id(saved.id); const project = await this.project(saved.cwd);
     // Forks inherit the source chat, including its permission configuration.
-    const result = await this.rpc.request('thread/fork', { threadId: saved.id, excludeTurns: true, deferGoalContinuation: true });
+    const result = await this.rpc.request('thread/fork', { threadId: saved.id, excludeTurns: true, deferGoalContinuation: true,
+      ...(lastTurnId && { lastTurnId: requireString(lastTurnId, '分支轮次', 200) }) });
     const thread = await this.metadata(result.thread);
     if (thread.id === saved.id || thread.cwd !== saved.cwd || !thread.writable) throw new Error('分叉结果不匹配；未发送任何消息，请在本机核对');
     this.created.add(thread.id); this.threads.set(thread.id, thread); this.joined.add(thread.id);
@@ -711,6 +730,7 @@ export class CodexControl {
     if (!['unsubscribed', 'notLoaded'].includes(String(result.status))) throw new Error('此连接没有持有会话订阅，未确认释放');
     this.released.add(threadId);
     this.joined.delete(threadId); this.threads.delete(threadId); this.live.delete(threadId);
+    this.hookRuns.delete(threadId);
     this.asyncQuestions.delete(threadId); this.userInputs.delete(threadId);
     this.tokenUsage.delete(threadId); this.turnDiffs.delete(threadId); this.threadModes.delete(threadId);
     for (const key of this.reasoningParts.keys()) if (key.startsWith(`${threadId}:`)) this.reasoningParts.delete(key);
@@ -832,6 +852,17 @@ export class CodexControl {
       this.setThreadStatus(threadId, 'idle');
     }
     const rows = this.live.get(threadId) || new Map<string, CodexMessage>();
+    if (method === 'hook/started' || method === 'hook/completed') {
+      const hookRun = publicHookRun(params.run), turnId = display(params.turnId);
+      if (hookRun && turnId) {
+        const key = turnId + ':hook:' + hookRun.id;
+        const hooks = this.hookRuns.get(threadId) || new Map<string, CodexMessage>();
+        hooks.set(key, { id: key, role: '钩子', kind: 'tool', text: '', turnId, hookRun });
+        while (hooks.size > 200) hooks.delete(hooks.keys().next().value!);
+        this.hookRuns.set(threadId, hooks);
+        return;
+      }
+    }
     if (method === 'item/started' || method === 'item/completed') {
       const turnId = display(params.turnId), raw = object(params.item);
       const questions = this.asyncQuestions.get(threadId);
@@ -1034,7 +1065,7 @@ export class CodexControl {
   close() {
     this.detail = 'Codex 写入已断开';
     this.closed = true; this.available = false; this.requests.clear(); this.asyncQuestions.clear(); this.incoming.clear();
-    this.live.clear(); this.userInputs.clear(); this.reasoningParts.clear(); this.tokenUsage.clear(); this.turnDiffs.clear();
+    this.live.clear(); this.hookRuns.clear(); this.userInputs.clear(); this.reasoningParts.clear(); this.tokenUsage.clear(); this.turnDiffs.clear();
     this.modelsCache = undefined; this.collabCache = undefined; this.threadModes.clear(); this.rpc?.close();
   }
 }

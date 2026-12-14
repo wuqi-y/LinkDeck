@@ -7,7 +7,11 @@ interface Step extends DisplayCall, Timing { key: string; exitCode?: number; hid
 type WorkEvent = { kind: 'work'; offset: number | string; at?: number; index?: number; end?: number; entries: Step[] };
 type TurnEvent = WorkEvent | (ConversationRow & { kind: 'answer' | 'system' }) | { kind: 'plan'; offset: number | string; index?: number; end?: number; at?: number; items: PlanItem[] };
 interface Turn { user?: ConversationRow & { optimistic?: boolean }; events: TurnEvent[]; steps: Step[]; files: Map<string, { added: number; removed: number }>; at?: number; plan?: PlanItem[]; focus?: string }
-interface Options { optimistic?: { text: string; at: number } | null; plugins?: AgyItem[]; onSelectPlugin?: (plugin: AgyItem) => void; onToast?: Report; onOpenFile?: (reference: FileReference) => void | Promise<void>; turnRail?: HTMLElement | null }
+interface Options {
+  optimistic?: { text: string; at: number } | null; plugins?: AgyItem[]; onSelectPlugin?: (plugin: AgyItem) => void;
+  onToast?: Report; onOpenFile?: (reference: FileReference) => void | Promise<void>; turnRail?: HTMLElement | null;
+  onFork?: (stepIndex: number) => Promise<void>; forkDisabled?: boolean;
+}
 interface Handlers { report: Report; onToast?: Report; onOpenFile?: Options['onOpenFile'] }
 const copyTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 import { icon, relativeTime } from './agy-tree.ts';
@@ -213,7 +217,14 @@ export function mergeLiveRows(rows: ConversationRow[], live: LiveSnapshot | null
     || (row.images?.length && !liveIndices.has(row.index))) : [...rows];
   for (const row of live?.rows || []) {
     // Keep the persisted byte offset for pagination; step indices identify live updates.
-    const persisted = saved.get(row.index);
+    let persisted = saved.get(row.index);
+    // Older transcripts may omit step_index. Pair one saved input with one live
+    // input only when both share the exact host timestamp and message text.
+    if (!persisted && row.role === '你' && row.at !== undefined) {
+      const match = merged.findIndex(item => item.role === '你' && item.index === undefined
+        && item.at === row.at && item.text?.trim() === row.text?.trim());
+      if (match >= 0) persisted = merged.splice(match, 1)[0];
+    }
     merged.push({ ...row, offset: persisted?.offset ?? row.offset, ...(row.role === '你' && persisted?.images && { images: persisted.images }) });
   }
   return merged.sort((a, b) => Number.isInteger(a.index) && Number.isInteger(b.index)
@@ -221,7 +232,7 @@ export function mergeLiveRows(rows: ConversationRow[], live: LiveSnapshot | null
 }
 
 export function groupTurns(rows: ConversationRow[], optimistic: Options['optimistic'] = null) {
-  const source: (ConversationRow & { optimistic?: boolean })[] = optimistic && !rows.some(r => r.role === '你' && (r.text || '').trim() === optimistic.text.trim() && (!r.at || r.at >= optimistic.at - 5000))
+  const source: (ConversationRow & { optimistic?: boolean })[] = optimistic
     ? [...rows, { offset: 'opt-' + optimistic.at, role: '你', text: optimistic.text, at: optimistic.at, optimistic: true }]
     : rows;
   const turns: Turn[] = [];
@@ -468,7 +479,7 @@ function syncParts(parent: Element, nextNodes: Element[]) {
   while (parent.children.length > nodes.length) parent.removeChild(parent.lastElementChild!);
 }
 
-function renderTurn(key: string, sig: string, turn: Turn, open: Set<string | undefined>, report: Report, activeRunning: boolean, onToast?: Report) {
+function renderTurn(key: string, sig: string, turn: Turn, open: Set<string | undefined>, report: Report, activeRunning: boolean, { onToast, onFork, forkDisabled }: Options) {
   const article = el('article', 'turn');
   article.dataset.turnKey = key;
   renderedParts.set(article, { key, sig, container: true });
@@ -533,12 +544,22 @@ function renderTurn(key: string, sig: string, turn: Turn, open: Set<string | und
       }
     };
     actions.append(copy);
+    const index = reply.index;
+    if (onFork && typeof index === 'number' && Number.isSafeInteger(index) && index >= 0) {
+      const fork = el('button', 'tool fork-reply');
+      fork.type = 'button';
+      fork.title = '从这条回复分叉到新聊天';
+      fork.disabled = Boolean(forkDisabled);
+      fork.append(icon('branch'), el('span', '', '分叉聊天'));
+      fork.onclick = () => void onFork(index);
+      actions.append(fork);
+    }
     if (reply.at) {
       const time = el('time', '', relativeTime(reply.at));
       time.dateTime = new Date(reply.at).toISOString(); time.title = new Date(reply.at).toLocaleString();
       actions.append(time);
     }
-    article.append(part('actions', reply, actions));
+    article.append(part('actions', [reply, Boolean(onFork), forkDisabled], actions));
   }
   return article;
 }
@@ -624,10 +645,10 @@ export function renderTimeline(timeline: HTMLElement, progress: HTMLElement, row
     const key = turnKey(turn, index);
     const isLast = index === turns.length - 1;
     const activeRunning = isLast && isRunning;
-    const sig = turnSignature(turn, activeRunning);
+    const sig = turnSignature(turn, activeRunning) + (options.onFork ? options.forkDisabled ? ':locked' : ':fork' : '');
     const prev = existing.get(key);
     if (prev && renderedParts.get(prev)?.sig === sig) return prev;
-    return renderTurn(key, sig, turn, open, report, activeRunning, onToast);
+    return renderTurn(key, sig, turn, open, report, activeRunning, options);
   });
 
   syncParts(timeline, nextNodes);

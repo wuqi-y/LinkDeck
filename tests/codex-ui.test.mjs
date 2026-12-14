@@ -56,6 +56,31 @@ async function fixture(t, { item = chat, handler = async () => ({}), draft = 'he
   return { dom, calls, workspace, submit, render: attached => dom.render(node(attached)), location: () => location };
 }
 
+test('answer menus branch at the selected turn and show memory and hook details', async t => {
+  const f = await fixture(t, {
+    item: { ...chat, operations: [...chat.operations, 'fork'] },
+    activity: { ...idle, messages: [
+      { id: 'hook', turnId: 'selected', role: '钩子', kind: 'tool', text: '', hookRun: { id: 'h', eventName: 'Stop', status: 'completed', durationMs: 12 } },
+      { id: 'answer', turnId: 'selected', role: 'Codex', kind: 'assistant', text: '已完成', completedAt: 1700000000000,
+        memoryCitation: { entries: [{ path: 'MEMORY.md', lineStart: 2, lineEnd: 4, note: '引用说明' }], threadIds: [] } },
+    ] },
+    handler: async op => { assert.equal(op, 'fork'); return { sessionId: 'branched' }; },
+  });
+  const openMenu = () => f.dom.act(async () => f.dom.document.querySelector('[aria-label="更多消息操作"]').click());
+  await openMenu();
+  await f.dom.act(async () => [...f.dom.document.querySelectorAll('.cx-message-menu button')].find(button => button.textContent.includes('记忆引用')).click());
+  assert.match(f.dom.document.querySelector('[role="dialog"]').textContent, /MEMORY\.md.*2–4.*引用说明/);
+  await f.dom.act(async () => f.dom.document.querySelector('[role="dialog"] [aria-label="关闭"]').click());
+  await openMenu();
+  await f.dom.act(async () => [...f.dom.document.querySelectorAll('.cx-message-menu button')].find(button => button.textContent.includes('钩子统计信息')).click());
+  assert.match(f.dom.document.querySelector('[role="dialog"]').textContent, /Stop.*已完成.*12 ms/);
+  await f.dom.act(async () => f.dom.document.querySelector('[role="dialog"] [aria-label="关闭"]').click());
+  await openMenu();
+  await f.dom.act(async () => [...f.dom.document.querySelectorAll('.cx-message-menu button')].find(button => button.textContent.includes('分支到新聊天')).click());
+  assert.deepEqual(f.calls.find(call => call.op === 'fork').args, { lastTurnId: 'selected' });
+  assert.equal(f.location().pathname, '/codex/mac/branched');
+});
+
 test('Codex failed sends preserve the draft, late replies after a selection change do not clear it', async t => {
   const f = await fixture(t, { handler: async () => { throw new Error('not sent'); } });
   assert.equal(f.dom.document.querySelector('script'), null);
@@ -399,7 +424,7 @@ test('Codex UI folds finished reasoning, renders inline diff cards, model/effort
   assert.match(f.dom.document.querySelector('.cx-model-trigger').textContent, /6\.2 Astra/);
 });
 
-test('Codex welcome sorts projects by latest chat while the sidebar prioritizes running chats', async t => {
+test('Codex welcome and sidebar sort projects by latest chat, keeping running chats first within a project', async t => {
   const dom = await reactDom(t);
   const socket = new Socket();
   const workspace = createWorkspace(environment(socket));
@@ -443,11 +468,11 @@ test('Codex welcome sorts projects by latest chat while the sidebar prioritizes 
   const welcomeProjects = [...dom.document.querySelectorAll('.cx-welcome-card > span')].map(el => el.textContent);
   assert.deepEqual(welcomeProjects, ['RecentProj', 'RunningProj', 'OldProj', 'EmptyProj']);
   const projectNames = [...dom.document.querySelectorAll('.cx-project-toggle > span')].map(el => el.textContent);
-  assert.deepEqual(projectNames, ['EmptyProj', 'OldProj', 'RecentProj', 'RunningProj']);
+  assert.deepEqual(projectNames, welcomeProjects);
   const recent = dom.document.querySelector('.cx-recent-group');
   assert.equal(recent.querySelector('h2').textContent, '最近');
   assert.equal(recent.querySelector('a').getAttribute('href'), '/codex/mac/standalone');
-  const runChats = [...dom.document.querySelectorAll('.cx-project-group')].at(-1).querySelectorAll('.cx-thread-title');
+  const runChats = dom.document.querySelector('.cx-project-toggle[title="RunningProj"]').closest('.cx-project-group').querySelectorAll('.cx-thread-title');
   assert.deepEqual([...runChats].map(el => el.textContent), ['Active Older', 'Idle Newer']);
 });
 

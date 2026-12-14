@@ -123,12 +123,25 @@ test('short file references resolve uniquely and never guess between matching fi
   await assert.rejects(readLocalFile([root], { path: 'hello world.ts' }), /多个|同名/);
 });
 
+test('absolute temporary paths allow nested files and previews without a project', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
+  const { root, file } = await fixture(t);
+  const { readLocalFile } = await import('../client/files/read.ts');
+  const path = join(root, 'src', '报告.md');
+  await writeFile(path, 'temporary report');
+  assert.match((await readLocalFile([], { path: file })).content, /本地代码/);
+  const chunk = await readLocalFile([], { path: pathToFileURL(path).href, view: 'preview' });
+  assert.equal(Buffer.from(chunk.data, 'base64').toString(), 'temporary report');
+  await assert.rejects(readLocalFile([], { path: '报告.md' }), /共享/);
+  await assert.rejects(readLocalFile([], { path, view: 'diff' }), /共享/);
+  await assert.rejects(readLocalFile([], { path: import.meta.filename }), /共享/);
+});
+
 test('file reads cannot escape shared roots through traversal or symlinks', async t => {
   const { dir, root } = await fixture(t);
   const { readLocalFile } = await import('../client/files/read.ts');
   await writeFile(join(dir, 'private.txt'), 'private');
   await symlink(join(dir, 'private.txt'), join(root, 'link.txt'));
-  for (const path of ['../private.txt', join(dir, 'private.txt'), 'link.txt', 'https://example.com/a']) {
+  for (const path of ['../private.txt', import.meta.filename, 'link.txt', 'https://example.com/a']) {
     await assert.rejects(readLocalFile([root], { path }), /共享|路径/);
   }
   await assert.rejects(readLocalFile([root], { path: 'missing.ts' }), /不存在/);

@@ -143,6 +143,7 @@ return <><svg className={"symbols"} xmlns={"http://www.w3.org/2000/svg"} aria-hi
 <symbol id={"i-overview"} viewBox={"0 0 24 24"} {...bindings["i-overview"]}>{content["i-overview"] ?? <><rect x={"3"} y={"4"} width={"18"} height={"16"} rx={"2.5"}></rect>
 <path d={"M14.5 4v16"}></path>
 </>}</symbol>
+<symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 3v12m0 0a3 3 0 1 0 3 3 3 3 0 0 0-3-3Zm12-9a3 3 0 1 0-3 3 3 3 0 0 0 3-3Zm-3 3c0 3.5-2.5 5-9 5" /></symbol>
 <symbol id={"i-copy"} viewBox={"0 0 24 24"} {...bindings["i-copy"]}>{content["i-copy"] ?? <><rect x={"8"} y={"4"} width={"11"} height={"13"} rx={"2"}></rect>
 <path d={"M5 8v10a2 2 0 0 0 2 2h9"}></path>
 </>}</symbol>

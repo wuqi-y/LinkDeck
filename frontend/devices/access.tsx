@@ -7,7 +7,7 @@ import { formatDeviceId, type DeviceAuthStatus } from '../../shared/device-auth.
 
 export interface HomeState { from?: string; notice?: string }
 
-/** Workspace pages need a device picked on the home page; a reload always starts there. */
+/** Only a device still present in this browser's vault can open a workspace. */
 export function RequireDevice({ children }: { children: ReactNode }) {
   const active = useStore(vault.store, state => state.active);
   const location = useLocation();

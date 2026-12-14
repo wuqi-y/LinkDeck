@@ -112,6 +112,33 @@ test('an image-only Codex message has no text bubble or copy-message action', as
   assert.equal(dom.document.querySelector('.cx-msg-user .cx-msg-actions'), null);
 });
 
+test('cached inline image placeholders reuse the desktop path and leave ordinary files clickable', async t => {
+  const dom = await reactDom(t);
+  const text = '# Files mentioned by the user:\n\n## photo.png: C:/Temp/sub/photo.png\nImage attachment: true\n\n## a.txt: C:/Temp/a.txt\n\n## My request:\n查看';
+  const rows = [{ ...user('t1', 'u', text), images: [{}] }];
+  const opened = [];
+  await dom.render(createElement(CodexTranscript, { rows, onOpenFile: (...args) => opened.push(args) }));
+  const buttons = dom.document.querySelectorAll('.cx-user-attachments button');
+  assert.equal(dom.document.querySelector('.cx-user-attachments').children.length, 2);
+  assert.ok(buttons[0].classList.contains('cx-user-image'));
+  await dom.act(async () => { buttons[0].click(); buttons[1].click(); });
+  assert.deepEqual(opened, [['C:/Temp/sub/photo.png', 'preview'], ['C:/Temp/a.txt']]);
+});
+
+test('embedded Codex images take precedence over matching desktop preambles without duplicate thumbnails', async t => {
+  const dom = await reactDom(t);
+  const text = '# Files mentioned by the user:\n\n## shot.png: C:/Temp/shot.png\nImage attachment: true\n\n## a.txt: C:/Temp/a.txt\n\n## My request:\n看图';
+  const path = 'codex-image:inline/123/' + 'a'.repeat(64) + '/image.png';
+  const rows = [{ ...user('t1', 'u', text), images: [{ path }] }];
+  const opened = [];
+  await dom.render(createElement(CodexTranscript, { rows, onOpenFile: (...args) => opened.push(args) }));
+  const buttons = dom.document.querySelectorAll('.cx-user-attachments button');
+  assert.equal(buttons.length, 2);
+  await dom.act(async () => { buttons[0].click(); buttons[1].click(); });
+  assert.deepEqual(opened, [[path, 'preview'], ['C:/Temp/a.txt']]);
+  assert.equal(dom.document.querySelector('.cx-user-bubble').textContent, '看图');
+});
+
 test('transcript folds finished work behind 用时 and renders shell footers without red badges', async t => {
   const dom = await reactDom(t);
   const rows = [

@@ -1,6 +1,7 @@
 import type { AgentCaller, FileReference, SourceFile, Report } from './types.ts';
 import { errorMessage } from '../../shared/errors.ts';
 import { AGY_IMAGE_PREFIX } from '../../shared/agy.ts';
+import { CODEX_IMAGE_PREFIX } from '../../shared/codex.ts';
 import { escapeHtml, highlightCode } from './agy-highlight.ts';
 import { MAX_PREVIEW_BYTES, previewFormat } from '../../shared/file-types.ts';
 import { loadPreview } from './agy-file-transfer.ts';
@@ -104,8 +105,10 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
     const { signal } = controller;
     const format = previewFormat(reference.path);
     target = { path: reference.path, view: view || (reference.view === 'diff' ? 'diff' : format ? 'preview' : 'file') };
-    const historyImage = target.path.startsWith(AGY_IMAGE_PREFIX);
-    const displayPath = (value: string) => historyImage ? value.slice(AGY_IMAGE_PREFIX.length) : value;
+    const codexImage = target.path.startsWith(CODEX_IMAGE_PREFIX);
+    const historyImage = codexImage || target.path.startsWith(AGY_IMAGE_PREFIX);
+    const displayPath = (value: string) => codexImage ? value.slice(value.lastIndexOf('/') + 1)
+      : historyImage ? value.slice(AGY_IMAGE_PREFIX.length) : value;
     path.textContent = displayPath(target.path);
     notice.textContent = '正在从本地 Client 读取' + (target.view === 'diff' ? '差异' : '文件') + '…';
     notice.setAttribute('role', 'status');
@@ -153,7 +156,7 @@ export function fileViewer(dialog: HTMLDialogElement, call: AgentCaller, onToast
         value = { path: file.path, view: 'file', content: previewText(file.bytes), line: file.line, endLine: file.endLine };
       } else value = await call<SourceFile>('file', { ...target });
       // Switching files, chats or devices invalidates every older response.
-      // Preview data lives only in this open dialog, never in history/cache.
+      // Cached file bytes can outlive the dialog that originally requested them.
       if (request !== sequence) return;
       if (!value || typeof value.path !== 'string' || value.view !== target.view
         || (value.view === 'file' ? typeof value.content !== 'string' : typeof value.diff !== 'string')) throw new Error('本地 Client 返回的文件内容无效');
